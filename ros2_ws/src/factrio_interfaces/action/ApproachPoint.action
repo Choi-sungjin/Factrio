@@ -1,0 +1,12 @@
+# Drive the base until the camera is `standoff_m` away from `target` (closed loop on odometry, on the robot).
+geometry_msgs/PointStamped target   # target surface point, in the odom frame
+float64 standoff_m                  # stop when camera -> target distance reaches this
+float64 camera_offset_m             # camera position ahead of base_link along x
+---
+bool success
+string message
+float64 final_distance_m            # camera -> target estimated from odometry
+float64 elapsed_s
+---
+float64 distance_m                  # remaining camera -> target distance
+float64 heading_error_deg

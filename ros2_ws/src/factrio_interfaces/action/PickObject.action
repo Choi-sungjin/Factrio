@@ -1,0 +1,16 @@
+# Top-down fingertip pick of an upright object with the OpenMANIPULATOR-X (runs with MoveIt on the PC).
+geometry_msgs/PointStamped target   # object axis point at grasp height, base_link frame
+float64 object_radius_m             # for the collision cylinder
+float64 object_top_m                # object top height in base_link
+bool execute                        # false: plan and report only, the arm does not move
+---
+bool success
+bool holding                        # gripper stopped on the object while closing
+float64 gripper_position_m          # where gripper_left_joint stopped
+float64 pitch_deg                   # gripper pitch below horizontal at the grasp
+float64[] pregrasp_joints
+float64[] grasp_joints
+string message
+float64 elapsed_s
+---
+string stage
