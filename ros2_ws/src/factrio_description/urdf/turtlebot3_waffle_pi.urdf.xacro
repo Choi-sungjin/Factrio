@@ -1,0 +1,294 @@
+<?xml version="1.0"?>
+<!-- TurtleBot3 Waffle Pi -->
+<!--
+Updated against official ROBOTIS turtlebot3 / turtlebot3_manipulation / turtlebot3_simulations:
+- Exact pi/2 wheel & caster frame rotations (eliminating 0.046 deg camber error from 1.57 approximation)
+- Ball-caster sphere collision (radius 0.005 m, bottom flush at z=0.000 m matching model.sdf)
+- DYNAMIXEL XL430-W250-T wheel effort/velocity limits and joint damping
+- Realistic base_link CoM (-0.064 0 0.047) and LDS-03 (COIN-D4) scan link
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:macro name="turtlebot3_waffle_pi" params="prefix=''">
+
+  <xacro:property
+    name="meshes_file_direction"
+    value="package://factrio_description/meshes/turtlebot3_waffle_pi"/>
+
+  <xacro:macro name="waffle_plate_tile" params="xyz yaw">
+    <visual>
+      <origin xyz="${xyz}" rpy="0 0 ${yaw}"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/waffle_plate.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="light_black"/>
+    </visual>
+  </xacro:macro>
+
+  <link name="${prefix}base_footprint"/>
+
+  <joint name="${prefix}base_joint" type="fixed">
+    <parent link="${prefix}base_footprint"/>
+    <child link="${prefix}base_link" />
+    <origin xyz="0 0 0.010" rpy="0 0 0"/>
+  </joint>
+
+  <link name="${prefix}base_link">
+    <!-- Internal chassis hardware (standoffs, fasteners, XL430 motors, OpenCR, RPi, rear caster sockets) -->
+    <visual>
+      <origin xyz="-0.064 0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/base.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="dark"/>
+    </visual>
+
+    <!-- Deck 1 (bottom, z = 0.0045 m, 8 identical perforated Waffle Plates) -->
+    <xacro:waffle_plate_tile xyz="-0.160 -0.064 0.0045" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz="-0.160  0.064 0.0045" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz="-0.096 -0.064 0.0045" yaw="0"/>
+    <xacro:waffle_plate_tile xyz="-0.096  0.064 0.0045" yaw="0"/>
+    <xacro:waffle_plate_tile xyz="-0.032 -0.064 0.0045" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz="-0.032  0.064 0.0045" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz=" 0.032 -0.064 0.0045" yaw="0"/>
+    <xacro:waffle_plate_tile xyz=" 0.032  0.064 0.0045" yaw="0"/>
+
+    <!-- Deck 2 (middle, z = 0.0420 m, 8 identical perforated Waffle Plates) -->
+    <xacro:waffle_plate_tile xyz="-0.160 -0.064 0.0420" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz="-0.160  0.064 0.0420" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz="-0.096 -0.064 0.0420" yaw="0"/>
+    <xacro:waffle_plate_tile xyz="-0.096  0.064 0.0420" yaw="0"/>
+    <xacro:waffle_plate_tile xyz="-0.032 -0.064 0.0420" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz="-0.032  0.064 0.0420" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz=" 0.032 -0.064 0.0420" yaw="0"/>
+    <xacro:waffle_plate_tile xyz=" 0.032  0.064 0.0420" yaw="0"/>
+
+    <!-- Deck 3 (top, z = 0.0870 m, 8 identical perforated Waffle Plates) -->
+    <xacro:waffle_plate_tile xyz="-0.160  0.000 0.0870" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz="-0.096  0.000 0.0870" yaw="0"/>
+    <xacro:waffle_plate_tile xyz="-0.032  0.000 0.0870" yaw="${pi}"/>
+    <xacro:waffle_plate_tile xyz=" 0.032  0.000 0.0870" yaw="0"/>
+    <xacro:waffle_plate_tile xyz="-0.128  0.096 0.0870" yaw="${pi*0.5}"/>
+    <xacro:waffle_plate_tile xyz=" 0.000  0.096 0.0870" yaw="${pi*0.5}"/>
+    <xacro:waffle_plate_tile xyz="-0.128 -0.096 0.0870" yaw="${-pi*0.5}"/>
+    <xacro:waffle_plate_tile xyz=" 0.000 -0.096 0.0870" yaw="${-pi*0.5}"/>
+
+    <collision>
+      <origin xyz="-0.064 0 0.047" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.266 0.266 0.094"/>
+      </geometry>
+    </collision>
+
+    <inertial>
+      <origin xyz="-0.064 0 0.047" rpy="0 0 0"/>
+      <mass value="1.3729096e+00"/>
+      <inertia ixx="8.7002718e-03" ixy="-4.7576583e-05" ixz="1.1160499e-04"
+               iyy="8.6195418e-03" iyz="-3.5422299e-06"
+               izz="1.4612727e-02" />
+    </inertial>
+  </link>
+
+  <joint name="${prefix}wheel_left_joint" type="continuous">
+    <parent link="${prefix}base_link"/>
+    <child link="${prefix}wheel_left_link"/>
+    <origin xyz="0.0 0.144 0.023" rpy="${-pi*0.5} 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1.5" velocity="24.5"/>
+    <dynamics damping="0.01"/>
+  </joint>
+
+  <link name="${prefix}wheel_left_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="${pi*0.5} 0 0"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/left_tire.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="dark"/>
+    </visual>
+
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder length="0.018" radius="0.033"/>
+      </geometry>
+    </collision>
+
+    <inertial>
+      <origin xyz="0 0 0" />
+      <mass value="2.8498940e-02" />
+      <inertia ixx="1.1175580e-05" ixy="-4.2369783e-11" ixz="-5.9381719e-09"
+               iyy="1.1192413e-05" iyz="-1.4400107e-11"
+               izz="2.0712558e-05" />
+    </inertial>
+  </link>
+
+  <joint name="${prefix}wheel_right_joint" type="continuous">
+    <parent link="${prefix}base_link"/>
+    <child link="${prefix}wheel_right_link"/>
+    <origin xyz="0.0 -0.144 0.023" rpy="${-pi*0.5} 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1.5" velocity="24.5"/>
+    <dynamics damping="0.01"/>
+  </joint>
+
+  <link name="${prefix}wheel_right_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="${pi*0.5} 0 0"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/right_tire.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="dark"/>
+    </visual>
+
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder length="0.018" radius="0.033"/>
+      </geometry>
+    </collision>
+
+    <inertial>
+      <origin xyz="0 0 0" />
+      <mass value="2.8498940e-02" />
+      <inertia ixx="1.1175580e-05" ixy="-4.2369783e-11" ixz="-5.9381719e-09"
+               iyy="1.1192413e-05" iyz="-1.4400107e-11"
+               izz="2.0712558e-05" />
+    </inertial>
+  </link>
+
+  <joint name="${prefix}caster_back_right_joint" type="fixed">
+    <parent link="${prefix}base_link"/>
+    <child link="${prefix}caster_back_right_link"/>
+    <origin xyz="-0.177 -0.064 -0.004" rpy="${-pi*0.5} 0 0"/>
+  </joint>
+
+  <link name="${prefix}caster_back_right_link">
+    <visual>
+      <origin xyz="0 0.0012 0" rpy="0 0 0"/>
+      <geometry>
+        <sphere radius="0.0048"/>
+      </geometry>
+      <material name="caster_steel"/>
+    </visual>
+
+    <collision>
+      <origin xyz="0 0.0012 0" rpy="0 0 0"/>
+      <geometry>
+        <sphere radius="0.0048"/>
+      </geometry>
+    </collision>
+
+    <inertial>
+      <origin xyz="0 0.0012 0" />
+      <mass value="0.005" />
+      <inertia ixx="4.6e-08" ixy="0.0" ixz="0.0"
+               iyy="4.6e-08" iyz="0.0"
+               izz="4.6e-08" />
+    </inertial>
+  </link>
+
+  <joint name="${prefix}caster_back_left_joint" type="fixed">
+    <parent link="${prefix}base_link"/>
+    <child link="${prefix}caster_back_left_link"/>
+    <origin xyz="-0.177 0.064 -0.004" rpy="${-pi*0.5} 0 0"/>
+  </joint>
+
+  <link name="${prefix}caster_back_left_link">
+    <visual>
+      <origin xyz="0 0.0012 0" rpy="0 0 0"/>
+      <geometry>
+        <sphere radius="0.0048"/>
+      </geometry>
+      <material name="caster_steel"/>
+    </visual>
+
+    <collision>
+      <origin xyz="0 0.0012 0" rpy="0 0 0"/>
+      <geometry>
+        <sphere radius="0.0048"/>
+      </geometry>
+    </collision>
+
+    <inertial>
+      <origin xyz="0 0.0012 0" />
+      <mass value="0.005" />
+      <inertia ixx="4.6e-08" ixy="0.0" ixz="0.0"
+               iyy="4.6e-08" iyz="0.0"
+               izz="4.6e-08" />
+    </inertial>
+  </link>
+
+  <joint name="${prefix}imu_joint" type="fixed">
+    <parent link="${prefix}base_link"/>
+    <child link="${prefix}imu_link"/>
+    <origin xyz="0.0 0 0.068" rpy="0 0 0"/>
+  </joint>
+
+  <link name="${prefix}imu_link"/>
+
+  <joint name="${prefix}scan_joint" type="fixed">
+    <parent link="${prefix}base_link"/>
+    <child link="${prefix}base_scan"/>
+    <origin xyz="-0.036 0 0.132" rpy="0 0 0"/>
+  </joint>
+
+  <link name="${prefix}base_scan">
+    <visual>
+      <origin xyz="0 0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/lds_03_base.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="lds_housing"/>
+    </visual>
+
+    <visual>
+      <origin xyz="0 0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/lds_03_turret.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="lds_window"/>
+    </visual>
+
+    <visual>
+      <origin xyz="0 0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/lds_03_brackets.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="lds_housing"/>
+    </visual>
+
+    <visual>
+      <origin xyz="0 0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/lds_03_spacers.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="white"/>
+    </visual>
+
+    <visual>
+      <origin xyz="0 0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="${meshes_file_direction}/lds_03_screws.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="caster_steel"/>
+    </visual>
+
+    <collision>
+      <origin xyz="0.003 0 -0.0135" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.0452 0.0526 0.034"/>
+      </geometry>
+    </collision>
+
+    <inertial>
+      <mass value="0.042" />
+      <origin xyz="0 0 -0.0135" />
+      <inertia ixx="0.00000912" ixy="0.0" ixz="0.0"
+               iyy="0.00000912" iyz="0.0"
+               izz="0.00001022" />
+    </inertial>
+  </link>
+
+  </xacro:macro>
+</robot>
