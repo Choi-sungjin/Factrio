@@ -1,0 +1,15 @@
+<launch>
+  <arg name="prefix" default="" description="Prefix of joint and link names"/>
+  <arg name="use_gui" default="true" description="Launch joint_state_publisher_gui"/>
+
+  <include file="$(find-pkg-share factrio_description)/launch/robot_state_publisher.launch.xml">
+    <arg name="prefix" value="$(var prefix)"/>
+    <arg name="use_fake_hardware" value="true"/>
+  </include>
+
+  <node pkg="joint_state_publisher_gui" exec="joint_state_publisher_gui" if="$(var use_gui)"/>
+  <node pkg="joint_state_publisher" exec="joint_state_publisher" unless="$(var use_gui)"/>
+
+  <node pkg="rviz2" exec="rviz2" output="screen"
+        args="-d $(find-pkg-share factrio_description)/rviz/model.rviz"/>
+</launch>
