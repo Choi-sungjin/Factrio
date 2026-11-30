@@ -32,3 +32,17 @@ ros2 topic echo /joint_states --once
 출력의 `name`에서 `joint1`부터 `joint4`까지 각각 찾고 같은 인덱스의 `position`을 읽는다. 이 메시지에는 바퀴와 그리퍼 관절도 들어오므로 배열의 앞 네 값을 그대로 쓰지 않는다. 복귀 후 같은 방법으로 네 관절을 다시 읽어 시작값과 비교한다.
 
 PA18의 설정 근거는 `turtlebot3_manipulation_description/urdf/joint_limits.xacro`의 실물 분기와 `ros2_control/turtlebot3_manipulation_system.ros2_control.xacro`의 주차 파라미터다. `home`과 `rest`는 MoveIt의 `turtlebot3_manipulation.srdf`, 종료 순서는 하드웨어 드라이버의 `park_arm()`, 접근 준비 자세는 PA18의 `api_grasp.py`에서 확인했다.
+
+## Factrio에서 대기자세 보기
+
+`factrio_description`을 빌드하고 워크스페이스 환경을 불러온 뒤 다음 명령으로 PA18 모델을 연다.
+
+```bash
+ros2 launch factrio_description model.launch.xml pa18_arm:=true
+```
+
+RViz와 관절 슬라이더는 손목을 받친 대기자세(`joint4 = 0.65` rad)로 시작한다. 이 미리보기의 관절 상태는 `joint_state_publisher`가 발행한다. 실물 로봇의 현재 각도는 로봇에서 발행하는 `/joint_states`로 확인한다.
+
+실물 기술 모델을 생성할 때도 최상위 xacro 또는 `robot_state_publisher.launch.xml`에 `pa18_arm:=true`를 전달한다. 네 팔 관절의 URDF 한계와 ros2_control 위치 명령 한계에 PA18의 실물 범위가 적용된다. 모의 하드웨어의 초기값은 실물 설정에 기록된 `rest`(`joint4 = 0.128309` rad)를 따른다. 실물 하드웨어 기술에는 PA18의 정상 종료용 경유·접기·손목 안착 목표가 포함된다. 이 종료 동작은 해당 주차 파라미터를 지원하는 PA18 드라이버가 실행한다.
+
+옵션을 생략하면 기존 Factrio 관절 범위와 초기값(0 rad)을 사용한다. `use_sim:=true`인 Isaac 모델도 기존 범위와 영점 초기값을 사용한다. 관절축과 링크 원점은 모든 자세에서 같다.
