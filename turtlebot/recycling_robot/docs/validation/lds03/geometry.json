@@ -1,0 +1,87 @@
+{
+  "reference": "Nominal stationary start pose and URDF; no physical measurements",
+  "scene": "recycling.usda",
+  "mounts": {
+    "sensor_color": {
+      "urdf_xyz_m": [
+        0.1167547,
+        0.0325,
+        0.0875
+      ],
+      "usd_xyz_m": [
+        0.1167547,
+        0.0325,
+        0.0875
+      ],
+      "position_error_mm": 0.0,
+      "optical_rotation_error_deg": 0.0
+    },
+    "sensor_depth": {
+      "urdf_xyz_m": [
+        0.1167547,
+        0.0175,
+        0.0875
+      ],
+      "usd_xyz_m": [
+        0.1167547,
+        0.0175,
+        0.0875
+      ],
+      "position_error_mm": 0.0,
+      "optical_rotation_error_deg": 0.0
+    },
+    "wheel_left_link": {
+      "urdf_xyz_m": [
+        0.0,
+        0.144,
+        0.033
+      ],
+      "usd_xyz_m": [
+        0.0,
+        0.144,
+        0.033
+      ],
+      "position_error_mm": 0.0
+    },
+    "wheel_right_link": {
+      "urdf_xyz_m": [
+        0.0,
+        -0.144,
+        0.033
+      ],
+      "usd_xyz_m": [
+        0.0,
+        -0.144,
+        0.033
+      ],
+      "position_error_mm": 0.0
+    }
+  },
+  "scan_origin_urdf_m": [
+    -0.0212,
+    0.0,
+    0.138
+  ],
+  "static_blockers": [
+    "Back",
+    "Front",
+    "Left",
+    "Right",
+    "Block",
+    "DividerA",
+    "DividerB"
+  ],
+  "scan": {
+    "count": 400,
+    "paired": 400,
+    "mean_abs_mm": 0.0011245420843836174,
+    "p95_abs_mm": 0.0022997168554361727,
+    "max_abs_mm": 0.003804478505342601,
+    "forward_observed_m": 1.9712011814117432,
+    "forward_expected_m": 1.971199999254942
+  },
+  "depth_center": {
+    "observed_mm": 1833,
+    "expected_mm": 1833.245299254942
+  }
+}

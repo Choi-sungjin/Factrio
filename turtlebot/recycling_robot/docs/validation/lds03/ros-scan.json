@@ -1,0 +1,122 @@
+[
+  {
+    "stamp_ns": 1795796930095983532,
+    "scan_time": 0.13887733221054077,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200942993164
+  },
+  {
+    "stamp_ns": 1795796930227045900,
+    "scan_time": 0.1310623735189438,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.9712014198303223
+  },
+  {
+    "stamp_ns": 1795796930352031574,
+    "scan_time": 0.12498567253351212,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.9712011814117432
+  },
+  {
+    "stamp_ns": 1795796930480649769,
+    "scan_time": 0.12861819565296173,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.9712011814117432
+  },
+  {
+    "stamp_ns": 1795796930606339341,
+    "scan_time": 0.1256895661354065,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200942993164
+  },
+  {
+    "stamp_ns": 1795796930734338976,
+    "scan_time": 0.12799963355064392,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200942993164
+  },
+  {
+    "stamp_ns": 1795796930858227089,
+    "scan_time": 0.12388811260461807,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200704574585
+  },
+  {
+    "stamp_ns": 1795796930989684940,
+    "scan_time": 0.1314578503370285,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200704574585
+  },
+  {
+    "stamp_ns": 1795796931114944612,
+    "scan_time": 0.125259667634964,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200704574585
+  },
+  {
+    "stamp_ns": 1795796931240999446,
+    "scan_time": 0.12605483829975128,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200942993164
+  },
+  {
+    "stamp_ns": 1795796931366429621,
+    "scan_time": 0.1254301816225052,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200704574585
+  },
+  {
+    "stamp_ns": 1795796931490512133,
+    "scan_time": 0.12408251315355301,
+    "time_increment": 0.0,
+    "rays": 400,
+    "angle_increment": 0.015707964077591896,
+    "range_min": 0.05000000074505806,
+    "range_max": 12.0,
+    "front_m": 1.971200942993164
+  }
+]

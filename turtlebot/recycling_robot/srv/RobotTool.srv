@@ -1,0 +1,6 @@
+int64 issued_ns
+string command_id
+string name
+string arguments_json
+---
+string result_json

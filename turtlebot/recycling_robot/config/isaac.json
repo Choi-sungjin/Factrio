@@ -1,0 +1,40 @@
+{
+  "backend": "ros",
+  "use_sim_time": true,
+  "stowed_approach": true,
+  "dry_run": true,
+  "model": "gpt-6.2-astra",
+  "width": 320,
+  "height": 240,
+  "jpeg_quality": 70,
+  "interval_ms": 1500,
+  "api_timeout_ms": 25000,
+  "max_steps": 80,
+  "history_length": 12,
+  "log_path": "recycling-isaac.jsonl",
+  "mission": "Explore the maze. Put paper in the blue bin and metal in the yellow bin. Verify each release visually.",
+  "topics": {
+    "rgb": "/recycling_sim/rgb",
+    "depth": "/recycling_sim/depth",
+    "depth_info": "/recycling_sim/depth_info",
+    "scan": "/recycling_sim/scan",
+    "odom": "/odom",
+    "joints": "/joint_states",
+    "map": "/map",
+    "cmd_vel": "/cmd_vel",
+    "nav_velocity": "/recycling_sim/nav_velocity"
+  },
+  "actions": {
+    "navigate": "/navigate_to_pose",
+    "move_group": "/move_action"
+  },
+  "frames": {
+    "base": "base_footprint",
+    "odom": "odom",
+    "map": "map",
+    "tip": "end_effector_link",
+    "rgb": "camera_color_optical_frame",
+    "depth": "camera_depth_optical_frame",
+    "scan": "base_scan"
+  }
+}
