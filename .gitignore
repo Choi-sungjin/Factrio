@@ -1,0 +1,17 @@
+# colcon
+build/
+install/
+log/
+
+# secrets
+.env
+
+# learning/ (python training env)
+__pycache__/
+*.pyc
+.venv/
+
+# large artifacts
+*.ckpt
+*.safetensors
+checkpoints/
