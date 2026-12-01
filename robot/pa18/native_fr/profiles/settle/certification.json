@@ -1,9 +1,9 @@
 {
-  "profile": "settle_plus_10_deg_s",
-  "speed_limit_deg_s": 55.2008619486833,
-  "command_s": 4.565545574903129,
-  "peak_velocity": 0.9634367909433843,
-  "peak_acceleration": 1.269994501063632,
+  "profile": "fast_forward",
+  "speed_limit_deg_s": 58.10388527421243,
+  "command_s": 4.291389933009591,
+  "peak_velocity": 1.0141041062360552,
+  "peak_acceleration": 1.2699574010072407,
   "min_scene_gaps_mm": [
     18.3193,
     39.8358,
@@ -11,13 +11,8 @@
     41.7156
   ],
   "min_self_gap_mm": 0.10615730606332736,
-  "max_predicted_path_deviation_mm": 9.669257498091559,
-  "previous_plan_sha256": "842abc20585f6ed485b6107d1960be26b5b0b7a5be3daf838ef8d914c9449b3a",
-  "previous_peak_velocity_rad_s": 0.7889038657439437,
-  "retime_window_s": [
-    1.45,
-    1.82,
-    2.31
-  ],
+  "max_predicted_path_deviation_mm": 10.250052513652946,
+  "previous_plan_sha256": "75358adf075b4507f26ba1d9574a1698275a5274789b14577ab0e8d7dbd0b1ab",
+  "previous_peak_velocity_rad_s": 0.9634367909433843,
   "acceleration_limit_rad_s2": 1.27
 }
