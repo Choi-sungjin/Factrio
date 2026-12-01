@@ -34,24 +34,30 @@ source install/setup.bash
 
 ## PA18 터미널 명령
 
-PA18에서 `br`를 실행합니다. 브링업이 끝나 로봇이 준비되면 다른 PA18 터미널에서 아래 명령을 입력합니다.
+브링업이 설정된 PA18에서는 **라즈베리 파이의 터미널**에서 아래 명령을 실행합니다. 새 SD 카드라면 먼저 [PA18 하드웨어 설정](robot/pa18/hardware/README.md)을 진행합니다.
+
+```bash
+git clone --branch bringbring https://github.com/Choi-sungjin/Factrio.git
+cd Factrio
+# 이미 받은 저장소에서는 위 두 줄 대신 저장소에서 git switch bringbring && git pull --ff-only
+sudo apt install build-essential cmake libssl-dev libjson-c-dev libeigen3-dev libfcl-dev libopencv-dev python3-numpy python3-opencv ros-lyrical-rclcpp-action ros-lyrical-control-msgs ros-lyrical-tf2-ros-py ros-lyrical-rmw-cyclonedds-cpp
+./scripts/install-pa18-arm.sh
+source ~/.bashrc
+fr --check
+```
+
+설치기는 이 기기에서 C++ 실행 파일과 충돌 검사 라이브러리를 빌드하고, 로그인할 때 팔 명령 서버 두 개가 시작되도록 등록합니다. `fr --check`는 저장 경로와 실행 파일이 설치 당시와 일치하는지 확인합니다. 팔은 움직이지 않습니다. 설치 후 한 터미널에서 `br`를 켜고, 다른 터미널에서 `st --check`, `dr --check`, `jog --check 1 +1`로 현재 자세에서 경로를 검사할 수 있습니다.
 
 | 명령 | 동작 |
 | --- | --- |
-| `br` | 로봇 하드웨어와 ROS 2 제어기를 시작합니다. 이미 실행 중이면 알려 줍니다. |
-| `st` | 팔을 대기자세로 접습니다. |
-| `fr` | 대기자세에서 팔만 앞으로 뻗습니다. 다른 자세라면 먼저 `st`를 실행합니다. |
+| `br` | 하드웨어와 제어기를 시작합니다. |
+| `st` | 현재 자세에서 중간 정지 없이 대기자세까지 복귀합니다. 충돌 여유를 확보할 수 없으면 멈춥니다. |
+| `dr` | PA18에서 기록한 네 관절 각도로 이동합니다. |
+| `fr` | 대기자세에서 팔만 앞으로 뻗습니다. 먼저 `st`로 대기자세에 둡니다. |
 | `jog` | `1`~`4`로 관절을 고르고 키패드 `+`·`-`로 움직입니다. `[`·`]`로 이동량을 바꾸고 `q`로 끝냅니다. |
-| `esc` | 브링업 중이면 팔을 대기자세로 접은 뒤 라즈베리 파이를 종료합니다. 복귀에 실패하거나 팔 명령이 실행 중이면 종료를 중단합니다. 브링업이 꺼져 있으면 바로 종료합니다. |
+| `esc` | 브링업 중이면 대기자세 복귀 후 전원을 끕니다. 팔이 사용 중이거나 복귀에 실패하면 종료를 중단합니다. 브링업이 꺼져 있으면 바로 종료합니다. |
 
-명령은 PA18에 설치된 `~/api_grasp`와 `~/waffle_mpx`를 사용합니다. 단축 명령을 다시 등록할 때는 PA18의 저장소 루트에서 다음을 실행합니다.
-
-```bash
-install -Dm644 scripts/pa18-shortcuts.bash ~/.config/pa18/shortcuts.bash
-line='source "$HOME/.config/pa18/shortcuts.bash"'
-grep -qxF "$line" ~/.bashrc || printf '\n%s\n' "$line" >> ~/.bashrc
-source ~/.bashrc
-```
+팔 명령의 소스와 전진 경로는 [robot/pa18](robot/pa18)에 있습니다. `st`, `dr`, `fr`, `jog`에는 API 키가 필요하지 않습니다. 경로 실험은 [오프라인 학습 루틴](learning/pa18_routine/README.md)을 참고하세요.
 
 ## 규칙
 - ROS 노드는 모두 C++(rclcpp)로 작성합니다. launch 파일은 XML(`*.launch.xml`)을 사용합니다.

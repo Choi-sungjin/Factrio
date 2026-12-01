@@ -1,8 +1,18 @@
-alias st='flock -n /tmp/pa18-policy-motion.lock python3 "$HOME/api_grasp/standby.py"'
-
-alias fr='bash "$HOME/api_grasp/saved/forward-clear-EzLA9mDW/fr.sh"'
-
-alias jog='flock -n -E 75 /tmp/pa18-policy-motion.lock env OPENBLAS_NUM_THREADS=1 python3 "$HOME/api_grasp/jog.py"'
+# Loaded at the end of ~/.bashrc, including on PA18 installations with older aliases.
+unalias st dr fr jog br esc 2>/dev/null || :
+_pa18_arm() (
+    export OPENBLAS_NUM_THREADS=1 ROS_DOMAIN_ID=18 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    if [[ ${ROS_DISTRO:-} != lyrical ]]; then source /opt/ros/lyrical/setup.bash || return; fi
+    local release="$HOME/.local/share/factrio-pa18/current"
+    if [[ $1 == fr ]]; then shift; exec bash "$release/forward/fr.sh" "$@"; fi
+    local script=$1
+    shift
+    exec /usr/bin/python3 "$release/$script.py" "$@"
+)
+st()  { _pa18_arm standby "$@"; }
+dr()  { _pa18_arm dr "$@"; }
+jog() { _pa18_arm jog "$@"; }
+fr()  { _pa18_arm fr "$@"; }
 
 # PA18 hardware bringup
 br() (
@@ -13,7 +23,7 @@ br() (
         echo "PA18 브링업이 이미 실행 중이야."
         return 0
     fi
-    source "$HOME/waffle_mpx/src/tools/lyrical_env.bash" || return 1
+    source "${WAFFLE_MPX_WS:-$HOME/waffle_mpx}/src/tools/lyrical_env.bash" || return 1
     export ROS_DOMAIN_ID=18 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
     exec ros2 launch turtlebot3_manipulation_bringup robot.launch.py mode:=hardware opencr_port:=/dev/ttyACM0 lidar_port:=/dev/ttyUSB0 sigterm_timeout:=30
 )
@@ -32,7 +42,7 @@ esc() (
     fi
     sudo -v || return 1
     if pgrep -u "$UID" -f "$launch" >/dev/null; then
-        python3 "$HOME/api_grasp/standby.py" || {
+        _pa18_arm standby || {
             echo '대기자세 복귀에 실패해서 전원을 켜 뒀어.' >&2
             return 1
         }

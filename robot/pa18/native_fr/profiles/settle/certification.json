@@ -1,0 +1,20 @@
+{
+  "clock_cap": 3.5,
+  "tail_start_s": 3.92,
+  "early_rate": 0.68,
+  "start_rate": 1.6,
+  "start_blend_s": 0.22,
+  "mid_blend_s": 0.68,
+  "tail_blend_s": 0.65,
+  "command_s": 4.647573447963607,
+  "peak_velocity": 0.7889038657439437,
+  "peak_acceleration": 1.269994501063632,
+  "min_scene_gaps_mm": [
+    18.3193,
+    39.8358,
+    12.5164,
+    41.7156
+  ],
+  "min_self_gap_mm": 0.10615730606332736,
+  "max_predicted_path_deviation_mm": 7.3997585942928295
+}
