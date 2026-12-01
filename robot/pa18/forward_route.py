@@ -145,7 +145,14 @@ def execute(arm, monitor, collision_free, target, xyz, tool, path, envelope):
     folder = Path(tempfile.mkdtemp(prefix="forward-dr-", dir=RUNS))
     print(f"dr → fr 실행 기록 {folder}", flush=True)
     result = {"mode": "dr_ruckig", "completed": False, "command_s": float(path[0][-1])}
-    t, _, v, a = path
+    t, q, v, a = path
+    # Ruckig knots bound constant-jerk intervals. Zero acceleration at both
+    # ends marks an entire constant-speed interval; exclude any dwell.
+    zero_accel = np.max(np.abs(a), axis=1) < 1e-9
+    cruise = zero_accel[:-1] & zero_accel[1:] & (np.max(np.abs(v[:-1]), axis=1) > 1e-9)
+    result["command_cruise_s"] = float(np.diff(t)[cruise].sum())
+    distance = np.linalg.norm(np.diff(q, axis=0), axis=1)
+    result["command_cruise_distance_fraction"] = float(distance[cruise].sum()/distance.sum())
     result["peak_speed_rad_s"] = float(np.abs(v).max())
     result["peak_accel_rad_s2"] = float(np.abs(a).max())
     result["peak_jerk_rad_s3"] = float(np.abs(np.diff(a, axis=0)/np.diff(t)[:, None]).max())

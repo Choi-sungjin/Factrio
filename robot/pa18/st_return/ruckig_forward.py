@@ -8,8 +8,8 @@ import numpy as np
 from .planner import certify, collision_check
 
 ASSETS = Path(__file__).resolve().parent
-# Limits selected from same-path PA18 encoder and chassis IMU trials.
-FORWARD_SPEED = .72    # rad/s
+# Cap speed so the middle half of DR → FR can run at constant joint velocities.
+FORWARD_SPEED = .46    # rad/s
 FORWARD_ACCEL = .45    # rad/s²
 MAX_JERK = 1.1         # rad/s³
 
