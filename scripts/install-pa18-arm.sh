@@ -19,15 +19,22 @@ cmake -S "$src/native_fr" -B "$build" -DCMAKE_BUILD_TYPE=Release -DPython3_EXECU
 cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
 mkdir -p "$dest"/{st_return,forward}
 install -m644 "$src"/*.py "$dest/"
-install -m644 "$src"/st_return/{planner.py,meshes.npz} "$dest/st_return/"
+install -m755 "$src/forward.sh" "$dest/"
+install -m644 "$src"/st_return/{planner.py,ruckig_forward.py,meshes.npz} "$dest/st_return/"
 c++ -std=c++17 -O2 -fPIC -shared -I/usr/include/eigen3 -I"$src/native_fr/src" \
     "$src/st_return/check.cpp" "$src/native_fr/src/geometry.cpp" -lfcl -lcrypto -o "$dest/st_return/check.so"
+arch=$(gcc -print-multiarch)
+c++ -std=c++17 -O2 -fPIC -shared -I/opt/ros/lyrical/include -I"$src/native_fr/src" \
+    "$src/st_return/ruckig_profile.cpp" "$src/native_fr/src/geometry.cpp" \
+    -L"/opt/ros/lyrical/lib/$arch" -Wl,-rpath,"/opt/ros/lyrical/lib/$arch" -lruckig -lcrypto -o "$dest/st_return/ruckig_profile.so"
 install -m755 "$build"/{fr_native,fr_recorder,fr_timing} "$src/native_fr/fr.sh" "$dest/forward/"
 install -m644 "$profile"/{plan.bin,plan.npz,scene.json,command.npz,collision.npz,certification.json} "$dest/forward/"
 ln -s ../forward/plan.bin "$dest/st_return/plan.bin"
 (cd "$dest/forward" && cat "$profile/SHA256SUMS" > fr_native.sha256 && sha256sum fr_native fr_recorder fr_timing fr.sh >> fr_native.sha256 && ./fr.sh --check)
 (cd "$dest" && /usr/bin/python3 - <<'PY'
 import dr, jog, standby, lotion_cycle
+from st_return.ruckig_forward import forward_model
+forward_model()
 from jacobian_approach import REST
 from st_return.planner import collision_check
 if not collision_check()(REST):

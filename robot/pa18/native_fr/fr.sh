@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -e
-input_epoch=$EPOCHREALTIME
+input_epoch=${FR_INPUT_EPOCH:-$EPOCHREALTIME}
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 case "$#:${1:-}" in
   1:--help|1:-h) echo "fr         대기자세에서 팔만 전진"

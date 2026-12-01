@@ -164,7 +164,7 @@ def receive(conn, fds):
     if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
         raise ValueError("팔 명령 길이 초과")
     name, preview, joint, degrees = json.loads(data)
-    if name not in ("st", "jog") or type(preview) is not bool:
+    if name not in ("st", "jog", "fr-route") or type(preview) is not bool:
         raise ValueError("알 수 없는 팔 명령")
     step = type(joint) is int and 1 <= joint <= 4 and type(degrees) in (int, float) and math.isfinite(degrees) and .25 <= abs(degrees) <= 10
     if (joint is not None or degrees is not None) and not (name == "jog" and step):
@@ -200,6 +200,9 @@ class Commands:
         self.guard()
         if name == "st":
             self.park(self.arm, check_only=preview)
+        elif name == "fr-route":
+            from forward_route import run
+            return run(self.arm, preview)
         elif joint is not None:
             self.arm.step(joint, degrees, preview)
         else:
@@ -243,8 +246,7 @@ def handle(conn, commands, path=LOCK):
         fcntl.flock(fds[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
         commands.conn = conn
         with contextlib.redirect_stdout(Output(conn)):
-            commands.run(request, fds[1] if len(fds) == 2 else None)
-        code = 0
+            code = commands.run(request, fds[1] if len(fds) == 2 else None) or 0
     except KeyboardInterrupt:
         code = 130
     except Exception as exc:

@@ -4,7 +4,7 @@ _pa18_arm() (
     export OPENBLAS_NUM_THREADS=1 ROS_DOMAIN_ID=18 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
     if [[ ${ROS_DISTRO:-} != lyrical ]]; then source /opt/ros/lyrical/setup.bash || return; fi
     local release="$HOME/.local/share/factrio-pa18/current"
-    if [[ $1 == fr ]]; then shift; exec bash "$release/forward/fr.sh" "$@"; fi
+    if [[ $1 == fr ]]; then shift; exec bash "$release/forward.sh" "$@"; fi
     local script=$1
     shift
     exec /usr/bin/python3 "$release/$script.py" "$@"

@@ -54,7 +54,7 @@ def trajectory(start, end, bend, speed, accel):
     return t, q, v, a
 
 
-def certify(t, q, v, a, measured, check, guard):
+def predicted_paths(t, q, v, a, measured):
     # Evaluate the same piecewise quintic sent to ROS, including the joints'
     # independently delayed feedback and continuity from the measured start.
     h = np.diff(t)[:, None]
@@ -78,14 +78,18 @@ def certify(t, q, v, a, measured, check, guard):
         expected = sample(clock)
         offset = (measured-q[0]) * (1-u)
         paths = (expected, expected+offset) if not any(lag) and np.any(offset) else (expected+offset,)
-        for path in paths:
-            # Test folded end first, discard duplicate end holds, and poll cancellation.
-            indices = np.r_[True, np.any(np.diff(path,axis=0) != 0,axis=1)]
-            unique = path[indices][::-1]
-            for first in range(0,len(unique),16):
-                guard()
-                if not check(unique[first:first+16]):
-                    return False
+        yield from paths
+
+
+def certify(t, q, v, a, measured, check, guard):
+    for path in predicted_paths(t, q, v, a, measured):
+        # Test folded end first, discard duplicate end holds, and poll cancellation.
+        indices = np.r_[True, np.any(np.diff(path,axis=0) != 0,axis=1)]
+        unique = path[indices][::-1]
+        for first in range(0, len(unique), 16):
+            guard()
+            if not check(unique[first:first+16]):
+                return False
     return True
 
 

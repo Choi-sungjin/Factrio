@@ -40,7 +40,7 @@ source install/setup.bash
 git clone --branch bringbring https://github.com/Choi-sungjin/Factrio.git
 cd Factrio
 # 이미 받은 저장소에서는 위 두 줄 대신 저장소에서 git switch bringbring && git pull --ff-only
-sudo apt install build-essential cmake libssl-dev libjson-c-dev libeigen3-dev libfcl-dev libopencv-dev python3-numpy python3-opencv ros-lyrical-rclcpp-action ros-lyrical-control-msgs ros-lyrical-tf2-ros-py ros-lyrical-rmw-cyclonedds-cpp
+sudo apt install build-essential cmake libssl-dev libjson-c-dev libeigen3-dev libfcl-dev ros-lyrical-ruckig libopencv-dev python3-numpy python3-opencv ros-lyrical-rclcpp-action ros-lyrical-control-msgs ros-lyrical-tf2-ros-py ros-lyrical-rmw-cyclonedds-cpp
 ./scripts/install-pa18-arm.sh
 source ~/.bashrc
 fr --check
@@ -53,7 +53,7 @@ fr --check
 | `br` | 하드웨어와 제어기를 시작합니다. |
 | `st` | 현재 자세에서 중간 정지 없이 대기자세까지 복귀합니다. 충돌 여유를 확보할 수 없으면 멈춥니다. |
 | `dr` | PA18에서 기록한 네 관절 각도로 이동합니다. |
-| `fr` | 대기자세에서 팔만 앞으로 뻗습니다. 먼저 `st`로 대기자세에 둡니다. |
+| `fr` | 대기자세에서는 저장된 경로로, `dr`에서는 러킥으로 계산한 경로로 팔만 전진합니다. `dr → fr`의 관절 속도 한도는 0.72 rad/s, 가속도는 0.45 rad/s², 저크는 1.1 rad/s³입니다. `fr --check-route`로 현재 출발 경로를 확인할 수 있습니다. |
 | `jog` | `1`~`4`로 관절을 고르고 키패드 `+`·`-`로 움직입니다. `[`·`]`로 이동량을 바꾸고 `q`로 끝냅니다. |
 | `esc` | 브링업 중이면 대기자세 복귀 후 전원을 끕니다. 팔이 사용 중이거나 복귀에 실패하면 종료를 중단합니다. 브링업이 꺼져 있으면 바로 종료합니다. |
 
