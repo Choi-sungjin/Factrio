@@ -1655,8 +1655,8 @@ def run():
     ntick = [0]
     t_wall = time.monotonic()
     last_print = 0.
+    paused = False   # 반복을 넘어 유지: 계획기·API 답을 기다리느라 멈춘 뒤 `continue`로 넘어가도 다음 반복에서 다시 재생해야 한다
     while any(alive):
-        paused = False
         jobs = {}
         for i in range(N):
             if not alive[i] or cmds[i] is not None or i in waiting:
@@ -1703,8 +1703,9 @@ def run():
         if round(clock.get_current_time() / TICK) % 40 == 0:
             save_ledger()
             save_planner_ledger()
-        if paused or not clock.is_playing():   # 이번 반복에서 멈췄으면 항상 다시 재생(멈춤은 다음 갱신에야 반영돼
-            clock.play()                         # is_playing()이 아직 True일 수 있다: 즉시 답하는 규칙 계획기에서 발생)
+        if paused or not clock.is_playing():   # 멈췄으면 항상 다시 재생(멈춤은 다음 갱신에야 반영돼 is_playing()이 아직 True일 수 있다:
+            clock.play()                         # 즉시 답하는 규칙 계획기, 화면 캡처 없이 답을 기다린 Qwen·GPT 계획기에서 발생)
+            paused = False
         if not any(alive):
             break
         for i, c in enumerate(cmds):
