@@ -32,6 +32,27 @@ source install/setup.bash
 ## 설정
 `.env.example`을 `.env`로 복사해 API 키를 넣습니다. `.env`는 커밋하지 않습니다.
 
+## PA18 터미널 명령
+
+PA18에서 `br`로 브링업을 시작하고, 다른 PA18 터미널에서 팔 명령을 입력합니다.
+
+| 명령 | 동작 |
+| --- | --- |
+| `br` | 로봇 하드웨어와 ROS 2 제어기를 시작합니다. 이미 실행 중이면 알려 줍니다. |
+| `st` | 팔을 대기자세로 접습니다. |
+| `fr` | 저장된 경로를 따라 팔을 앞으로 뻗습니다. 바퀴와 그리퍼는 그대로 둡니다. |
+| `jog` | `1`~`4`로 관절을 고르고 키패드 `+`·`-`로 움직입니다. `[`·`]`로 이동량을 바꾸고 `q`로 끝냅니다. |
+| `esc` | 브링업 중이면 팔을 대기자세로 접은 뒤 라즈베리 파이를 종료합니다. 복귀에 실패하거나 팔 명령이 실행 중이면 종료를 중단합니다. 브링업이 꺼져 있으면 바로 종료합니다. |
+
+명령은 PA18에 설치된 `~/api_grasp`와 `~/waffle_mpx`를 사용합니다. 단축 명령을 다시 등록할 때는 PA18의 저장소 루트에서 다음을 실행합니다.
+
+```bash
+install -Dm644 scripts/pa18-shortcuts.bash ~/.config/pa18/shortcuts.bash
+line='source "$HOME/.config/pa18/shortcuts.bash"'
+grep -qxF "$line" ~/.bashrc || printf '\n%s\n' "$line" >> ~/.bashrc
+source ~/.bashrc
+```
+
 ## 규칙
 - ROS 노드는 모두 C++(rclcpp)로 작성합니다. launch 파일은 XML(`*.launch.xml`)을 사용합니다.
 - `learning/`의 학습 코드만 Python이며, 추론은 C++에서 ONNX 모델을 불러와 수행합니다.
