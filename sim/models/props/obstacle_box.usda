@@ -1,0 +1,64 @@
+#usda 1.0
+(
+    defaultPrim = "ObstacleBox"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "ObstacleBox" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    doc = "Obstacle box 300 x 200 x 200 mm, ~0.3 kg, rigid body. Origin: bottom centre."
+    kind = "component"
+)
+{
+    point3f physics:centerOfMass = (0, 0, 0.1)
+    float physics:mass = 0.3
+    custom float physxRigidBody:angularDamping = 1.5
+    custom bool physxRigidBody:enableCCD = 1
+    custom float physxRigidBody:linearDamping = 0.4
+    custom float physxRigidBody:maxDepenetrationVelocity = 0.5
+    custom int physxRigidBody:solverPositionIterationCount = 16
+    custom int physxRigidBody:solverVelocityIterationCount = 4
+
+    def "Looks"
+    {
+        def Material "BoxPhysics" (
+            prepend apiSchemas = ["PhysicsMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.55
+            float physics:restitution = 0
+            float physics:staticFriction = 0.65
+        }
+
+        def Material "Cardboard"
+        {
+            token outputs:surface.connect = </ObstacleBox/Looks/Cardboard/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.72, 0.55, 0.35)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.9
+                token outputs:surface
+            }
+        }
+    }
+
+    def Cube "Body" (
+        prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI"]
+    )
+    {
+        rel material:binding = </ObstacleBox/Looks/Cardboard>
+        rel material:binding:physics = </ObstacleBox/Looks/BoxPhysics> (
+            bindMaterialAs = "weakerThanDescendants"
+        )
+        double size = 1
+        float3 xformOp:scale = (0.3, 0.2, 0.2)
+        double3 xformOp:translate = (0, 0, 0.1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+}
+
