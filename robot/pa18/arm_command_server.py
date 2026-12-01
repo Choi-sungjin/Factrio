@@ -164,7 +164,7 @@ def receive(conn, fds):
     if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
         raise ValueError("팔 명령 길이 초과")
     name, preview, joint, degrees = json.loads(data)
-    if name not in ("st", "jog", "fr-route") or type(preview) is not bool:
+    if name not in ("st", "jog", "fr-route", "routine") or type(preview) is not bool:
         raise ValueError("알 수 없는 팔 명령")
     step = type(joint) is int and 1 <= joint <= 4 and type(degrees) in (int, float) and math.isfinite(degrees) and .25 <= abs(degrees) <= 10
     if (joint is not None or degrees is not None) and not (name == "jog" and step):
@@ -202,6 +202,9 @@ class Commands:
             self.park(self.arm, check_only=preview)
         elif name == "fr-route":
             from forward_route import run
+            return run(self.arm, preview)
+        elif name == "routine":
+            from routine import run
             return run(self.arm, preview)
         elif joint is not None:
             self.arm.step(joint, degrees, preview)

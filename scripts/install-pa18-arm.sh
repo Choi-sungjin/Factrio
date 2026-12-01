@@ -20,7 +20,7 @@ cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
 mkdir -p "$dest"/{st_return,forward}
 install -m644 "$src"/*.py "$dest/"
 install -m755 "$src/forward.sh" "$dest/"
-install -m644 "$src"/st_return/{planner.py,ruckig_forward.py,meshes.npz} "$dest/st_return/"
+install -m644 "$src"/st_return/{planner.py,ruckig_forward.py,routine_path.py,routine_policy.json,meshes.npz} "$dest/st_return/"
 c++ -std=c++17 -O2 -fPIC -shared -I/usr/include/eigen3 -I"$src/native_fr/src" \
     "$src/st_return/check.cpp" "$src/native_fr/src/geometry.cpp" -lfcl -lcrypto -o "$dest/st_return/check.so"
 arch=$(gcc -print-multiarch)
@@ -33,12 +33,23 @@ ln -s ../forward/plan.bin "$dest/st_return/plan.bin"
 (cd "$dest/forward" && cat "$profile/SHA256SUMS" > fr_native.sha256 && sha256sum fr_native fr_recorder fr_timing fr.sh >> fr_native.sha256 && ./fr.sh --check)
 (cd "$dest" && /usr/bin/python3 - <<'PY'
 import dr, jog, standby, lotion_cycle
+from itertools import product
+import numpy as np
+from routine import load_policy
+from st_return.routine_path import poses
+load_policy()
 from st_return.ruckig_forward import forward_model
 forward_model()
 from jacobian_approach import REST
 from st_return.planner import collision_check
 if not collision_check()(REST):
     raise SystemExit("대기자세 충돌 모델 검사 실패")
+# Verify the four-axis encoder neighbourhood that straddled the original fold.
+tick = 2*np.pi/4096
+standby = poses()["st"]
+offsets = tick*np.array(list(product(range(-4, 5), repeat=4)))
+if not collision_check()(standby+offsets):
+    raise SystemExit("루틴 대기자세의 엔코더 변동 범위에서 간격 부족")
 PY
 )
 if (( $# )); then echo "빌드 및 경로 확인 성공 $dest"; exit 0; fi

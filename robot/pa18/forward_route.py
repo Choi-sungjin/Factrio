@@ -137,7 +137,7 @@ def check_tracking(pos, xyz, tool, envelope):
     tip = np.asarray(fk_base(pos, tool))
     threshold = .009 if np.linalg.norm(tip-xyz) < .065 else .018
     if np.min(np.sum((envelope-tip)**2, axis=1)) > threshold**2:
-        raise RuntimeError("팔 끝이 dr → fr 경로의 허용 범위를 벗어났어.")
+        raise RuntimeError("팔 끝이 명령 경로의 허용 범위를 벗어났어.")
 
 
 def execute(arm, monitor, collision_free, target, xyz, tool, path, envelope):
@@ -156,9 +156,21 @@ def execute(arm, monitor, collision_free, target, xyz, tool, path, envelope):
     result["peak_speed_rad_s"] = float(np.abs(v).max())
     result["peak_accel_rad_s2"] = float(np.abs(a).max())
     result["peak_jerk_rad_s3"] = float(np.abs(np.diff(a, axis=0)/np.diff(t)[:, None]).max())
+    try:
+        execute_checked(arm, monitor, collision_free, target, xyz, tool, path, envelope,
+                        result, folder/"joints.csv", "dr → fr")
+    except (Exception, KeyboardInterrupt) as exc:
+        result["stop_reason"] = str(exc) or type(exc).__name__
+        raise
+    finally:
+        result["finish_epoch"] = time.time()
+        (folder/"result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def execute_checked(arm, monitor, collision_free, target, xyz, tool, path, envelope, result, csv_path, label):
     previous = arm.check_feedback
     try:
-        with (folder/"joints.csv").open("w") as stream:
+        with csv_path.open("w") as stream:
             writer = csv.writer(stream)
             writer.writerow(["epoch", *["ref_"+n for n in ARM], *ARM])
             last = None
@@ -186,13 +198,8 @@ def execute(arm, monitor, collision_free, target, xyz, tool, path, envelope):
             endpoint_mm = np.linalg.norm(np.array(fk_base(actual, tool))-xyz)*1000.
             result.update(endpoint_mm=float(endpoint_mm), joint_error_deg=float(np.degrees(max(abs(actual-target)))))
             if endpoint_mm > 8.:
-                raise RuntimeError(f"전진 끝점 오차 {endpoint_mm:.1f} mm가 8 mm를 넘었어.")
+                raise RuntimeError(f"끝점 오차 {endpoint_mm:.1f} mm가 8 mm를 넘었어.")
             result["completed"] = True
-            print(f"dr → fr 도착. 손끝 오차 {endpoint_mm:.1f} mm.", flush=True)
-    except (Exception, KeyboardInterrupt) as exc:
-        result["stop_reason"] = str(exc) or type(exc).__name__
-        raise
+            print(f"{label} 도착. 손끝 오차 {endpoint_mm:.1f} mm.", flush=True)
     finally:
         arm.check_feedback = previous
-        result["finish_epoch"] = time.time()
-        (folder/"result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
