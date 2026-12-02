@@ -11,11 +11,12 @@ PY = Path(os.environ.get('LEROBOT_PY', Path.home() / 'waffle_mpx/.venv-lerobot/b
 
 
 class Client:
-    def __init__(self, ckpt):
+    def __init__(self, ckpt, brain_ckpt=None):
         env = os.environ.copy()
         env['HF_HUB_OFFLINE'] = '1'
         env.pop('PYTHONPATH', None)
-        self.p = subprocess.Popen([str(PY), str(HERE / 'qwen_planner_worker.py'), str(ckpt) if ckpt else 'base'],
+        self.p = subprocess.Popen([str(PY), str(HERE / 'qwen_planner_worker.py'), str(ckpt) if ckpt else 'base',
+                                   str(brain_ckpt) if brain_ckpt else 'none'],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(HERE / '.qwen_worker.log', 'w'),
                                   text=True, bufsize=1, env=env)
         self.lock = threading.Lock()
@@ -34,6 +35,16 @@ class Client:
             out = json.loads(self.p.stdout.readline())
         return dict(status='ok', action=out['action'], latency=time.monotonic() - t0, usage=None,
                     reasoning_summary='', scores=out.get('scores'))
+
+    def brain(self, inp, think=True):
+        """학생 두뇌 한 턴: → {action, latency, scores}"""
+        t0 = time.monotonic()
+        with self.lock:
+            self.p.stdin.write(json.dumps(dict(mode='brain', inp=inp, think=think), ensure_ascii=False) + '\n')
+            self.p.stdin.flush()
+            out = json.loads(self.p.stdout.readline())
+        out['latency'] = time.monotonic() - t0
+        return out
 
     def close(self):
         self.p.terminate()

@@ -80,3 +80,9 @@ DISTILL_DIR=runs watch -t -n 10 python3 distill_status.py student-op1 eval-stude
 - 인식은 시뮬 대역(잡음 모델)이다. 실물 D435와 검출기가 내는 확신도 분포는 다를 수 있으니, 실물 인식 기록으로 다시 확인해야 한다.
 - Isaac 실행기(`sim/trash_compare/trash_run.py --planner qwen`)와의 통합 시험은 아직 하지 않았다.
 - 로봇 쪽 추론 규칙(C++, ONNX)과 달리 아직 Python 작업 프로세스로 돈다.
+
+## 경기장 판(2026-12-02)
+- `planner_layer.Perception(sizes=, lying=)`: 물체마다 다른 실제 크기와 누운 자세를 반영합니다. 누운 물체는 높이 칸이 두께, 폭 칸이 길이입니다.
+- `--prompt arena`(`train_planner.py`): 경기장 크기 범위와 "누운 페트병은 건너뜀" 규칙이 든 프롬프트로 학습합니다. 어댑터 폴더의 `prompt_arena` 표시로 작업자가 같은 프롬프트를 고릅니다.
+- `mission_sim.py --sizes arena --lying-p 0.3`: 같은 조건으로 교사 데이터 수집과 평가를 합니다(Sol 단가 반영).
+- 작업자 하나에 계획기와 두뇌 어댑터(`learning/brain`)를 함께 올리고, 요청의 `mode`로 고릅니다(`qwen_planner.Client(ckpt, brain_ckpt=...)`, `client.brain(inp, think=)`).
