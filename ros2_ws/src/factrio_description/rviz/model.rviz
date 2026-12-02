@@ -232,11 +232,11 @@ Visualization Manager:
           Value: true
         wheel_right_link:
           Value: true
-      Marker Scale: 0.20000000298023224
+      Marker Scale: 0.06
       Name: TF
-      Show Arrows: true
+      Show Arrows: false
       Show Axes: true
-      Show Names: true
+      Show Names: false
       Tree:
         base_footprint:
           base_link:

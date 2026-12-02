@@ -5,10 +5,13 @@
   <arg name="use_fake_hardware" default="false" description="Use mock ros2_control hardware"/>
   <arg name="fake_sensor_commands" default="false" description="Enable mock sensor commands"/>
   <arg name="opencr_port" default="/dev/ttyACM0" description="OpenCR USB port"/>
+  <arg name="project3_cameras" default="true" description="Mount D435 on wrist (link5) and inverted RPi Camera V2 under Deck 3"/>
+  <arg name="wrist_bracket_mass" default="0.010" description="Measured mass (kg) of 3D-printed wrist bracket"/>
+  <arg name="pi_camera_driver_flip_180" default="true" description="Set true if RPi camera driver flips image 180 deg in software"/>
 
   <node pkg="robot_state_publisher" exec="robot_state_publisher" output="screen">
     <param name="robot_description"
-           value="$(command 'xacro $(find-pkg-share factrio_description)/urdf/turtlebot3_manipulation.urdf.xacro prefix:=$(var prefix) pa18_arm:=$(var pa18_arm) use_sim:=$(var use_sim) use_fake_hardware:=$(var use_fake_hardware) fake_sensor_commands:=$(var fake_sensor_commands) opencr_port:=$(var opencr_port)')"
+           value="$(command 'xacro $(find-pkg-share factrio_description)/urdf/turtlebot3_manipulation.urdf.xacro prefix:=$(var prefix) pa18_arm:=$(var pa18_arm) use_sim:=$(var use_sim) use_fake_hardware:=$(var use_fake_hardware) fake_sensor_commands:=$(var fake_sensor_commands) opencr_port:=$(var opencr_port) project3_cameras:=$(var project3_cameras) wrist_bracket_mass:=$(var wrist_bracket_mass) pi_camera_driver_flip_180:=$(var pi_camera_driver_flip_180)')"
            type="str"/>
   </node>
 </launch>

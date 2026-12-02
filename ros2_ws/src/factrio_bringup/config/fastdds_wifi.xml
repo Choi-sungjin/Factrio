@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<profiles xmlns="http://www.eprosima.com">
+  <transport_descriptors>
+    <transport_descriptor><transport_id>udp_big</transport_id><type>UDPv4</type>
+      <sendBufferSize>33554432</sendBufferSize><receiveBufferSize>33554432</receiveBufferSize></transport_descriptor>
+    <transport_descriptor><transport_id>shm</transport_id><type>SHM</type></transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="wifi_big_buffers" is_default_profile="true"><rtps>
+    <useBuiltinTransports>false</useBuiltinTransports>
+    <userTransports><transport_id>udp_big</transport_id><transport_id>shm</transport_id></userTransports>
+  </rtps></participant>
+</profiles>

@@ -8,7 +8,7 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <xacro:macro name="open_manipulator_x" params="prefix=''">
+  <xacro:macro name="open_manipulator_x" params="prefix='' wrist_lower:=-1.30">
 
     <xacro:property
       name="meshes_file_direction"
@@ -148,7 +148,8 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
       <child link="${prefix}link5"/>
       <origin xyz="0.124 0.0 0.0" rpy="0 0 0"/>
       <axis xyz="0 1 0"/>
-      <limit velocity="4.8" effort="4.1" lower="${arm_min[3]}" upper="${arm_max[3]}" />
+      <!-- 손목 아래 한계: 팔 한계(arm_min)와 손목 D435 브래킷 제약(wrist_lower) 중 더 좁은 쪽 -->
+      <limit velocity="4.8" effort="4.1" lower="${max(arm_min[3], wrist_lower)}" upper="${arm_max[3]}" />
       <dynamics damping="0.1"/>
     </joint>
 

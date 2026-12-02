@@ -1,5 +1,5 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:macro name="turtlebot3_manipulation_system" params="name prefix use_sim:=^|false use_fake_hardware:=^|false fake_sensor_commands:=^|false">
+  <xacro:macro name="turtlebot3_manipulation_system" params="name prefix wrist_lower:=-1.30 use_sim:=^|false use_fake_hardware:=^|false fake_sensor_commands:=^|false">
     <xacro:unless value="${use_sim}">
       <ros2_control name="${name}" type="system">
         <hardware>
@@ -76,7 +76,7 @@
             <param name="initial_value">0.0</param>
           </state_interface>
         </sensor>
-        <xacro:arm_interfaces prefix="${prefix}"/>
+        <xacro:arm_interfaces prefix="${prefix}" wrist_lower="${wrist_lower}"/>
         <joint name="${prefix}gripper_right_joint">
           <state_interface name="position">
             <param name="initial_value">0.0</param>
@@ -104,7 +104,7 @@
           <param name="joint_states_topic">/isaac/joint_states</param>
           <param name="trigger_joint_command_threshold">-1</param>
         </hardware>
-        <xacro:arm_interfaces prefix="${prefix}"/>
+        <xacro:arm_interfaces prefix="${prefix}" wrist_lower="${wrist_lower}"/>
       </ros2_control>
     </xacro:if>
   </xacro:macro>
@@ -134,7 +134,7 @@
       </state_interface>
     </joint>
   </xacro:macro>
-  <xacro:macro name="arm_interfaces" params="prefix">
+  <xacro:macro name="arm_interfaces" params="prefix wrist_lower:=-1.30">
     <joint name="${prefix}joint1">
       <command_interface name="position">
         <param name="min">${arm_min[0]}</param>
@@ -173,7 +173,8 @@
     </joint>
     <joint name="${prefix}joint4">
       <command_interface name="position">
-        <param name="min">${arm_min[3]}</param>
+        <!-- 손목 아래 한계: 팔 한계(arm_min)와 손목 D435 브래킷 제약(wrist_lower) 중 더 좁은 쪽 -->
+        <param name="min">${max(arm_min[3], wrist_lower)}</param>
         <param name="max">${arm_max[3]}</param>
       </command_interface>
       <state_interface name="position">

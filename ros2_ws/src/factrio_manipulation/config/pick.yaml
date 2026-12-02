@@ -1,0 +1,15 @@
+pick_node:
+  ros__parameters:
+    min_margin_deg: 10.0        # every joint at least this far from its limit at the grasp
+    fingertip_offset_m: 0.0     # object axis ahead of end_effector_link when closing; 0.011 left the block
+                                # half past the fingertips, -0.005 shrank the reachable x band to <=0.248 m
+    backoff_m: 0.06             # pre-grasp distance back along the gripper axis
+    lift_m: 0.10
+    descend_s: 2.5
+    lift_s: 2.5
+    gripper_open_m: 0.019       # gripper_left_joint limits [-0.015, 0.019]
+    gripper_closed_m: -0.010
+    holding_threshold_m: -0.007 # fingers stopped above this while closing = holding
+    gripper_s: 2.0
+    velocity_scaling: 0.3       # MoveIt velocity/acceleration scaling for the reach
+    floor_z_m: -0.010           # floor height in base_link

@@ -11,6 +11,9 @@ __pycache__/
 *.pyc
 .venv/
 
+# run logs
+logs/
+
 # large artifacts
 *.ckpt
 *.safetensors

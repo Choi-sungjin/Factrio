@@ -1,0 +1,71 @@
+gpt_action_node:
+  ros__parameters:
+    model: ""                     # empty -> OPENAI_VLM_MODEL from .env
+    request_timeout_s: 30
+
+    frame_topic: /rgbd/frame      # rgbd_relay_node on the robot (color jpeg + depth png)
+    cancel_topic: /gpt_action/cancel
+    odom_topic: /odom
+    instruction_topic: /gpt_action/instruction
+    cmd_vel_topic: /cmd_vel
+    cmd_vel_stamped: true         # false if the robot expects geometry_msgs/Twist
+    arm_topic: /arm_controller/joint_trajectory
+    gripper_topic: /gripper_controller/joint_trajectory
+    gripper_joint: gripper_left_joint
+
+    dry_run: true                 # true: log only, never send commands
+    enable_base: true
+    enable_arm: false
+    enable_gripper: false
+
+    max_distance_m: 0.3
+    max_angle_deg: 90.0
+    linear_speed: 0.06            # m/s
+    angular_speed: 0.4            # rad/s (max, slows near the goal)
+    motion_timeout_s: 15.0
+    max_image_age_s: 2.0
+
+    # go-to loop ("go in front of the can")
+    max_steps: 12
+    standoff_m: 0.10              # default stop distance (camera -> object surface) when the instruction gives none
+    standoff_min_m: 0.08          # distance from the instruction is clamped to [min, max]
+    standoff_max_m: 1.0
+    arrive_tolerance_m: 0.03
+    pick_arrive_tolerance_m: 0.01 # pick: object axis must stay inside the reachable x band (~0.20-0.25 m)
+    camera_offset_m: 0.117        # depth origin (camera_link) x ahead of base_link
+    approach_action: /approach_point   # approach_controller_node on the robot
+    confirm_with_gpt: true        # one GPT call at the end to confirm the object in front
+    obstacle_margin_m: 0.08       # depth closer than (target - margin) in the corridor = obstacle
+    obstacle_min_px: 30           # ignore stray depth pixels: need this many sampled obstacle pixels
+    obstacle_frames: 2            # obstacle must be seen in this many consecutive frames to cancel
+
+    # pick ("캔 집어"): approach so the object axis lands at grasp_x_m, then pick_node (MoveIt)
+    pick_action: /pick_object
+    grasp_x_m: 0.232              # object axis x in base_link; reachable 0.200-0.254 m with fingertip_offset 0
+    grasp_below_top_m: 0.025      # fingertips this far below the measured object top
+    default_radius_m: 0.033       # used when depth cannot measure the width
+    floor_z_base_m: -0.010        # floor height in base_link
+    arrive_angle_deg: 8.0
+    turn_only_above_deg: 15.0     # larger bearing: turn only, then look again
+    max_step_distance_m: 0.4
+    search_angle_deg: 35.0
+    min_clearance_m: 0.25         # cancel the approach if an obstacle comes this close
+    depth_window_px: 5
+    grid_cols: 6
+    grid_rows: 4
+    settle_s: 0.4                 # wait after motion before taking the next frame
+    camera_height_m: 0.087        # measured from floor depth; points lower than (height - margin) = floor
+    floor_margin_m: 0.03
+    corridor_fraction: 0.45       # central image width checked for obstacles before driving
+
+    arm_joint_names: [joint1, joint2, joint3, joint4]
+    arm_pose_names: [home, ready]
+    arm_pose_values: [0.0, -1.0, 0.3, 0.7,    # home
+                      0.0,  0.0, 0.0, 0.0]    # ready
+    arm_move_time_s: 3.0
+    gripper_open: 0.019           # joint limit [-0.015, 0.019] m
+    gripper_close: -0.009
+    gripper_move_time_s: 1.5
+
+    save_dir: ""                  # saves jpg + json per request when set
+    timing_log: ""                # CSV of per-request timing, set by scripts/gpt_action.sh

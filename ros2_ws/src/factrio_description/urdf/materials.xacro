@@ -61,4 +61,16 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/foxy-devel/open_manipulator
     <color rgba="0.20 0.20 0.22 1.0"/>
   </material>
 
+  <material name="mount_orange">
+    <color rgba="0.96 0.62 0.20 1.0"/>
+  </material>
+
+  <material name="mount_teal">
+    <color rgba="0.10 0.52 0.55 1.0"/>
+  </material>
+
+  <material name="pcb_green">
+    <color rgba="0.10 0.68 0.28 1.0"/>
+  </material>
+
 </robot>
