@@ -3,6 +3,7 @@
 import math
 import time
 
+from sp import load
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterType
@@ -16,7 +17,14 @@ class HoldDrive:
     DIRECTIONS = {"up": (1, 0), "down": (-1, 0), "left": (0, 1), "right": (0, -1)}
     WATCHDOG = 0.5
 
-    def __init__(self, jog, preview):
+    def __init__(self, jog, preview, speeds=None):
+        speeds = load() if speeds is None else speeds
+        self.left = speeds["left_wheel"] / 100
+        self.right = speeds["right_wheel"] / 100
+        # PA18 hardware_controller_manager.yaml. Live asymmetric commands
+        # require the effective separation read from the active controller.
+        self.separation = .288
+        self.forward = self.turn = 0.0
         self.node = jog.node
         self.preview = preview
         self.linear = self.angular = 0.0
@@ -46,9 +54,17 @@ class HoldDrive:
     def _ready(self, now):
         if self.pending is not None and self.pending.done():
             try:
-                value, = self.pending.result().values
+                value, *geometry = self.pending.result().values
                 self.timeout_ok = (value.type == ParameterType.PARAMETER_DOUBLE
                                    and 0 < value.double_value <= self.WATCHDOG)
+                if self.left != self.right:
+                    separation, multiplier = geometry
+                    if any(v.type != ParameterType.PARAMETER_DOUBLE for v in geometry):
+                        raise ValueError("invalid wheel geometry")
+                    separation = separation.double_value * multiplier.double_value
+                    if not math.isfinite(separation) or separation <= 0:
+                        raise ValueError("invalid wheel separation")
+                    self.separation = separation
             except (RuntimeError, ValueError, AttributeError):
                 self.timeout_ok = False
             self.pending = None
@@ -58,8 +74,10 @@ class HoldDrive:
                 self.pending = None
                 self.timeout_ok = False
             if self.parameters.service_is_ready():
-                self.pending = self.parameters.call_async(
-                    GetParameters.Request(names=["cmd_vel_timeout"]))
+                names = ["cmd_vel_timeout"]
+                if self.left != self.right:
+                    names.extend(("wheel_separation", "wheel_separation_multiplier"))
+                self.pending = self.parameters.call_async(GetParameters.Request(names=names))
             else:
                 self.timeout_ok = False
             self.next_check = now + (2.0 if self.timeout_ok else 0.5)
@@ -113,12 +131,22 @@ class HoldDrive:
             return
         was_moving = self.moving
         x, z = self.DIRECTIONS.get(direction, (0, 0))
-        self.linear = self._ramp(self.linear, x * self.MAX_LINEAR, 0.40, 0.80, dt)
-        self.angular = self._ramp(self.angular, z * self.MAX_ANGULAR, 2.0, 4.0, dt)
+        self.forward = self._ramp(self.forward, x * self.MAX_LINEAR, 0.40, 0.80, dt)
+        self.turn = self._ramp(self.turn, z * self.MAX_ANGULAR, 2.0, 4.0, dt)
+        if self.left == self.right:
+            self.linear = self.forward * self.left
+            self.angular = self.turn * self.left
+        else:
+            half_track = self.separation / 2
+            left = (self.forward - self.turn * half_track) * self.left
+            right = (self.forward + self.turn * half_track) * self.right
+            self.linear = (right + left) / 2
+            self.angular = (right - left) / self.separation
         if self.moving or was_moving:
             self._publish()
 
     def stop(self):
+        self.forward = self.turn = 0.0
         if self.moving:
             self.linear = self.angular = 0.0
             self._publish()

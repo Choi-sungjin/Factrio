@@ -11,7 +11,7 @@ REPEAT_LEASE = .16
 RELEASE_LEASE = .8
 ARROWS = {b"A": b"up", b"B": b"down", b"C": b"right", b"D": b"left"}
 KEYPAD = {b"q": b"1", b"r": b"2", b"s": b"3", b"t": b"4",
-          b"u": b"5", b"k": b"+", b"m": b"-"}
+          b"u": b"5", b"v": b"6", b"k": b"+", b"m": b"-"}
 NAMES = {b"up": "↑", b"down": "↓", b"left": "←", b"right": "→"}
 
 
@@ -67,6 +67,7 @@ class TerminalKeys:
 
 def interactive(jog, preview):
     import rclpy
+    from sp import load
     from jog_hold_arm import HoldArm
     from jog_hold_drive import HoldDrive
     from jog_motion import DEFAULT_STEP, LABELS, STEPS
@@ -75,6 +76,7 @@ def interactive(jog, preview):
         raise ValueError("대화 모드는 터미널에서 실행해. 예: jog 2 +1")
     fd = sys.stdin.fileno()
     original = termios.tcgetattr(fd)
+    speeds = load()
     mode = held = None
     arm = drive = None
     step = STEPS.index(DEFAULT_STEP)
@@ -133,10 +135,10 @@ def interactive(jog, preview):
                         halt()
                         mode = selected
                         if mode == 5:
-                            drive = drive or HoldDrive(jog, preview)
+                            drive = drive or HoldDrive(jog, preview, speeds)
                             print("선택 5 바퀴", flush=True)
                         else:
-                            arm = arm or HoldArm(jog, preview)
+                            arm = arm or HoldArm(jog, preview, speeds)
                             print(f"선택 J{mode} {LABELS[mode-1]}", flush=True)
                     continue
                 if key in NAMES and mode and (mode == 5 or key in (b"up", b"down")):
@@ -152,7 +154,7 @@ def interactive(jog, preview):
                     jog.keyboard_fd = fd
                     try:
                         jog.step(mode, STEPS[step] if key == b"+" else -STEPS[step],
-                                 preview, allow_smaller=True)
+                                 preview, allow_smaller=True, speeds=speeds)
                     except StopStep:
                         mode = None
                         print("정지 · 다시 움직이려면 1~5 선택", flush=True)

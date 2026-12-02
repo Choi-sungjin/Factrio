@@ -8,6 +8,7 @@ from builtin_interfaces.msg import Duration
 from rclpy.qos import QoSCompatibility, qos_check_compatible
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
+from sp import MOTORS, load
 from api_grasp import ARM
 from jacobian_approach import safe_segment
 from jog_motion import CONTROLLER, ENCODER_TICK, MAX_STEP, PEAK_ACCEL, TOOL
@@ -74,7 +75,8 @@ def check_path(start, end):
 
 
 class HoldArm:
-    def __init__(self, jog, preview):
+    def __init__(self, jog, preview, speeds=None):
+        self.speeds = load() if speeds is None else speeds
         # Loading meshes takes longer than a control tick on the Pi. Do it
         # when selecting the arm, before any timed command is assembled.
         collision_check()
@@ -207,9 +209,8 @@ class HoldArm:
             if self.progress is None or self.progress[0] != direction:
                 self.progress = direction, stamp, actual[self.axis], start[self.axis]
             _, since, measured_start, commanded_start = self.progress
-            if stamp - since >= 1.:
-                if (direction*(start[self.axis] - commanded_start) > math.radians(2.)
-                        and direction*(actual[self.axis] - measured_start) < 2*ENCODER_TICK):
+            if stamp - since >= 1. and direction*(start[self.axis] - commanded_start) > math.radians(2.):
+                if direction*(actual[self.axis] - measured_start) < 2*ENCODER_TICK:
                     raise RuntimeError("팔 위치가 조그 명령을 따라오지 않아 정지했어.")
                 self.progress = direction, stamp, actual[self.axis], start[self.axis]
         else:
@@ -218,7 +219,8 @@ class HoldArm:
         half_ramp = .5*PEAK_ACCEL*RAMP
         budget = max(0., remaining - .5*direction*velocity*RAMP - ENCODER_TICK)
         cap = math.sqrt(half_ramp**2 + 2*PEAK_ACCEL*budget) - half_ramp
-        target = direction * (MAX_SPEED if self.preview else min(MAX_SPEED, cap))
+        speed = MAX_SPEED * self.speeds[MOTORS[self.axis]] / 100
+        target = direction * (speed if self.preview else min(speed, cap))
         knots = profile(start, velocity, self.axis, target, not direction)
         self.send(knots, ref, actual, planned, wall, header_stamp)
         self.braking = not direction

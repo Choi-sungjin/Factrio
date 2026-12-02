@@ -1,5 +1,5 @@
 # Loaded at the end of ~/.bashrc, including on PA18 installations with older aliases.
-unalias st dr fr jog br esc routine 2>/dev/null || :
+unalias st dr fr jog sp br esc routine 2>/dev/null || :
 _pa18_arm() (
     export OPENBLAS_NUM_THREADS=1 ROS_DOMAIN_ID=18 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
     if [[ ${ROS_DISTRO:-} != lyrical ]]; then source /opt/ros/lyrical/setup.bash || return; fi
@@ -11,6 +11,7 @@ _pa18_arm() (
 )
 st()  { _pa18_arm standby "$@"; }
 dr()  { _pa18_arm dr "$@"; }
+sp()  { /usr/bin/python3 "$HOME/.local/share/factrio-pa18/current/sp.py" "$@"; }
 jog() { _pa18_arm jog "$@"; }
 routine() { _pa18_arm routine "$@"; }
 fr()  { _pa18_arm fr "$@"; }

@@ -22,6 +22,7 @@ from unique_identifier_msgs.msg import UUID
 
 from api_grasp import ARM, LIMITS
 from jacobian_approach import safe_segment
+from sp import MOTORS, load
 from jog_keyboard import StopStep, TerminalKeys, interactive
 
 CONTROLLER = "/arm_controller"
@@ -52,7 +53,7 @@ class StepLimit(ValueError):
     """The requested step exceeds a joint, travel, or clearance limit."""
 
 
-def make_goal(joint, degrees, reference, actual):
+def make_goal(joint, degrees, reference, actual, speed_percent=100):
     if joint not in range(1, 5) or not math.isfinite(degrees) or not .25 <= abs(degrees) <= MAX_STEP:
         raise ValueError("관절 1~4, 이동량은 ±0.25~10°로 입력해.")
     if np.max(np.abs(actual-reference)) > .045:
@@ -82,7 +83,7 @@ def make_goal(joint, degrees, reference, actual):
     # Position and zero endpoint velocities give a cubic smoothstep. Its peak
     # speed is 1.5 * distance / T and peak acceleration is 6 * distance / T².
     travel = abs(target[joint-1]-reference[joint-1])
-    duration = max(MIN_MOVE_SECONDS, 1.5*travel/PEAK_SPEED, math.sqrt(6*travel/PEAK_ACCEL))
+    duration = max(MIN_MOVE_SECONDS, 1.5*travel/PEAK_SPEED, math.sqrt(6*travel/PEAK_ACCEL)) * (100/speed_percent)
     for pos, ns in ((reference, 0), (target, math.ceil(duration*1e9))):
         goal.trajectory.points.append(JointTrajectoryPoint(
             positions=pos.tolist(), velocities=[0.]*4,
@@ -90,9 +91,9 @@ def make_goal(joint, degrees, reference, actual):
     return goal
 
 
-def select_goal(joint, degrees, reference, actual, allow_smaller):
+def select_goal(joint, degrees, reference, actual, allow_smaller, speed_percent=100):
     try:
-        return make_goal(joint, degrees, reference, actual), degrees
+        return make_goal(joint, degrees, reference, actual, speed_percent), degrees
     except StepLimit as original:
         if not allow_smaller:
             raise
@@ -101,7 +102,7 @@ def select_goal(joint, degrees, reference, actual, allow_smaller):
                 continue
             candidate = math.copysign(step, degrees)
             try:
-                return make_goal(joint, candidate, reference, actual), candidate
+                return make_goal(joint, candidate, reference, actual, speed_percent), candidate
             except ValueError:
                 continue
         raise StepLimit(f"{original} 이 방향으로 가능한 작은 스텝도 없어.") from original
@@ -289,12 +290,14 @@ class Jog:
             raise ShortStep("요청보다 적게 움직였어. 추가 명령은 보내지 않았어.")
         raise RuntimeError("무이동·역방향 또는 초과 이동이 측정돼서 중단했어.")
 
-    def step(self, joint, degrees, preview, allow_smaller=False):
+    def step(self, joint, degrees, preview, allow_smaller=False, speeds=None):
+        speeds = load() if speeds is None else speeds
+        speed_percent = speeds[MOTORS[joint-1]]
         if not preview and not (self.client.wait_for_server(timeout_sec=1) and self.cancel.wait_for_service(timeout_sec=1)
                                 and self.result.wait_for_service(timeout_sec=1)):
             raise RuntimeError("팔 제어기에 연결할 수 없어.")
         ref, pos = self.stationary()
-        goal, selected = select_goal(joint, degrees, ref, pos, allow_smaller)
+        goal, selected = select_goal(joint, degrees, ref, pos, allow_smaller, speed_percent)
         if selected != degrees:
             print(f"요청 {degrees:+g}° → 가능한 스텝 {selected:+g}°", flush=True)
         print(f"J{joint} {LABELS[joint-1]} {selected:+g}°", flush=True)
@@ -303,7 +306,7 @@ class Jog:
             return
         # Refresh after terminal output, which can block on an SSH connection.
         ref, pos = self.stationary()
-        goal, confirmed = select_goal(joint, degrees, ref, pos, allow_smaller)
+        goal, confirmed = select_goal(joint, degrees, ref, pos, allow_smaller, speed_percent)
         if confirmed != selected:
             raise ValueError("관절 상태가 바뀌어 가능한 이동량이 달라졌어. 키를 다시 눌러.")
         self.execute_goal(goal)
