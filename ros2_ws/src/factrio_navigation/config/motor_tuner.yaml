@@ -1,0 +1,64 @@
+motor_accel_tuner_node:
+  ros__parameters:
+    cmd_vel_topic: "/cmd_vel"
+    limited_cmd_topic: "/diff_drive_controller/cmd_vel_out"
+    odom_topic: "/odom"
+    imu_topic: "/imu"
+    base_frame_id: "base_link"
+
+    rate_hz: 50.0             # Matches controller_manager 50 Hz update_rate
+
+    # Slip compensation:
+    #   use_imu_heading        : uses OpenCR 200Hz IMU yaw instead of wheel odom yaw for turns/slalom,
+    #                            so even if tires slip on the floor, the chassis rotates to the true target angle!
+    #   hold_heading_in_linear : actively counter-steers using IMU yaw during straight forward/reverse runs
+    use_imu_heading: true
+    hold_heading_in_linear: true
+    k_heading_hold: 2.0
+
+    # Automatic slip / high-center escape:
+    # If wheels spin (|odom_w| > 0.25 rad/s) while IMU yaw rate stays near zero (< 0.04 rad/s) for 0.35s,
+    # backs up briefly and drives straight across the uneven spot before resuming!
+    enable_slip_escape: true
+    max_escape_attempts: 2
+
+    # Profile mode:
+    #   "linear_trapezoid"  : software trapezoid ramp up -> cruise -> ramp down
+    #   "linear_step"       : raw forward step cmd_vel -> 0
+    #   "reverse_step"      : raw reverse step cmd_vel -> 0
+    #   "turn_angle"        : closed-loop in-place rotation to target_angle_deg (+CCW left / -CW right)
+    #   "slalom"            : continuous straight -> right curve -> left curve -> straight stop
+    #   "angular_trapezoid" : open-loop angular trapezoid ramp
+    #   "angular_step"      : open-loop angular step cmd_vel -> 0
+    #   "forward_reverse"   : forward trapezoid -> pause -> reverse trapezoid
+    profile_mode: "linear_trapezoid"
+
+    # Linear profile parameters
+    target_linear_mps: 0.235
+    accel_linear_mps2: 0.22
+    decel_linear_mps2: 0.26
+
+    # Angular / in-place rotation parameters
+    target_angle_deg: 90.0    # Used in "turn_angle" mode (+90 = left turn, -90 = right turn, 180 = U-turn)
+    target_angular_rps: 0.80  # Max angular cruise speed [rad/s] (~45.8 deg/s)
+    min_angular_rps: 0.12     # Steady final-approach creep speed [rad/s] (~6.9 deg/s)
+    accel_angular_rps2: 0.90
+    decel_angular_rps2: 0.55  # Gentle early decel so controller limiter settles to creep speed before target
+    yaw_tolerance_deg: 0.2    # Stop tolerance [deg]
+    turn_lookahead_s: 0.11    # Wi-Fi + controller latency compensation for predictive stop
+    turn_timeout_s: 15.0
+
+    # Continuous straight -> right turn -> left turn ("slalom") parameters
+    slalom_straight_m: 0.25   # Initial straight segment [m]
+    slalom_turn_deg: 55.0     # Right curve angle (-deg) then left curve (+deg) back to 0 deg heading
+    slalom_radius_m: 0.26     # Gentler turning radius [m] to minimize tire side-slip
+    slalom_finish_m: 0.15     # Final straight rollout & smooth stop [m]
+
+    # Timing & safety bounds
+    cruise_s: 2.0
+    pause_s: 1.0
+    settle_s: 1.5             # Captures full stop and IMU settle
+    max_travel_m: 1.50        # Safety fence: auto-brakes if displacement from start exceeds this [m]
+
+    # Optional CSV output path
+    csv_path: "logs/motor_tune_latest.csv"

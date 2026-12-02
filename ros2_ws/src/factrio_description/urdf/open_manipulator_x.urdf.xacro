@@ -78,8 +78,8 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
       <child link="${prefix}link3"/>
       <origin xyz="0.0 0.0 0.0595" rpy="0 0 0"/>
       <axis xyz="0 1 0"/>
-      <!-- Lower bound covers the folded rest pose (about -2.10 rad) when torque is off; upper matches ROBOTIS spec. -->
-      <limit velocity="4.8" effort="4.1" lower="-2.15" upper="1.5" />
+      <!-- Measured real hardware range [-2.10, +1.50] (> +1.52 hits joint2 stop). -->
+      <limit velocity="4.8" effort="4.1" lower="-2.15" upper="1.50" />
       <dynamics damping="0.1"/>
     </joint>
 
@@ -113,8 +113,8 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
       <child link="${prefix}link4"/>
       <origin xyz="0.024 0 0.128" rpy="0 0 0"/>
       <axis xyz="0 1 0"/>
-      <!-- Lower matches ROBOTIS spec (-1.5); upper covers the folded rest pose (about 1.50 rad) when torque is off. -->
-      <limit velocity="4.8" effort="4.1" lower="-1.5" upper="1.65" />
+      <!-- Unlocked [-1.55, +1.68] so ros2_control does not clamp before true hardware/EEPROM stop. -->
+      <limit velocity="4.8" effort="4.1" lower="-1.55" upper="1.68" />
       <dynamics damping="0.1"/>
     </joint>
 

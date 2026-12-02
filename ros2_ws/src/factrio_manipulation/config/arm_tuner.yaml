@@ -1,0 +1,41 @@
+arm_speed_tuner_node:
+  ros__parameters:
+    arm_controller_topic: "/arm_controller/joint_trajectory"
+    joint_states_topic: "/joint_states"
+    imu_topic: "/imu"
+
+    arm_joints: ["joint1", "joint2", "joint3", "joint4"]
+    lower_limits_rad: [-3.1032, -2.0985, -1.5324, -1.1965]
+    upper_limits_rad: [3.0986, 1.5064, 1.5064, 1.9313]
+    safety_margin_rad: 0.03
+
+    # Sweep endpoints (uses pose_<name> loaded from jog.yaml / below)
+    start_pose: "standby"
+    target_pose: "look"
+
+    # Trajectory durations [s] swept from conservative -> fast
+    durations_s: [4.2, 3.0, 2.0, 1.5, 1.0, 0.7]
+
+    # Sampling & timing
+    rate_hz: 50.0
+    initial_move_s: 3.0
+    settle_wait_s: 1.5
+    steady_window_s: 0.30
+    return_to_start: true
+
+    # Pass/warn thresholds for speed calibration
+    settle_band_rad: 0.010        # ~0.57 deg steady-state band for settling time detection
+    max_settling_lag_s: 0.25      # Max acceptable lag after nominal duration ends [s]
+    max_overshoot_deg: 1.5        # Max joint overshoot past steady pose [deg]
+    max_imu_wy_dps: 18.0          # Max chassis pitch rate shake [deg/s]
+    max_pitch_abort_deg: 8.0      # Emergency abort if chassis tips more than this [deg]
+    max_test_vel_rad_s: 2.30      # Skips sweep durations whose nominal speed exceeds this [rad/s] (~132 deg/s)
+
+    # Log outputs (also writes timestamped copies alongside *_latest.*)
+    log_dir: "logs"
+    csv_path: "logs/arm_tune_latest.csv"
+    summary_yaml_path: "logs/arm_tune_summary_latest.yaml"
+
+    # Set true (`atest apply_to_jog:=true`) to automatically write recommended speed to jog.yaml
+    apply_to_jog: false
+    jog_yaml_path: ""

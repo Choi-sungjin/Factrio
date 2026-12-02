@@ -26,16 +26,28 @@
     </group>
     <!--GROUP STATES: Purpose: Define a named state for a particular group, in terms of joint values. This is useful to define states like 'folded arms'-->
     <group_state name="home" group="arm">
-        <joint name="joint1" value="0"/>
-        <joint name="joint2" value="-1"/>
-        <joint name="joint3" value="0.7"/>
-        <joint name="joint4" value="0.3"/>
+        <joint name="joint1" value="0.0"/>
+        <joint name="joint2" value="-1.05"/>
+        <joint name="joint3" value="1.05"/>
+        <joint name="joint4" value="0.0"/>
+    </group_state>
+    <group_state name="standby" group="arm">
+        <joint name="joint1" value="0.0"/>
+        <joint name="joint2" value="-1.95"/>
+        <joint name="joint3" value="1.45"/>
+        <joint name="joint4" value="0.55"/>
+    </group_state>
+    <group_state name="look" group="arm">
+        <joint name="joint1" value="0.0169"/>
+        <joint name="joint2" value="-0.9173"/>
+        <joint name="joint3" value="0.5952"/>
+        <joint name="joint4" value="0.9403"/>
     </group_state>
     <group_state name="close" group="gripper">
-        <joint name="gripper_left_joint" value="-0.01"/>
+        <joint name="gripper_left_joint" value="-0.0084"/>
     </group_state>
     <group_state name="open" group="gripper">
-        <joint name="gripper_left_joint" value="0.01"/>
+        <joint name="gripper_left_joint" value="0.0192"/>
     </group_state>
     <!--END EFFECTOR: Purpose: Represent information about an end effector.-->
     <end_effector name="end_effector_link" parent_link="link5" group="gripper"/>

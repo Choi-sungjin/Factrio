@@ -1,0 +1,55 @@
+# ROS 2 Lyrical diff_drive_controller full configuration + anti-slip acceleration/jerk tuning
+# Target hardware: TurtleBot3 Waffle Pi + OpenMANIPULATOR-X + wrist D435
+#
+# Sign rules enforced by diff_drive_controller parameter validator:
+#   - max_acceleration            >= 0.0   (forward / CCW accel)
+#   - max_deceleration            <= 0.0   (forward / CCW braking — MUST BE NEGATIVE)
+#   - max_acceleration_reverse    <= 0.0   (reverse / CW accel   — MUST BE NEGATIVE)
+#   - max_deceleration_reverse    >= 0.0   (reverse / CW braking — MUST BE POSITIVE)
+#   - max_jerk                    >= 0.0
+#   - min_jerk                    <= 0.0   (MUST BE NEGATIVE)
+
+diff_drive_controller:
+  ros__parameters:
+    # Base hardware geometry & odometry settings
+    left_wheel_names: ["wheel_left_joint"]
+    right_wheel_names: ["wheel_right_joint"]
+    wheel_separation: 0.288
+    wheel_radius: 0.033
+    # Calibrated from +/-90 deg spin vs IMU with 2.550 kg Wrist-D435 robot (2026-12-02: 1.0458..1.0513 -> 1.048)
+    wheel_separation_multiplier: 1.0480
+    left_wheel_radius_multiplier: 1.0
+    right_wheel_radius_multiplier: 1.0
+
+    odom_frame_id: "odom"
+    base_frame_id: "base_footprint"
+    enable_odom_tf: true
+    open_loop: false
+    cmd_vel_timeout: 0.5
+    publish_limited_velocity: true
+    pose_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
+    twist_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
+
+    # Velocity caps [m/s, rad/s] (0.235 m/s keeps both wheels below 0.241 m/s saturation)
+    linear.x.max_velocity: 0.235
+    linear.x.min_velocity: -0.20
+    angular.z.max_velocity: 1.10
+    angular.z.min_velocity: -1.10
+
+    # Anti-slip linear acceleration / deceleration [m/s^2] & S-curve jerk [m/s^3]
+    # Softened launch/jerk prevents initial tire traction break (~2.5 deg slip seen at 0.28 m/s^2)
+    linear.x.max_acceleration: 0.22
+    linear.x.max_deceleration: -0.26
+    linear.x.max_acceleration_reverse: -0.20
+    linear.x.max_deceleration_reverse: 0.25
+    linear.x.max_jerk: 2.20
+    linear.x.min_jerk: -2.20
+
+    # Anti-slip angular acceleration / deceleration [rad/s^2] & S-curve jerk [rad/s^3]
+    # Reduces torsional tire scrub during S-curve steering reversals
+    angular.z.max_acceleration: 0.90
+    angular.z.max_deceleration: -1.30
+    angular.z.max_acceleration_reverse: -0.90
+    angular.z.max_deceleration_reverse: 1.30
+    angular.z.max_jerk: 6.00
+    angular.z.min_jerk: -6.00
