@@ -21,8 +21,8 @@ def start(context):
               .robot_description_semantic(file_path='config/turtlebot3_manipulation.srdf')
               .planning_pipelines(pipelines=['ompl'])
               .to_moveit_configs().to_dict())
-    # Our URDF (factrio_description) is used directly: its meshes resolve on the PC, so the arm has
-    # collision geometry. The camera mount matches the robot launch default (0.1061547 0 0.065).
+    # Our URDF (factrio_description) is used directly: its meshes resolve on the PC, so the arm,
+    # wrist D435 bracket, and inverted front RPi camera all have accurate collision geometry.
     config['use_sim_time'] = LaunchConfiguration('use_sim_time')
     config['publish_robot_description_semantic'] = True
     # /joint_states arrives over Wi-Fi; allow a little slack between the start state and the trajectory.
