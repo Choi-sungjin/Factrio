@@ -1,0 +1,9 @@
+# SIM TEST ONLY: generated from project3_arena_quad_layout.json (LDS-03 scan_z=0.142 m).
+# Do NOT use as evaluation SLAM map — drive Cartographer/SLAM to build real/eval maps.
+image: project3_arena_quad_sim.pgm
+mode: trinary
+resolution: 0.02
+origin: [-2.1920, -2.5320, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25
