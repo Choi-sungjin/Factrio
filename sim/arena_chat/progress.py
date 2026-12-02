@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""두뇌 v2 진행 상황을 터미널에 백분율로 계속 보여 준다(10초마다 갱신, Ctrl+C로 끝).
+
+단계: v2 학습 → 시험 평가(빠른 모드) → 시험 평가(생각 모드) → Isaac 실시험
+전체 %는 단계별 예상 시간 비중으로 합친다.
+"""
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import os
+RUNS = Path(os.environ.get('RUNS', Path.home() / 'waffle_mpx/learning_runs'))
+D = RUNS / 'trash-compare/distill/brain'
+LIVE = RUNS / 'arena-chat'
+LEDGER = RUNS / 'trash-compare/distill/api_ledger.json'
+N_LIVE = 18          # 실시험에서 보내는 메시지 수(live_test.sh)
+# (이름, 예상 분)
+STAGES = [('v2 학습', 145.), ('시험 평가: 빠른 모드', 12.), ('시험 평가: 생각 모드', 28.), ('Isaac 실시험', 30.)]
+
+
+def pad(t, w):
+    import unicodedata
+    n = sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in t)
+    return t + ' ' * max(0, w - n)
+
+
+def bar(p, w=40):
+    p = max(0., min(1., p))
+    return '█' * int(p * w) + '░' * (w - int(p * w)) + f' {p * 100:5.1f}%'
+
+
+def train_state():
+    f = D / 'student-brain-v2.log'
+    if not f.exists():
+        return 0., '시작 전', ''
+    s = f.read_text(errors='ignore')
+    if '완료' in s:
+        m = re.findall(r"검증\(ACT\) .*?'agree': ([0-9.]+)", s)
+        return 1., '끝', f"검증 일치 {float(m[-1]) * 100:.1f}%" if m else ''
+    m = re.findall(r'epoch (\d+) step (\d+)/(\d+) loss ([0-9.]+).*?남은 예상 ([0-9.]+)분', s)
+    if not m:
+        return 0., '준비 중(데이터·모델 불러오는 중)', ''
+    ep, st, tot, loss, left = m[-1]
+    ev = re.findall(r"검증\(ACT\) \{'epoch': (\d+).*?'agree': ([0-9.]+)", s)
+    extra = f"손실 {float(loss):.3f}, 남은 약 {float(left):.0f}분" + (f", {int(ev[-1][0]) + 1}에폭 검증 일치 {float(ev[-1][1]) * 100:.1f}%" if ev else '')
+    return int(st) / int(tot), f'에폭 {int(ep) + 1}/2, 단계 {st}/{tot}', extra
+
+
+def eval_state(name, total=300):
+    d = D / name
+    if (d / 'summary.json').exists():
+        sm = json.loads((d / 'summary.json').read_text())
+        return 1., '끝', f"성공 {sm['success'] * 100:.1f}%"
+    if not (d / 'episodes.jsonl').exists():
+        return 0., '시작 전', ''
+    rows = [json.loads(l) for l in open(d / 'episodes.jsonl')]
+    ok = sum(1 for r in rows if r.get('ok'))
+    return len(rows) / total, f'{len(rows)}/{total}회차', f'지금까지 성공 {ok}/{len(rows)}'
+
+
+def live_state():
+    runs = sorted(LIVE.glob('live-qwen-v2*'))
+    if not runs or not (runs[-1] / 'live_test.txt').exists():
+        return 0., '시작 전', ''
+    t = (runs[-1] / 'live_test.txt').read_text(errors='ignore')
+    n = t.count('나> ')
+    return min(1., n / N_LIVE), f'메시지 {n}/{N_LIVE}', ''
+
+
+def cost():
+    try:
+        L = json.loads(LEDGER.read_text())
+        s = L.get('brain:gpt-6.2-sol@standard/medium', {}).get('spent_usd', 0) + L.get('planner:gpt-6.2-sol@standard/medium', {}).get('spent_usd', 0)
+        return f'${s:.2f} / $29.51'
+    except Exception:
+        return '?'
+
+
+def gpu():
+    try:
+        o = subprocess.run(['nvidia-smi', '--query-gpu=memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'],
+                           capture_output=True, text=True, timeout=5).stdout.strip().split(', ')
+        return f'{int(o[0]) / 1024:.1f}/{int(o[1]) / 1024:.1f} GB, 사용률 {o[2]}%'
+    except Exception:
+        return '?'
+
+
+def main():
+    once = '--once' in sys.argv
+    while True:
+        states = [train_state(), eval_state('eval-v2-act-test300'), eval_state('eval-v2-think-test300'), live_state()]
+        total_w = sum(w for _, w in STAGES)
+        overall = sum(p * w for (p, _, _), (_, w) in zip(states, STAGES)) / total_w
+        out = [f"생각하는 Qwen 두뇌 v2 진행 상황   {time.strftime('%H:%M:%S')}   (10초마다 갱신, Ctrl+C로 끝)", '',
+               f"{pad('전체', 22)}{bar(overall, 30)}", '']
+        for (name, _), (p, where, extra) in zip(STAGES, states):
+            out.append(f"{pad(name, 22)}{bar(p, 30)}  {where}")
+            if extra:
+                out.append(f"{pad('', 22)}{extra}")
+        out += ['', f'증류 비용  {cost()}', f'GPU       {gpu()}']
+        if once:
+            print('\n'.join(out))
+            return
+        sys.stdout.write('\033[2J\033[H' + '\n'.join(out) + '\n')
+        sys.stdout.flush()
+        time.sleep(10)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

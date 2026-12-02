@@ -17,7 +17,23 @@ BASE = 'Qwen/Qwen2.5-1.5B-Instruct'
 SYSTEM = ('You are the task planner of a trash-sorting robot. Bins: tag 1 = can, tag 2 = plastic bottle, tag 3 = paper carton. '
           'Size cues: can ~50 mm tall, paper carton ~60 mm (box), plastic bottle ~68 mm. Wrong bin = failure; '
           'look_again costs time. Usually one item of each material.')
+SYSTEM_TABLE = SYSTEM
+SYSTEM_ARENA = ('You are the task planner of a trash-sorting robot. Bins: tag 1 = can, tag 2 = plastic bottle, tag 3 = paper carton. '
+                'Item sizes vary: upright can 105-160 mm tall, plastic bottle 165-235 mm (narrow neck), paper carton 75-120 mm box; '
+                'a lying item reports height = thickness, width = length. A lying plastic bottle cannot go into the bin: skip it. '
+                'Wrong bin = failure; look_again costs time. Usually one item of each material.')
 ACTIONS = ('pick_place', 'look_again', 'retry', 'skip', 'finish')
+
+
+def set_mode(ckpt):
+    """어댑터 폴더(또는 상위)에 prompt_arena 표시가 있으면 경기장 프롬프트를 쓴다."""
+    global SYSTEM
+    from pathlib import Path as _P
+    if ckpt is not None and any((d / 'prompt_arena').exists() for d in (_P(ckpt), _P(ckpt).parent)):
+        SYSTEM = SYSTEM_ARENA
+    else:
+        SYSTEM = SYSTEM_TABLE
+    return SYSTEM is SYSTEM_ARENA
 
 
 def compact(inp):
@@ -42,6 +58,7 @@ def prompt_ids(tok, inp, task):
 
 
 def load(ckpt, device):
+    set_mode(ckpt)
     from transformers import AutoModelForCausalLM, AutoTokenizer
     os.environ.setdefault('HF_HUB_OFFLINE', '1')
     tok = AutoTokenizer.from_pretrained(BASE)

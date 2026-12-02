@@ -34,6 +34,7 @@ ap.add_argument('--accum', type=int, default=4)
 ap.add_argument('--val-frac', type=float, default=.1)
 ap.add_argument('--max-len', type=int, default=1024)
 ap.add_argument('--seed', type=int, default=0)
+ap.add_argument('--prompt', choices=['table', 'arena'], default='table', help='arena = 경기장 크기 변화·누운 물체 프롬프트')
 args = ap.parse_args()
 if args.out.exists():
     raise SystemExit(f'이미 있음: {args.out}')
@@ -74,6 +75,8 @@ if not train:
 from peft import LoraConfig, get_peft_model  # noqa: E402
 
 tok, model = PP.load(None, 'cuda')
+if args.prompt == 'arena':
+    PP.SYSTEM = PP.SYSTEM_ARENA
 model.gradient_checkpointing_enable()
 model.enable_input_require_grads()
 model = get_peft_model(model, LoraConfig(r=args.r, lora_alpha=2 * args.r, lora_dropout=.05, task_type='CAUSAL_LM',
@@ -143,6 +146,8 @@ opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a
 total = math.ceil(len(items) / args.batch / args.accum) * args.epochs
 sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1., (s + 1) / 20) * .5 * (1 + math.cos(math.pi * min(1., s / max(1, total)))))
 args.out.mkdir(parents=True)
+if args.prompt == 'arena':
+    (args.out / 'prompt_arena').write_text('경기장 프롬프트(크기 변화·누운 물체)\n')
 log = []
 best = -1
 step = 0

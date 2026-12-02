@@ -14,6 +14,10 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+_REPO = Path(__file__).resolve().parents[2]          # 저장소 루트(Factrio): 다른 폴더의 모듈을 찾게 한다
+for _d in ('learning/planner', 'learning/brain', 'sim/trash_compare', 'sim/arena_chat'):
+    if (_REPO / _d).is_dir() and str(_REPO / _d) not in sys.path:
+        sys.path.append(str(_REPO / _d))
 import planner_prompt as PP  # noqa: E402
 
 
@@ -22,16 +26,34 @@ def main():
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.stdout = sys.stderr
     ckpt = Path(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] != 'base' else None
+    brain = Path(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] != 'none' else None
     device = os.environ.get('PLANNER_DEVICE', 'cuda')
     tok, model = PP.load(ckpt, device)
-    proto.write(json.dumps(dict(ready=True, ckpt=str(ckpt), device=device)) + '\n')
+    has_planner = ckpt is not None
+    if brain is not None:            # 두뇌 어댑터를 같은 기반 모델에 하나 더 얹는다(GPU 한 번만)
+        import brain_prompt as BP
+        if has_planner:
+            model.load_adapter(str(brain), adapter_name='brain')
+        else:
+            from peft import PeftModel
+            model = PeftModel.from_pretrained(model, str(brain), adapter_name='brain').to(device).eval()
+    proto.write(json.dumps(dict(ready=True, ckpt=str(ckpt), brain=str(brain), device=device)) + '\n')
     proto.flush()
     for line in sys.stdin:
-        inp = json.loads(line)
+        req = json.loads(line)
         t0 = time.monotonic()
         with torch.inference_mode():
-            dec, scores = PP.decide(tok, model, inp, device)
-        proto.write(json.dumps(dict(action=dec, latency=time.monotonic() - t0, scores=scores)) + '\n')
+            if req.get('mode') == 'brain':
+                model.set_adapter('brain')
+                act, scores = BP.decide(tok, model, req['inp'], device, think=req.get('think', True))
+                out = dict(action=act, scores=scores)
+            else:
+                if has_planner and brain is not None:
+                    model.set_adapter('default')
+                dec, scores = PP.decide(tok, model, req, device)
+                out = dict(action=dec, scores=scores)
+        out['latency'] = time.monotonic() - t0
+        proto.write(json.dumps(out, ensure_ascii=False) + '\n')
         proto.flush()
 
 

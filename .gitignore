@@ -21,3 +21,8 @@ checkpoints/
 
 # learning/planner (학생 계획기 작업 프로세스 로그)
 .qwen_worker.log
+
+# 대화형 경기장: make_mission.py가 만드는 실행 파일, Qwen 작업자 로그
+sim/launch/_mission_episode.py
+sim/launch/_demo_episode.py
+learning/planner/.qwen_worker.log

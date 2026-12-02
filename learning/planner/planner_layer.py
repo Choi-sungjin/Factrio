@@ -41,12 +41,13 @@ def sub_instruction(material, slot, skill='pick'):
 class Perception:
     """회차마다 하나. 어려운 물체 여부와 잡음은 회차 난수로 정해 같은 회차 안에서는 일관되게 유지한다."""
 
-    def __init__(self, items, rng, hard_p=.3):
-        # items: {kind: (x_mm, y_mm)} 차체 기준 물체 위치(정답)
+    def __init__(self, items, rng, hard_p=.3, sizes=None, lying=None):
+        # items: {kind: (x_mm, y_mm)} 차체 기준 물체 위치(정답). sizes: {kind: (높이, 폭)} mm — 물체마다 다른 실제 크기(없으면 TRUE_SIZE)
         self.rng = rng
         order = list(items)
         rng.shuffle(order)                                          # 물체 번호는 재질과 무관하게
-        self.items = {n + 1: dict(kind=k, xy=np.asarray(items[k], float)) for n, k in enumerate(order)}
+        self.items = {n + 1: dict(kind=k, xy=np.asarray(items[k], float), size=(sizes or {}).get(k, TRUE_SIZE[k]),
+                                  lying=bool((lying or {}).get(k))) for n, k in enumerate(order)}
         for it in self.items.values():
             it['hard'] = bool(rng.random() < hard_p)
             it['very_hard'] = bool(it['hard'] and rng.random() < .15)   # 다시 봐도 애매
@@ -63,13 +64,15 @@ class Perception:
         cands = sorted([(k, round(c, 2)), (other, round(max(.01, 1 - c - rng.uniform(0, .05)), 2))],
                        key=lambda t: -t[1])
         sd = 1.5 if close else 3.
-        h, w = TRUE_SIZE[k]
+        h, w = it['size']
+        if it['lying']:                 # 누운 물체: 높이 칸 = 누운 두께, 폭 칸 = 길이
+            h, w = w, h
         hidden = it['hard'] and not (close and not it['very_hard'])
         return dict(id=n, candidates=[dict(material=m, confidence=p) for m, p in cands],
                     height_mm=round(h + rng.normal(0, sd)), width_mm=round(w + rng.normal(0, sd)),
                     position_mm=[round(float(it['xy'][0] + rng.normal(0, sd))), round(float(it['xy'][1] + rng.normal(0, sd)))],
                     slot=slot_word(it['xy'][1]),
-                    shape='unclear' if hidden else SHAPE[k],
+                    shape='unclear' if hidden else SHAPE[k] + (' lying on its side' if it['lying'] else ' standing upright'),
                     appearance='partly occluded, colours unclear' if hidden else LOOKS[k],
                     looked_closely=close)
 
@@ -105,6 +108,15 @@ Putting an item in the wrong bin is a failure; unnecessary look_again wastes tim
 Keep the rationale short (at most 2 sentences). Answer with the JSON fields only."""
 
 
+SYSTEM_ARENA = SYSTEM.replace(
+    'Size cues are reliable to about +-3 mm: can height ~50 mm, paper carton ~60 mm (box), plastic bottle ~68 mm.',
+    'Items vary in size. Standing upright: can 105-160 mm tall and 49-57 mm wide (cylinder), plastic bottle 165-235 mm tall '
+    'and 58-68 mm wide with a narrow neck (cylinder), paper carton 75-120 mm tall and 49-57 mm wide (box). An item lying on '
+    'its side reports height = its thickness and width = its length. Sizes are reliable to about +-3 mm. A plastic bottle '
+    'lying on its side cannot be put into the bin (it is longer than the bin is deep), so skip it; lying cans and cartons are fine.')
+assert SYSTEM_ARENA != SYSTEM
+
+
 def planner_input(instruction, scene, history, holding=None):
     return dict(instruction=instruction, items=scene, history=history[-8:], holding=holding)
 
@@ -132,18 +144,19 @@ def rule_planner(inp):
 class GptPlanner:
     """GPT(Responses API) 교사 계획기. gpt_policy.Client와 같은 반환 형식(status, action, usage, latency, reasoning_summary)."""
 
-    def __init__(self, model, effort, usage_path, timeout=180.):
+    def __init__(self, model, effort, usage_path, timeout=180., system=None):
         import os
         self.key = os.environ.get('OPENAI_API_KEY')
         if not self.key:
             raise SystemExit('OPENAI_API_KEY 환경 변수가 없습니다.')
         self.model, self.effort, self.usage_path, self.timeout = model, effort, usage_path, timeout
+        self.system = system or SYSTEM
 
     def __call__(self, inp):
         import urllib.error
         import urllib.request
         body = {'model': self.model, 'reasoning': {'effort': self.effort, 'summary': 'auto'}, 'max_output_tokens': 12000,
-                'input': [{'role': 'system', 'content': [{'type': 'input_text', 'text': SYSTEM}]},
+                'input': [{'role': 'system', 'content': [{'type': 'input_text', 'text': self.system}]},
                           {'role': 'user', 'content': [{'type': 'input_text', 'text': json.dumps(inp)}]}],
                 'text': {'format': {'type': 'json_schema', 'name': 'plan_step', 'schema': SCHEMA, 'strict': True}}}
         out = dict(status='error', action=None, usage=None, latency=None, reasoning_summary='')
