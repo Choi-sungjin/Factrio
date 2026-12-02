@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>쓰레기 분리수거 비교 실험 보고서</title>
+<style>
+:root{
+  --bg:#f5f6f8; --card:#ffffff; --text:#1c2230; --muted:#5f6878; --line:#dfe3ea; --soft:#f0f3f8;
+  --accent:#2b5bb8; --ok:#1f7a4d; --fail:#b3261e;
+  --c0:#7b8794; --c1:#2b5bb8; --c2:#4aa0e0; --c3:#d9822b; --c4:#eab05e;
+  --sim:#5b7fb5; --wait:#f0a840;
+}
+*{box-sizing:border-box}
+html{color-scheme:light}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:15px/1.65 "Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:32px 16px 72px}
+h1{font-size:26px;margin:0 0 4px;letter-spacing:-.01em}
+.sub{color:var(--muted);margin:0 0 20px;font-size:14px}
+section.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:18px 0}
+h2{font-size:18px;margin:0 0 4px;display:flex;align-items:baseline;gap:10px}
+h2 .no{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;
+  background:var(--accent);color:#fff;font-size:13px;font-weight:700;flex:none}
+h3{font-size:15px;margin:22px 0 6px;color:var(--text)}
+p{margin:6px 0}
+.muted{color:var(--muted)}
+.lead{font-size:16px}
+code{background:var(--soft);border-radius:4px;padding:1px 5px;font:13px/1.5 "JetBrains Mono",ui-monospace,monospace;word-break:break-all}
+.hl{background:#eef4ff;border:1px solid #cfdcf7;border-radius:10px;padding:12px 16px;margin-top:14px}
+.hl h3{margin:0 0 6px;font-size:14px;color:var(--accent)}
+.hl ol{margin:0;padding-left:20px}
+.hl li{margin:4px 0}
+/* 표 */
+.tw{overflow-x:auto;margin:10px 0 4px;border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;width:100%;font-size:13.5px;background:#fff}
+th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+thead th{background:var(--soft);font-weight:600;color:#2a3342;white-space:nowrap;position:sticky;top:0}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:nth-child(even) td{background:#fafbfd}
+td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th:not(:first-child){text-align:right}
+table.batch th:nth-child(2),table.batch td:nth-child(2){text-align:left}
+table.batch th:first-child{text-align:left}
+td.cond{min-width:210px;font-weight:500}
+td.bat{white-space:nowrap;font-weight:500}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;vertical-align:baseline;background:var(--c0)}
+.dot.c0{background:var(--c0)}.dot.c1{background:var(--c1)}.dot.c2{background:var(--c2)}.dot.c3{background:var(--c3)}.dot.c4{background:var(--c4)}
+.note{font-size:13px;color:var(--muted);margin:6px 0 0}
+/* 막대 */
+.chart{margin:14px 0 4px}
+.chart h3{margin:16px 0 6px}
+.brow,.srow{display:grid;grid-template-columns:200px 1fr 120px;align-items:center;gap:10px;margin:5px 0}
+.srow{grid-template-columns:200px 1fr 300px}
+.blab{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btrack,.strack{height:20px;background:var(--soft);border-radius:5px;overflow:hidden;display:flex}
+.btrack.empty{background:repeating-linear-gradient(135deg,#f0f3f8,#f0f3f8 6px,#e8ecf3 6px,#e8ecf3 12px)}
+.bfill{height:100%;border-radius:5px 0 0 5px}
+.bfill.c0{background:var(--c0)}.bfill.c1{background:var(--c1)}.bfill.c2{background:var(--c2)}.bfill.c3{background:var(--c3)}.bfill.c4{background:var(--c4)}
+.bval{font-variant-numeric:tabular-nums;font-size:13.5px;font-weight:600;white-space:nowrap}
+.seg{height:100%}
+.seg.sim{background:var(--sim)}
+.seg.wait{background:var(--wait)}
+.snum{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12.5px;font-variant-numeric:tabular-nums}
+.k::before{content:"";display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+.k.sim::before{background:var(--sim)}.k.wait::before{background:var(--wait)}.k.tot{font-weight:700}.k.tot::before{display:none}
+.legend{display:flex;gap:16px;font-size:13px;color:var(--muted);margin:6px 0 2px;flex-wrap:wrap}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+/* 실패 단계 */
+.ftrack{display:flex;height:20px;min-width:220px;border-radius:5px;overflow:hidden;background:var(--soft)}
+.ftrack .seg{display:flex;align-items:center;justify-content:center;color:#fff;font-size:11.5px;font-weight:700}
+.f-ok{background:#2e9560}.f-drop{background:#e0902c}.f-pick{background:#c9453b}.f-place{background:#8a62c4}.f-nav{background:#7b8794}
+td.fbar{padding:7px 10px;width:260px}
+/* 같은 배치 */
+.s0{background:#fdeceb!important}.s1{background:#fff6e6!important}.s2{background:#eef6ea!important}.s3{background:#d9f0e2!important}
+.o{color:var(--ok);font-weight:700}.x{color:var(--fail);font-weight:700}
+td.num .o,td.num .x{margin:0 .5px}
+/* 목록 */
+ul.tight{margin:6px 0;padding-left:20px}
+ul.tight li{margin:3px 0}
+.fixgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px}
+.fix{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fcfcfd}
+.fix h3{margin:0 0 6px;font-size:14.5px;color:var(--accent)}
+.fix ul{margin:0;padding-left:18px;font-size:14px}
+.fix li{margin:5px 0}
+.tagk{font-weight:700}
+/* 영상 */
+.vgroup{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0;background:#fcfcfd}
+.vh{margin-bottom:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+a.chip{display:inline-block;font-size:12.5px;padding:2px 9px;border:1px solid #c9d6ef;border-radius:99px;background:#eef4ff;color:#1f4ba0;text-decoration:none;font-variant-numeric:tabular-nums}
+a.chip:hover{background:#dbe7ff}
+.bagline{font-size:13px;color:var(--muted);margin-top:6px}
+.paths li{margin:4px 0}
+footer{color:var(--muted);font-size:12.5px;margin-top:24px}
+@media (max-width:760px){
+  .brow,.srow{grid-template-columns:1fr;gap:3px;margin:10px 0}
+  main{padding:20px 12px 48px}
+  section.card{padding:16px 14px}
+}
+@media print{body{background:#fff}section.card{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+
+<h1>쓰레기 분리수거 비교 실험 보고서</h1>
+<p class="sub">GPT API 방식 vs SmolVLA 방식 · Isaac Sim 6.1 가상 방 · 2026-11-30 · 같은 배치 9개(시드 5000, 방 3개 × 3회차)</p>
+
+<section class="card" id="s1">
+  <h2><span class="no">1</span>실험 목적과 핵심 결과</h2>
+  <p class="lead"><b>목적.</b> Isaac Sim 가상 방에서 쓰레기 3종(캔·페트병·종이팩)을 분리수거할 때, 팔 동작("pick up the X", "put the X in the bin")을 GPT API 방식으로 시킬 때와 SmolVLA 방식으로 시킬 때의 시간·성공률·비용을 비교한다.</p>
+  <p class="muted">주행, AprilTag로 수거함 찾기, 처리 순서는 모든 조건이 공통이다. 정답 좌표 IK 교사는 참고 기준이다.</p>
+  <div class="hl">
+    <h3>핵심 결과</h3>
+    <ol>
+      <li><b>성공률</b>: GPT-6.2 Astra 19/27 (70%)가 가장 높고, GPT-6.2 Sol ultrafast와 교사(고정 궤적 기준)는 17/27 (63%), SmolVLA는 3/27 (11%)와 4/27 (15%).</li>
+      <li><b>실물 환산 시간(회차 평균)</b>: 교사 211.2 s, SmolVLA 238.6 s·253.2 s, GPT-6.2 Sol ultrafast 373.4 s, GPT-6.2 Astra 472.6 s. 차이는 응답 대기에서 난다(Astra 283.1 s, Sol ultrafast 179.8 s, SmolVLA 12.8 s·27.7 s).</li>
+      <li><b>비용</b>: Astra 9회차 $6.50(성공 1개당 $0.34), Sol ultrafast $5.32(성공 1개당 $0.31). Sol ultrafast는 단가가 3배여도 출력이 짧아 Astra보다 싸고 1.7배 빠르다.</li>
+      <li><b>실패 모양</b>: 교사와 GPT는 주로 운반 중 떨어뜨림, SmolVLA는 집기 실패가 대부분(21건, 17건)이다.</li>
+      <li><b>유의할 점</b>: 쓰레기 27개 기준 95% 신뢰구간이 대략 ±18%p라서 Astra·Sol ultrafast·교사 사이 차이는 가리기 어렵고, GPT 두 조건과 SmolVLA의 차이는 분명하다.</li>
+    </ol>
+  </div>
+</section>
+
+<section class="card" id="s2">
+  <h2><span class="no">2</span>조건별 비교표 (회차 평균)</h2>
+  <p class="note">원본 표 하나를 열 묶음 둘로 나눠 적었다. 숫자는 원본 그대로다. 시간: 시뮬 = 물리 시간(동작), 응답 대기 = 정책 호출 벽시계 시간(시뮬은 멈춤), 실물 환산 = 둘의 합(로봇이 서서 답을 기다린다고 볼 때). 비용은 API 응답 usage × 공식 단가(2026-11-30 확인) 추정치다.</p>
+
+  <h3>성공 (쓰레기 27개, 회차 9개)</h3>
+  <div class="tw"><table class="">
+<thead>
+<tr><th>조건</th><th>쓰레기 성공</th><th>회차 전부 성공</th><th>캔</th><th>페트병</th><th>종이팩</th></tr>
+</thead><tbody>
+<tr><td class="cond"><span class="dot c0"></span>교사 (정답 좌표 IK, 고정 궤적 기준)</td><td class="num">17/27 (63%)</td><td class="num">2/9</td><td class="num">2/9</td><td class="num">8/9</td><td class="num">7/9</td></tr>
+<tr><td class="cond"><span class="dot c1"></span>GPT-6.2 Astra (추론 low)</td><td class="num">19/27 (70%)</td><td class="num">4/9</td><td class="num">7/9</td><td class="num">8/9</td><td class="num">4/9</td></tr>
+<tr><td class="cond"><span class="dot c2"></span>GPT-6.2 Sol ultrafast (추론 low)</td><td class="num">17/27 (63%)</td><td class="num">2/9</td><td class="num">4/9</td><td class="num">8/9</td><td class="num">5/9</td></tr>
+<tr><td class="cond"><span class="dot c3"></span>SmolVLA (시연 240개로 미세조정, 4스텝마다 추론)</td><td class="num">3/27 (11%)</td><td class="num">0/9</td><td class="num">1/9</td><td class="num">1/9</td><td class="num">1/9</td></tr>
+<tr><td class="cond"><span class="dot c4"></span>SmolVLA (같은 모델, 매 스텝 재추론)</td><td class="num">4/27 (15%)</td><td class="num">0/9</td><td class="num">2/9</td><td class="num">2/9</td><td class="num">0/9</td></tr>
+</tbody></table></div>
+
+  <h3>시간·비용</h3>
+  <div class="tw"><table class="">
+<thead>
+<tr><th>조건</th><th>시뮬 s</th><th>응답 대기 s</th><th>실물 환산 s</th><th>집기 s</th><th>놓기 s</th><th>평균 응답 s</th><th>API 호출</th><th>API 비용</th><th>성공 1개당</th></tr>
+</thead><tbody>
+<tr><td class="cond"><span class="dot c0"></span>교사 (정답 좌표 IK, 고정 궤적 기준)</td><td class="num">211.2</td><td class="num">0.0</td><td class="num">211.2</td><td class="num">10.0</td><td class="num">5.7</td><td class="num">-</td><td class="num">-</td><td class="num">-</td><td class="num">-</td></tr>
+<tr><td class="cond"><span class="dot c1"></span>GPT-6.2 Astra (추론 low)</td><td class="num">189.5</td><td class="num">283.1</td><td class="num">472.6</td><td class="num">7.1</td><td class="num">2.8</td><td class="num">4.7</td><td class="num">534</td><td class="num">$6.50</td><td class="num">$0.34</td></tr>
+<tr><td class="cond"><span class="dot c2"></span>GPT-6.2 Sol ultrafast (추론 low)</td><td class="num">193.6</td><td class="num">179.8</td><td class="num">373.4</td><td class="num">7.8</td><td class="num">2.6</td><td class="num">2.8</td><td class="num">563</td><td class="num">$5.32</td><td class="num">$0.31</td></tr>
+<tr><td class="cond"><span class="dot c3"></span>SmolVLA (시연 240개로 미세조정, 4스텝마다 추론)</td><td class="num">225.8</td><td class="num">12.8</td><td class="num">238.6</td><td class="num">11.5</td><td class="num">9.0</td><td class="num">-</td><td class="num">-</td><td class="num">-</td><td class="num">-</td></tr>
+<tr><td class="cond"><span class="dot c4"></span>SmolVLA (같은 모델, 매 스텝 재추론)</td><td class="num">225.4</td><td class="num">27.7</td><td class="num">253.2</td><td class="num">11.5</td><td class="num">9.0</td><td class="num">-</td><td class="num">-</td><td class="num">-</td><td class="num">-</td></tr>
+</tbody></table></div>
+  <p class="note">"-"는 원본 표에 값이 없는 칸이다(교사·SmolVLA는 API를 부르지 않는다). 교사는 GPT Astra(70%)보다 성공률이 낮아 "상한"이 아니라 "고정 궤적 기준"이라 부른다.</p>
+
+  <div class="chart">
+    <h3>성공률</h3>
+    <div class="brow"><div class="blab"><span class="dot c0"></span>교사</div><div class="btrack"><div class="bfill c0" style="width:63%"></div></div><div class="bval">17/27 (63%)</div></div><div class="brow"><div class="blab"><span class="dot c1"></span>GPT-6.2 Astra</div><div class="btrack"><div class="bfill c1" style="width:70%"></div></div><div class="bval">19/27 (70%)</div></div><div class="brow"><div class="blab"><span class="dot c2"></span>GPT-6.2 Sol ultrafast</div><div class="btrack"><div class="bfill c2" style="width:63%"></div></div><div class="bval">17/27 (63%)</div></div><div class="brow"><div class="blab"><span class="dot c3"></span>SmolVLA (4스텝마다)</div><div class="btrack"><div class="bfill c3" style="width:11%"></div></div><div class="bval">3/27 (11%)</div></div><div class="brow"><div class="blab"><span class="dot c4"></span>SmolVLA (매 스텝)</div><div class="btrack"><div class="bfill c4" style="width:15%"></div></div><div class="bval">4/27 (15%)</div></div>
+    <h3>실물 환산 시간 (회차 평균, 짧을수록 좋음)</h3>
+    <div class="brow"><div class="blab"><span class="dot c0"></span>교사</div><div class="btrack"><div class="bfill c0" style="width:44.69%"></div></div><div class="bval">211.2 s</div></div><div class="brow"><div class="blab"><span class="dot c1"></span>GPT-6.2 Astra</div><div class="btrack"><div class="bfill c1" style="width:100.00%"></div></div><div class="bval">472.6 s</div></div><div class="brow"><div class="blab"><span class="dot c2"></span>GPT-6.2 Sol ultrafast</div><div class="btrack"><div class="bfill c2" style="width:79.01%"></div></div><div class="bval">373.4 s</div></div><div class="brow"><div class="blab"><span class="dot c3"></span>SmolVLA (4스텝마다)</div><div class="btrack"><div class="bfill c3" style="width:50.49%"></div></div><div class="bval">238.6 s</div></div><div class="brow"><div class="blab"><span class="dot c4"></span>SmolVLA (매 스텝)</div><div class="btrack"><div class="bfill c4" style="width:53.58%"></div></div><div class="bval">253.2 s</div></div>
+    <h3>성공 1개당 비용 (API를 쓴 두 조건만)</h3>
+    <div class="brow"><div class="blab"><span class="dot c0"></span>교사</div><div class="btrack empty"></div><div class="bval muted">-</div></div><div class="brow"><div class="blab"><span class="dot c1"></span>GPT-6.2 Astra</div><div class="btrack"><div class="bfill c1" style="width:100.00%"></div></div><div class="bval">$0.34</div></div><div class="brow"><div class="blab"><span class="dot c2"></span>GPT-6.2 Sol ultrafast</div><div class="btrack"><div class="bfill c2" style="width:91.18%"></div></div><div class="bval">$0.31</div></div><div class="brow"><div class="blab"><span class="dot c3"></span>SmolVLA (4스텝마다)</div><div class="btrack empty"></div><div class="bval muted">-</div></div><div class="brow"><div class="blab"><span class="dot c4"></span>SmolVLA (매 스텝)</div><div class="btrack empty"></div><div class="bval muted">-</div></div>
+    <p class="note">막대 길이는 성공률은 퍼센트 그대로, 시간과 비용은 각 그림에서 가장 큰 값을 막대 전체 길이로 맞췄다.</p>
+  </div>
+</section>
+
+<section class="card" id="s3">
+  <h2><span class="no">3</span>시간 구성: 시뮬 시간과 응답 대기</h2>
+  <p class="muted">회차 평균. 막대 전체 길이가 실물 환산 시간이다. 주행이 회차마다 약 146 s로 모든 조건에 공통이라 시뮬 시간에 들어 있다.</p>
+  <div class="legend"><span><i style="background:var(--sim)"></i>시뮬 (물리 시간, 동작)</span><span><i style="background:var(--wait)"></i>응답 대기 (정책 호출 벽시계 시간)</span></div>
+  <div class="chart">
+    <div class="srow"><div class="blab"><span class="dot c0"></span>교사</div><div class="strack"><div class="seg sim" style="width:44.69%"></div></div><div class="snum"><span class="k sim">시뮬 211.2</span><span class="k wait">응답 대기 0.0</span><span class="k tot">실물 환산 211.2 s</span></div></div><div class="srow"><div class="blab"><span class="dot c1"></span>GPT-6.2 Astra</div><div class="strack"><div class="seg sim" style="width:40.10%"></div><div class="seg wait" style="width:59.90%"></div></div><div class="snum"><span class="k sim">시뮬 189.5</span><span class="k wait">응답 대기 283.1</span><span class="k tot">실물 환산 472.6 s</span></div></div><div class="srow"><div class="blab"><span class="dot c2"></span>GPT-6.2 Sol ultrafast</div><div class="strack"><div class="seg sim" style="width:40.96%"></div><div class="seg wait" style="width:38.04%"></div></div><div class="snum"><span class="k sim">시뮬 193.6</span><span class="k wait">응답 대기 179.8</span><span class="k tot">실물 환산 373.4 s</span></div></div><div class="srow"><div class="blab"><span class="dot c3"></span>SmolVLA (4스텝마다)</div><div class="strack"><div class="seg sim" style="width:47.78%"></div><div class="seg wait" style="width:2.71%"></div></div><div class="snum"><span class="k sim">시뮬 225.8</span><span class="k wait">응답 대기 12.8</span><span class="k tot">실물 환산 238.6 s</span></div></div><div class="srow"><div class="blab"><span class="dot c4"></span>SmolVLA (매 스텝)</div><div class="strack"><div class="seg sim" style="width:47.69%"></div><div class="seg wait" style="width:5.86%"></div></div><div class="snum"><span class="k sim">시뮬 225.4</span><span class="k wait">응답 대기 27.7</span><span class="k tot">실물 환산 253.2 s</span></div></div>
+  </div>
+  <ul class="tight">
+    <li>응답 대기: Astra 회차당 283.1 s(호출당 평균 4.7 s), Sol ultrafast 179.8 s(2.8 s), SmolVLA 12.8 s·27.7 s(묶음 추론 0.1 s).</li>
+    <li>팔 동작 자체(시뮬)는 GPT가 더 짧다: 집기 7.1~7.8 s(교사 10.0 s), 놓기 2.6~2.8 s(교사 5.7 s). GPT는 큰 걸음(최대 30 mm)으로 바로 움직이고 일찍 done을 낸다.</li>
+  </ul>
+</section>
+
+<section class="card" id="s4">
+  <h2><span class="no">4</span>실패 단계와 같은 배치 비교</h2>
+
+  <h3>실패 단계 (쓰레기 27개가 어디서 끝났나)</h3>
+  <div class="tw"><table><thead><tr><th>조건</th><th>성공</th><th>운반 중 떨어뜨림</th><th>집기 실패</th><th>놓기 실패</th><th>주행·태그</th><th>분포 (27개 기준)</th></tr></thead><tbody><tr><td class="cond"><span class="dot c0"></span>교사 (정답 좌표 IK, 고정 궤적 기준)</td><td class="num">17</td><td class="num">7</td><td class="num">0</td><td class="num">3</td><td class="num">0</td><td class="fbar"><div class="ftrack"><div class="seg f-ok" style="width:62.96%" title="성공 17">17</div><div class="seg f-drop" style="width:25.93%" title="운반 중 떨어뜨림 7">7</div><div class="seg f-place" style="width:11.11%" title="놓기 실패 3">3</div></div></td></tr>
+<tr><td class="cond"><span class="dot c1"></span>GPT-6.2 Astra (추론 low)</td><td class="num">19</td><td class="num">6</td><td class="num">1</td><td class="num">1</td><td class="num">0</td><td class="fbar"><div class="ftrack"><div class="seg f-ok" style="width:70.37%" title="성공 19">19</div><div class="seg f-drop" style="width:22.22%" title="운반 중 떨어뜨림 6">6</div><div class="seg f-pick" style="width:3.70%" title="집기 실패 1"></div><div class="seg f-place" style="width:3.70%" title="놓기 실패 1"></div></div></td></tr>
+<tr><td class="cond"><span class="dot c2"></span>GPT-6.2 Sol ultrafast (추론 low)</td><td class="num">17</td><td class="num">3</td><td class="num">5</td><td class="num">2</td><td class="num">0</td><td class="fbar"><div class="ftrack"><div class="seg f-ok" style="width:62.96%" title="성공 17">17</div><div class="seg f-drop" style="width:11.11%" title="운반 중 떨어뜨림 3">3</div><div class="seg f-pick" style="width:18.52%" title="집기 실패 5">5</div><div class="seg f-place" style="width:7.41%" title="놓기 실패 2">2</div></div></td></tr>
+<tr><td class="cond"><span class="dot c3"></span>SmolVLA (시연 240개로 미세조정, 4스텝마다 추론)</td><td class="num">3</td><td class="num">3</td><td class="num">21</td><td class="num">0</td><td class="num">0</td><td class="fbar"><div class="ftrack"><div class="seg f-ok" style="width:11.11%" title="성공 3">3</div><div class="seg f-drop" style="width:11.11%" title="운반 중 떨어뜨림 3">3</div><div class="seg f-pick" style="width:77.78%" title="집기 실패 21">21</div></div></td></tr>
+<tr><td class="cond"><span class="dot c4"></span>SmolVLA (같은 모델, 매 스텝 재추론)</td><td class="num">4</td><td class="num">6</td><td class="num">17</td><td class="num">0</td><td class="num">0</td><td class="fbar"><div class="ftrack"><div class="seg f-ok" style="width:14.81%" title="성공 4">4</div><div class="seg f-drop" style="width:22.22%" title="운반 중 떨어뜨림 6">6</div><div class="seg f-pick" style="width:62.96%" title="집기 실패 17">17</div></div></td></tr></tbody></table></div>
+  <div class="legend"><span><i style="background:#2e9560"></i>성공</span><span><i style="background:#e0902c"></i>운반 중 떨어뜨림</span><span><i style="background:#c9453b"></i>집기 실패</span><span><i style="background:#8a62c4"></i>놓기 실패</span><span><i style="background:#7b8794"></i>주행·태그</span></div>
+
+  <h3>같은 배치끼리 비교 (회차별 성공 수 / 3)</h3>
+  <p class="note">칸 안의 ○는 성공, ×는 실패. 열 이름: teacher = 교사, astra-low = GPT-6.2 Astra (추론 low), sol-ultrafast = GPT-6.2 Sol ultrafast (추론 low), smolvla = SmolVLA 4스텝마다 추론, smolvla-n1 = SmolVLA 매 스텝 재추론. 칸 색은 성공 수(0 빨강 계열 → 3 초록 계열).</p>
+  <div class="tw"><table class="batch"><thead><tr><th>배치 (방, 회차)</th><th>처리 순서</th><th>teacher</th><th>astra-low</th><th>sol-ultrafast</th><th>smolvla</th><th>smolvla-n1</th></tr></thead><tbody><tr><td class="bat">방 0, 회차 1</td><td>페트병→종이팩→캔</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s3">3 (<span class="o">○</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s1">1 (<span class="o">○</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td></tr>
+<tr><td class="bat">방 0, 회차 2</td><td>페트병→캔→종이팩</td><td class="num s2">2 (<span class="o">○</span> <span class="x">×</span> <span class="o">○</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s1">1 (<span class="o">○</span> <span class="x">×</span> <span class="x">×</span>)</td></tr>
+<tr><td class="bat">방 0, 회차 3</td><td>캔→페트병→종이팩</td><td class="num s2">2 (<span class="x">×</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s3">3 (<span class="o">○</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s1">1 (<span class="o">○</span> <span class="x">×</span> <span class="x">×</span>)</td></tr>
+<tr><td class="bat">방 1, 회차 1</td><td>페트병→종이팩→캔</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s3">3 (<span class="o">○</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td></tr>
+<tr><td class="bat">방 1, 회차 2</td><td>종이팩→캔→페트병</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="x">×</span> <span class="o">○</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td></tr>
+<tr><td class="bat">방 1, 회차 3</td><td>캔→종이팩→페트병</td><td class="num s1">1 (<span class="x">×</span> <span class="x">×</span> <span class="o">○</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="x">×</span> <span class="o">○</span>)</td><td class="num s3">3 (<span class="o">○</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td></tr>
+<tr><td class="bat">방 2, 회차 1</td><td>페트병→종이팩→캔</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s1">1 (<span class="o">○</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s1">1 (<span class="o">○</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s1">1 (<span class="o">○</span> <span class="x">×</span> <span class="x">×</span>)</td></tr>
+<tr><td class="bat">방 2, 회차 2</td><td>캔→페트병→종이팩</td><td class="num s3">3 (<span class="o">○</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s2">2 (<span class="o">○</span> <span class="o">○</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td></tr>
+<tr><td class="bat">방 2, 회차 3</td><td>캔→페트병→종이팩</td><td class="num s3">3 (<span class="o">○</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s3">3 (<span class="o">○</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s3">3 (<span class="o">○</span> <span class="o">○</span> <span class="o">○</span>)</td><td class="num s0">0 (<span class="x">×</span> <span class="x">×</span> <span class="x">×</span>)</td><td class="num s1">1 (<span class="o">○</span> <span class="x">×</span> <span class="x">×</span>)</td></tr></tbody></table></div>
+</section>
+
+<section class="card" id="s5">
+  <h2><span class="no">5</span>실험 중 고친 문제</h2>
+  <p class="muted">시간순 실행 기록(log.html)에서 간추렸다.</p>
+  <div class="fixgrid">
+    <div class="fix">
+      <h3>장면 설정</h3>
+      <ul>
+        <li><span class="tagk">팔 처짐</span>: 팔 강성 1.75·최대 토크 1 Nm로 처짐 → 25·3 Nm.</li>
+        <li><span class="tagk">차체 기울기</span>: 팔을 뻗으면 차체가 8.6° 앞으로 기욺 → 마찰 0인 앞 받침 구를 둠.</li>
+        <li><span class="tagk">바퀴 이득</span>: 드라이브 이득 0.0175로 저속에서 멈춤 → 2.0, 최소 회전 0.15 rad/s.</li>
+        <li><span class="tagk">그리퍼·패드</span>: 물체 40 g·마찰 1.2, 패드 높이 24 mm, 그리퍼 3 N.</li>
+        <li><span class="tagk">그 밖에</span>: 카메라가 8.75 cm 높이 수평이라 물체가 화면을 가림 → 받침 위치 조정. 근사 FK의 어깨 위치 오류 → URDF 값(-0.080, 0, 0.1775). 수평 진입 시 손가락이 물체를 밂 → 위에서 수직 진입(기울기 0.8).</li>
+        <li class="muted">고친 뒤 교사 1회차 3/3 성공(회차 시뮬 197.7 s, 주행 145.9 s).</li>
+      </ul>
+    </div>
+    <div class="fix">
+      <h3>교사 동작</h3>
+      <ul>
+        <li><span class="tagk">운반 중 떨어뜨림</span>: 4회차×6방=72개 중 성공 35. 캔 17/24·종이팩 11/24가 들어 올린 뒤 1~2.3 s(운반 자세로 옮길 때) 떨어짐 → 직교 보간(이전 목표→새 목표 n등분)·기울기 0.8 고정·느린 들기로 수정.</li>
+        <li><span class="tagk">캔 기울기</span>: 기울기 0.8일 때 캔 9/30(30%) → 0.6으로 낮춰 25/36(69%). GPT Astra가 캔을 기울기 0.6~0.65로 2/2 집은 것을 따라, 운반까지 기울기를 유지하고 공통 마무리도 유지.</li>
+        <li class="muted">시연 수집 2차 92/144(64%) → 성공 시연만 모아 240 에피소드 데이터셋.</li>
+      </ul>
+    </div>
+    <div class="fix">
+      <h3>실행기 버그와 기록</h3>
+      <ul>
+        <li><span class="tagk">방 오프셋</span>: 방 6개 시연 시험이 0/18. find_bin에서 cam_pose(방 좌표)에 OFFS를 다시 뺌(방 1개는 OFFS=0이라 안 보였음). 집기 13/18 성공, 놓기 전부 실패, 수거함 정지 오차 (-2.0, -3.4) m가 방 오프셋과 같았음 → 수정 후 본 수집.</li>
+        <li><span class="tagk">물리 재생</span>: GPT 첫 시도가 응답 대기 뒤 물리 재생을 빠뜨려 중단(호출 3건 $0.034는 장부에 반영) → 수정 후 다시 실행.</li>
+        <li><span class="tagk">SmolVLA 작업 프로세스</span>: 모델을 불러오며 찍는 안내가 응답 통로에 섞여 첫 실행이 멈춤 → 응답 전용 통로 분리, 첫 추론 준비 시간(약 5 s)은 평가 전에 미리 돌림.</li>
+        <li><span class="tagk">기록 인자</span>: 판단 기록 함수의 <code>kind</code> 인자 이름이 쓰레기 종류 항목과 겹쳐 SmolVLA 평가 첫 쓰레기 결과에서 멈춤 → 결과 쪽 이름을 <code>item</code>으로 바꿔 다시 실행.</li>
+        <li><span class="tagk">판단 기록 추가</span>: 회차마다 decisions.jsonl과 ROS 2 bag 변환을 추가하고, GPT 요청에 reasoning.summary=auto를 넣어 추론 요약을 남김(요약이 있을 때만 남음). 예전 실행분은 API 호출 기록을 응답 시간으로 방·회차에 대조해 채움.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="card" id="s6">
+  <h2><span class="no">6</span>해석과 한계</h2>
+  <h3>해석</h3>
+  <ol>
+    <li><b>성공률</b>: GPT Astra 70%가 가장 높고, GPT Sol ultrafast와 교사(정답 좌표 고정 궤적)가 63%로 같다. SmolVLA는 11~15%다. 쓰레기 27개 기준 95% 신뢰구간이 대략 ±18%p라서 Astra·Sol·교사 사이 차이는 이 표본으로 가리기 어렵다. GPT 두 조건과 SmolVLA의 차이는 분명하다.</li>
+    <li><b>시간(실물 환산)</b>: 교사 211 s &lt; SmolVLA 239~253 s &lt; Sol 373 s &lt; Astra 473 s. 주행이 회차마다 약 146 s로 모든 조건에 공통이고, 차이는 응답 대기에서 난다. 팔 동작 자체는 GPT가 더 짧다(집기 7.1~7.8 s, 놓기 2.6~2.8 s).</li>
+    <li><b>비용</b>: Astra 9회차 $6.50(회차당 $0.72, 성공 1개당 $0.34), Sol ultrafast $5.32(회차당 $0.59, 성공 1개당 $0.31). Sol ultrafast는 단가가 3배여도 출력이 짧아 Astra보다 싸고 1.7배 빠르다.</li>
+    <li><b>실패 모양</b>: 교사·GPT는 주로 운반 중 떨어뜨림(시뮬 그리퍼 물리, 특히 캔·종이팩). SmolVLA는 집기 실패가 대부분이다 — 물체 위로 가지 않고 곧장 낮게 내려와 팔로 물체를 치거나 빈 곳에서 닫는다. 학습 시연을 그대로 넣으면 교사 행동과 0.005~0.046 rad 안으로 같게 예측하므로 학습 버그는 아니다. 실제 실행에서 오차가 쌓여 학습 분포 밖으로 벗어나는 문제이고, 시연이 작업당 약 40개뿐인 것이 크다. 매 스텝 재추론은 11% → 15%로 조금 나아졌다.</li>
+  </ol>
+
+  <h3>한계</h3>
+  <ul class="tight">
+    <li>시뮬레이션(Isaac Sim 6.1, 옛 OMX 모델), 축소한 단순 형상의 쓰레기(지름 30 mm 안팎, 40 g). 실물 결과를 보장하지 않는다.</li>
+    <li>주행은 시뮬 정답 위치를 쓰는 공통 제어기, 수거함 위치는 AprilTag 검출(오차 평균 2 cm)로 정했다.</li>
+    <li>GPT에는 장면 사실(받침 높이, 물체 크기, 카메라 내부·외부 파라미터, 권장 집기 방법)을 지시문으로 주었다. SmolVLA는 같은 내용을 교사 시연(성공 240개)으로 배웠다. 둘 다 전방 카메라 1대만 본다.</li>
+    <li>GPT 응답 시간은 이 PC의 네트워크·당시 서버 상태 기준이다. 비용은 usage × 공식 단가 추정치이고, 장부 누적에는 시범·중단 실행분(Astra $2.63)이 포함된다(Astra $9.13, Sol $5.33).</li>
+    <li>표본이 작다(배치 9개, 쓰레기 27개).</li>
+  </ul>
+</section>
+
+<section class="card" id="s7">
+  <h2><span class="no">7</span>영상·bag·코드 위치</h2>
+
+  <h3>같은 배치 비교 영상</h3>
+  <p><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/compare_room2_ep3_2x2.mp4">compare_room2_ep3_2x2.mp4</a></p>
+  <p>방 2·회차 3(캔→페트병→종이팩)을 네 조건이 수행한다. 왼쪽 위 교사(3/3), 오른쪽 위 GPT Astra(3/3), 왼쪽 아래 GPT Sol ultrafast(3/3), 오른쪽 아래 SmolVLA 매 스텝 재추론(1/3). 2배속.</p>
+  <p class="note">영상은 시뮬 시간 기준이라 GPT 응답을 기다린 시간은 멈춤으로 나오지 않는다. 각 영상 아래 자막의 "응답 대기 누적"과 "실물 환산" 숫자로 비교한다.</p>
+
+  <h3>조건별 회차 영상과 bag (링크 이름: 방 · 회차 · 성공 수 / 3)</h3>
+  <div class="vgroup"><div class="vh"><span class="dot c0"></span><b>교사 (정답 좌표 IK, 고정 궤적 기준)</b></div><div class="chips"><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room0_ep1_2of3.mp4" title="teacher_room0_ep1_2of3.mp4">방 0 · 회차 1 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room0_ep2_2of3.mp4" title="teacher_room0_ep2_2of3.mp4">방 0 · 회차 2 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room0_ep3_2of3.mp4" title="teacher_room0_ep3_2of3.mp4">방 0 · 회차 3 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room1_ep1_2of3.mp4" title="teacher_room1_ep1_2of3.mp4">방 1 · 회차 1 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room1_ep2_0of3.mp4" title="teacher_room1_ep2_0of3.mp4">방 1 · 회차 2 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room1_ep3_1of3.mp4" title="teacher_room1_ep3_1of3.mp4">방 1 · 회차 3 · 1/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room2_ep1_2of3.mp4" title="teacher_room2_ep1_2of3.mp4">방 2 · 회차 1 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room2_ep2_3of3.mp4" title="teacher_room2_ep2_3of3.mp4">방 2 · 회차 2 · 3/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/teacher_room2_ep3_3of3.mp4" title="teacher_room2_ep3_3of3.mp4">방 2 · 회차 3 · 3/3</a></div><div class="bagline">bag <code>/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-teacher/bag</code></div></div><div class="vgroup"><div class="vh"><span class="dot c1"></span><b>GPT-6.2 Astra (추론 low)</b></div><div class="chips"><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room0_ep1_3of3.mp4" title="astra-low_room0_ep1_3of3.mp4">방 0 · 회차 1 · 3/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room0_ep2_2of3.mp4" title="astra-low_room0_ep2_2of3.mp4">방 0 · 회차 2 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room0_ep3_3of3.mp4" title="astra-low_room0_ep3_3of3.mp4">방 0 · 회차 3 · 3/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room1_ep1_3of3.mp4" title="astra-low_room1_ep1_3of3.mp4">방 1 · 회차 1 · 3/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room1_ep2_0of3.mp4" title="astra-low_room1_ep2_0of3.mp4">방 1 · 회차 2 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room1_ep3_2of3.mp4" title="astra-low_room1_ep3_2of3.mp4">방 1 · 회차 3 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room2_ep1_1of3.mp4" title="astra-low_room2_ep1_1of3.mp4">방 2 · 회차 1 · 1/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room2_ep2_2of3.mp4" title="astra-low_room2_ep2_2of3.mp4">방 2 · 회차 2 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/astra-low_room2_ep3_3of3.mp4" title="astra-low_room2_ep3_3of3.mp4">방 2 · 회차 3 · 3/3</a></div><div class="bagline">bag <code>/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-gpt-astra-low/bag</code></div></div><div class="vgroup"><div class="vh"><span class="dot c2"></span><b>GPT-6.2 Sol ultrafast (추론 low)</b></div><div class="chips"><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room0_ep1_1of3.mp4" title="sol-ultrafast_room0_ep1_1of3.mp4">방 0 · 회차 1 · 1/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room0_ep2_2of3.mp4" title="sol-ultrafast_room0_ep2_2of3.mp4">방 0 · 회차 2 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room0_ep3_0of3.mp4" title="sol-ultrafast_room0_ep3_0of3.mp4">방 0 · 회차 3 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room1_ep1_2of3.mp4" title="sol-ultrafast_room1_ep1_2of3.mp4">방 1 · 회차 1 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room1_ep2_2of3.mp4" title="sol-ultrafast_room1_ep2_2of3.mp4">방 1 · 회차 2 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room1_ep3_3of3.mp4" title="sol-ultrafast_room1_ep3_3of3.mp4">방 1 · 회차 3 · 3/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room2_ep1_2of3.mp4" title="sol-ultrafast_room2_ep1_2of3.mp4">방 2 · 회차 1 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room2_ep2_2of3.mp4" title="sol-ultrafast_room2_ep2_2of3.mp4">방 2 · 회차 2 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/sol-ultrafast_room2_ep3_3of3.mp4" title="sol-ultrafast_room2_ep3_3of3.mp4">방 2 · 회차 3 · 3/3</a></div><div class="bagline">bag <code>/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-gpt-sol-ultrafast/bag</code></div></div><div class="vgroup"><div class="vh"><span class="dot c3"></span><b>SmolVLA (시연 240개로 미세조정, 4스텝마다 추론)</b></div><div class="chips"><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room0_ep1_0of3.mp4" title="smolvla_room0_ep1_0of3.mp4">방 0 · 회차 1 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room0_ep2_0of3.mp4" title="smolvla_room0_ep2_0of3.mp4">방 0 · 회차 2 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room0_ep3_0of3.mp4" title="smolvla_room0_ep3_0of3.mp4">방 0 · 회차 3 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room1_ep1_0of3.mp4" title="smolvla_room1_ep1_0of3.mp4">방 1 · 회차 1 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room1_ep2_2of3.mp4" title="smolvla_room1_ep2_2of3.mp4">방 1 · 회차 2 · 2/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room1_ep3_0of3.mp4" title="smolvla_room1_ep3_0of3.mp4">방 1 · 회차 3 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room2_ep1_1of3.mp4" title="smolvla_room2_ep1_1of3.mp4">방 2 · 회차 1 · 1/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room2_ep2_0of3.mp4" title="smolvla_room2_ep2_0of3.mp4">방 2 · 회차 2 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla_room2_ep3_0of3.mp4" title="smolvla_room2_ep3_0of3.mp4">방 2 · 회차 3 · 0/3</a></div><div class="bagline">bag <code>/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-smolvla/bag</code></div></div><div class="vgroup"><div class="vh"><span class="dot c4"></span><b>SmolVLA (같은 모델, 매 스텝 재추론)</b></div><div class="chips"><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room0_ep1_0of3.mp4" title="smolvla-n1_room0_ep1_0of3.mp4">방 0 · 회차 1 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room0_ep2_1of3.mp4" title="smolvla-n1_room0_ep2_1of3.mp4">방 0 · 회차 2 · 1/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room0_ep3_1of3.mp4" title="smolvla-n1_room0_ep3_1of3.mp4">방 0 · 회차 3 · 1/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room1_ep1_0of3.mp4" title="smolvla-n1_room1_ep1_0of3.mp4">방 1 · 회차 1 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room1_ep2_0of3.mp4" title="smolvla-n1_room1_ep2_0of3.mp4">방 1 · 회차 2 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room1_ep3_0of3.mp4" title="smolvla-n1_room1_ep3_0of3.mp4">방 1 · 회차 3 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room2_ep1_1of3.mp4" title="smolvla-n1_room2_ep1_1of3.mp4">방 2 · 회차 1 · 1/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room2_ep2_0of3.mp4" title="smolvla-n1_room2_ep2_0of3.mp4">방 2 · 회차 2 · 0/3</a><a class="chip" href="file:///home/pa12/factory/trash_compare/videos/smolvla-n1_room2_ep3_1of3.mp4" title="smolvla-n1_room2_ep3_1of3.mp4">방 2 · 회차 3 · 1/3</a></div><div class="bagline">bag <code>/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-smolvla-n1/bag</code></div></div>
+  <p class="note">영상 링크는 <code>file:///home/pa12/factory/trash_compare/videos/</code> 아래 파일을 가리킨다.</p>
+
+  <h3>코드와 기록</h3>
+  <ul class="tight paths">
+    <li>코드: <code>/home/pa12/factory/trash_compare/</code> (trash_run.py 실행기, gpt_policy.py, smolvla_worker.py, to_lerobot.py, train_smolvla.sh, to_bag.py, report.py)</li>
+    <li>실행 결과: <code>/home/pa12/waffle_mpx/learning_runs/trash-compare/</code> (eval-*/env*-ep*/result.json, decisions.jsonl, decision_images/, video_2x.mp4, eval-*/bag)</li>
+    <li>결과 원본: <code>/home/pa12/factory/trash_compare/RESULTS.md</code></li>
+    <li>시간순 실행 기록: <a href="file:///home/pa12/waffle_mpx/learning_runs/trash-compare/log.html"><code>/home/pa12/waffle_mpx/learning_runs/trash-compare/log.html</code></a></li>
+    <li>API 비용 장부: <code>/home/pa12/waffle_mpx/learning_runs/trash-compare/api_ledger.json</code></li>
+  </ul>
+</section>
+
+<footer>숫자는 결과 원본(RESULTS.md)과 시간순 실행 기록(log.html)에 있는 값만 옮겼다. 막대 길이는 같은 값을 그림으로 옮긴 것이다.</footer>
+</main>
+</body>
+</html>

@@ -1,14 +1,23 @@
 <launch>
+  <arg name="pa18_arm" default="false" description="Use PA18 arm limits and standby poses for hardware or mock"/>
   <arg name="prefix" default="" description="Prefix of joint and link names"/>
   <arg name="use_gui" default="true" description="Launch joint_state_publisher_gui"/>
 
   <include file="$(find-pkg-share factrio_description)/launch/robot_state_publisher.launch.xml">
     <arg name="prefix" value="$(var prefix)"/>
+    <arg name="pa18_arm" value="$(var pa18_arm)"/>
     <arg name="use_fake_hardware" value="true"/>
   </include>
 
-  <node pkg="joint_state_publisher_gui" exec="joint_state_publisher_gui" if="$(var use_gui)"/>
-  <node pkg="joint_state_publisher" exec="joint_state_publisher" unless="$(var use_gui)"/>
+  <group>
+    <!-- The preview publishes its own joint states. Model the supported wrist here. -->
+    <set_parameter name="zeros.$(var prefix)joint1" value="-0.002014" if="$(var pa18_arm)"/>
+    <set_parameter name="zeros.$(var prefix)joint2" value="-2.054" if="$(var pa18_arm)"/>
+    <set_parameter name="zeros.$(var prefix)joint3" value="1.502186" if="$(var pa18_arm)"/>
+    <set_parameter name="zeros.$(var prefix)joint4" value="0.65" if="$(var pa18_arm)"/>
+    <node pkg="joint_state_publisher_gui" exec="joint_state_publisher_gui" if="$(var use_gui)"/>
+    <node pkg="joint_state_publisher" exec="joint_state_publisher" unless="$(var use_gui)"/>
+  </group>
 
   <node pkg="rviz2" exec="rviz2" output="screen"
         args="-d $(find-pkg-share factrio_description)/rviz/model.rviz"/>

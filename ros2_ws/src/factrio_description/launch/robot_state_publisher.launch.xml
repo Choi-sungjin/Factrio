@@ -1,4 +1,5 @@
 <launch>
+  <arg name="pa18_arm" default="false" description="Use PA18 arm limits and standby poses for hardware or mock"/>
   <arg name="prefix" default="" description="Prefix of joint and link names"/>
   <arg name="use_sim" default="false" description="Use simulation ros2_control hardware"/>
   <arg name="use_fake_hardware" default="false" description="Use mock ros2_control hardware"/>
@@ -10,7 +11,7 @@
 
   <node pkg="robot_state_publisher" exec="robot_state_publisher" output="screen">
     <param name="robot_description"
-           value="$(command 'xacro $(find-pkg-share factrio_description)/urdf/turtlebot3_manipulation.urdf.xacro prefix:=$(var prefix) use_sim:=$(var use_sim) use_fake_hardware:=$(var use_fake_hardware) fake_sensor_commands:=$(var fake_sensor_commands) opencr_port:=$(var opencr_port) project3_cameras:=$(var project3_cameras) wrist_bracket_mass:=$(var wrist_bracket_mass) pi_camera_driver_flip_180:=$(var pi_camera_driver_flip_180)')"
+           value="$(command 'xacro $(find-pkg-share factrio_description)/urdf/turtlebot3_manipulation.urdf.xacro prefix:=$(var prefix) pa18_arm:=$(var pa18_arm) use_sim:=$(var use_sim) use_fake_hardware:=$(var use_fake_hardware) fake_sensor_commands:=$(var fake_sensor_commands) opencr_port:=$(var opencr_port) project3_cameras:=$(var project3_cameras) wrist_bracket_mass:=$(var wrist_bracket_mass) pi_camera_driver_flip_180:=$(var pi_camera_driver_flip_180)')"
            type="str"/>
   </node>
 </launch>
