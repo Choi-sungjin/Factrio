@@ -1,0 +1,319 @@
+{
+  "measured_on": "2026-12-01",
+  "prices_usd_per_1m": {
+    "gpt-6.2-sol@ultrafast": {
+      "input": 6.0,
+      "cached_input": 0.3,
+      "output": 30.0
+    },
+    "gemini-4-hydrogen": {
+      "input": 1.5,
+      "cached_input": 0.075,
+      "output": 7.5
+    },
+    "gemini-4-neon": {
+      "input": 3.0,
+      "cached_input": 0.15,
+      "output": 15.0
+    },
+    "gemini-4-carbon": {
+      "input": 4.0,
+      "cached_input": 0.2,
+      "output": 20.0
+    }
+  },
+  "same_task_bottle": [
+    {
+      "model": "GPT-6.2 Sol ultrafast",
+      "calls": 18,
+      "pick": 13,
+      "place": 5,
+      "mean": 3.2932559861106308,
+      "median": 3.013454329498927,
+      "p90": 4.399845879001077,
+      "min": 2.0694530370092252,
+      "max": 6.776463759000762,
+      "wait": 59.27860774999135,
+      "mean_ok": 3.2932559861106308,
+      "failed": 0,
+      "failed_status": [],
+      "think": 5.777777777777778,
+      "sim": 51.14999999999832,
+      "success": true,
+      "cost": 0.16191600000000003
+    },
+    {
+      "model": "Gemini 4 Hydrogen",
+      "calls": 14,
+      "pick": 10,
+      "place": 4,
+      "mean": 6.921460207068386,
+      "median": 6.371090506996552,
+      "p90": 7.340269495995017,
+      "min": 5.002088580993586,
+      "max": 12.59115356899565,
+      "wait": 96.90044289895741,
+      "mean_ok": 6.921460207068386,
+      "failed": 0,
+      "failed_status": [],
+      "think": 377.5,
+      "sim": 49.24999999999843,
+      "success": true,
+      "cost": 0.0999825
+    },
+    {
+      "model": "Gemini 4 Neon",
+      "calls": 24,
+      "pick": 18,
+      "place": 6,
+      "mean": 14.409048645583121,
+      "median": 11.700368503501522,
+      "p90": 19.0345571259968,
+      "min": 5.813231020001695,
+      "max": 39.59055189600622,
+      "wait": 345.81716749399493,
+      "mean_ok": 14.409048645583121,
+      "failed": 0,
+      "failed_status": [],
+      "think": 691.5833333333334,
+      "sim": 51.5499999999983,
+      "success": true,
+      "cost": 0.46169400000000005
+    },
+    {
+      "model": "Gemini 4 Carbon",
+      "calls": 18,
+      "pick": 11,
+      "place": 7,
+      "mean": 23.025395785504468,
+      "median": 13.040678868004761,
+      "p90": 38.468830442012404,
+      "min": 4.601672921009595,
+      "max": 120.15061595301086,
+      "wait": 414.4571241390804,
+      "mean_ok": 17.31214754035703,
+      "failed": 1,
+      "failed_status": [
+        "timeout"
+      ],
+      "think": 26.055555555555557,
+      "sim": 50.049999999998384,
+      "success": true,
+      "cost": 0.20406
+    }
+  ],
+  "sol_vs_neon_summary": [
+    {
+      "model": "GPT-6.2 Sol ultrafast",
+      "items": 6,
+      "success": 4,
+      "calls": 169,
+      "mean": 3.201406883650591,
+      "median": 3.025856585998554,
+      "p90": 4.279362904999289,
+      "max": 6.776463759000762,
+      "wait": 541.0377633369499,
+      "think": 17.106508875739646,
+      "tok_in": 1261.5502958579882,
+      "errors": 0,
+      "cost": 1.624091999999999
+    },
+    {
+      "model": "Gemini 4 Neon",
+      "items": 6,
+      "success": 3,
+      "calls": 190,
+      "mean": 15.493782162636833,
+      "median": 13.317018838504737,
+      "p90": 22.434987817003275,
+      "max": 81.75743997600512,
+      "wait": 2943.8186109009985,
+      "think": 869.7210526315789,
+      "tok_in": 2577.242105263158,
+      "errors": 0,
+      "cost": 4.177412999999998
+    }
+  ],
+  "sol_vs_neon_same_steps": [
+    {
+      "room": 0,
+      "kind": "bottle",
+      "skill": "pick",
+      "sol_calls": 13,
+      "sol_wait": 46.31038634898141,
+      "neon_calls": 18,
+      "neon_wait": 290.5095833709929,
+      "both_done": true,
+      "sol_ok": true,
+      "neon_ok": true
+    },
+    {
+      "room": 0,
+      "kind": "bottle",
+      "skill": "place",
+      "sol_calls": 5,
+      "sol_wait": 12.968221401009941,
+      "neon_calls": 6,
+      "neon_wait": 55.307584123002016,
+      "both_done": true,
+      "sol_ok": true,
+      "neon_ok": true
+    },
+    {
+      "room": 0,
+      "kind": "carton",
+      "skill": "pick",
+      "sol_calls": 15,
+      "sol_wait": 49.621285504996195,
+      "neon_calls": 20,
+      "neon_wait": 333.51830368496303,
+      "both_done": true,
+      "sol_ok": false,
+      "neon_ok": true
+    },
+    {
+      "room": 0,
+      "kind": "carton",
+      "skill": "place",
+      "sol_calls": 5,
+      "sol_wait": 14.042944569984684,
+      "neon_calls": 5,
+      "neon_wait": 51.831457609005156,
+      "both_done": true,
+      "sol_ok": false,
+      "neon_ok": true
+    },
+    {
+      "room": 0,
+      "kind": "can",
+      "skill": "pick",
+      "sol_calls": 20,
+      "sol_wait": 66.5913243820396,
+      "neon_calls": 19,
+      "neon_wait": 244.59528107201913,
+      "both_done": false,
+      "sol_ok": null,
+      "neon_ok": null
+    },
+    {
+      "room": 1,
+      "kind": "bottle",
+      "skill": "pick",
+      "sol_calls": 13,
+      "sol_wait": 45.0656321469869,
+      "neon_calls": 20,
+      "neon_wait": 308.342519569007,
+      "both_done": true,
+      "sol_ok": true,
+      "neon_ok": false
+    },
+    {
+      "room": 1,
+      "kind": "bottle",
+      "skill": "place",
+      "sol_calls": 4,
+      "sol_wait": 14.065637507010251,
+      "neon_calls": 4,
+      "neon_wait": 56.903189873031806,
+      "both_done": true,
+      "sol_ok": true,
+      "neon_ok": false
+    },
+    {
+      "room": 1,
+      "kind": "carton",
+      "skill": "pick",
+      "sol_calls": 14,
+      "sol_wait": 41.812388918944634,
+      "neon_calls": 20,
+      "neon_wait": 418.01676291704644,
+      "both_done": true,
+      "sol_ok": true,
+      "neon_ok": false
+    },
+    {
+      "room": 1,
+      "kind": "carton",
+      "skill": "place",
+      "sol_calls": 5,
+      "sol_wait": 12.959253793000244,
+      "neon_calls": 5,
+      "neon_wait": 53.39104469299491,
+      "both_done": true,
+      "sol_ok": true,
+      "neon_ok": false
+    },
+    {
+      "room": 1,
+      "kind": "can",
+      "skill": "pick",
+      "sol_calls": 16,
+      "sol_wait": 50.50233760298579,
+      "neon_calls": 12,
+      "neon_wait": 137.31632440300018,
+      "both_done": false,
+      "sol_ok": null,
+      "neon_ok": null
+    },
+    {
+      "room": 2,
+      "kind": "bottle",
+      "skill": "pick",
+      "sol_calls": 15,
+      "sol_wait": 50.237233535022824,
+      "neon_calls": 20,
+      "neon_wait": 306.5312153149571,
+      "both_done": true,
+      "sol_ok": true,
+      "neon_ok": false
+    },
+    {
+      "room": 2,
+      "kind": "bottle",
+      "skill": "place",
+      "sol_calls": 5,
+      "sol_wait": 12.682431417008047,
+      "neon_calls": 4,
+      "neon_wait": 46.365990830992814,
+      "both_done": true,
+      "sol_ok": true,
+      "neon_ok": false
+    },
+    {
+      "room": 2,
+      "kind": "carton",
+      "skill": "pick",
+      "sol_calls": 20,
+      "sol_wait": 61.99669975398865,
+      "neon_calls": 12,
+      "neon_wait": 171.8596012989874,
+      "both_done": true,
+      "sol_ok": false,
+      "neon_ok": true
+    },
+    {
+      "room": 2,
+      "kind": "carton",
+      "skill": "place",
+      "sol_calls": 5,
+      "sol_wait": 16.147589888001676,
+      "neon_calls": 5,
+      "neon_wait": 126.5560082729935,
+      "both_done": true,
+      "sol_ok": false,
+      "neon_ok": true
+    },
+    {
+      "room": 2,
+      "kind": "can",
+      "skill": "pick",
+      "sol_calls": 14,
+      "sol_wait": 46.03439656698902,
+      "neon_calls": 20,
+      "neon_wait": 342.7737438680051,
+      "both_done": false,
+      "sol_ok": null,
+      "neon_ok": null
+    }
+  ]
+}
