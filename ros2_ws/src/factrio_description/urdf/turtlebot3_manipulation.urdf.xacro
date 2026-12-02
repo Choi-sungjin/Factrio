@@ -4,6 +4,9 @@
   <xacro:arg name="prefix" default="" />
   <xacro:arg name="use_sim" default="false" />
 
+  <xacro:arg name="pa18_arm" default="false" />
+  <xacro:include filename="arm_positions.xacro"/>
+
   <xacro:arg name="use_fake_hardware" default="false" />
   <xacro:arg name="fake_sensor_commands" default="false" />
 

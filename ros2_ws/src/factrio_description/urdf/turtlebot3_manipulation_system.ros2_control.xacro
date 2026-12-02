@@ -18,6 +18,15 @@
             <param name="dxl_joints_profile_velocity">500</param>
             <param name="dxl_gripper_profile_acceleration">20</param>
             <param name="dxl_gripper_profile_velocity">200</param>
+            <xacro:if value="$(arg pa18_arm)">
+              <param name="park_on_deactivate">true</param>
+              <param name="park_via_positions">0.0 -1.0 0.7 0.3</param>
+              <param name="park_positions">${' '.join(str(q) for q in arm_initial)}</param>
+              <param name="park_settle_positions">${' '.join(str(q) for q in arm_initial[:3] + [pa18_settle_wrist])}</param>
+              <param name="park_max_speed">0.6</param>
+              <param name="park_tolerance">0.06</param>
+              <param name="park_timeout">6.0</param>
+            </xacro:if>
           </xacro:unless>
         </hardware>
         <xacro:wheel_interfaces prefix="${prefix}"/>
@@ -128,11 +137,11 @@
   <xacro:macro name="arm_interfaces" params="prefix">
     <joint name="${prefix}joint1">
       <command_interface name="position">
-        <param name="min">${-pi}</param>
-        <param name="max">${pi}</param>
+        <param name="min">${arm_min[0]}</param>
+        <param name="max">${arm_max[0]}</param>
       </command_interface>
       <state_interface name="position">
-        <param name="initial_value">0.0</param>
+        <param name="initial_value">${arm_initial[0]}</param>
       </state_interface>
       <state_interface name="velocity">
         <param name="initial_value">0.0</param>
@@ -140,11 +149,11 @@
     </joint>
     <joint name="${prefix}joint2">
       <command_interface name="position">
-        <param name="min">-2.15</param>
-        <param name="max">1.5</param>
+        <param name="min">${arm_min[1]}</param>
+        <param name="max">${arm_max[1]}</param>
       </command_interface>
       <state_interface name="position">
-        <param name="initial_value">0.0</param>
+        <param name="initial_value">${arm_initial[1]}</param>
       </state_interface>
       <state_interface name="velocity">
         <param name="initial_value">0.0</param>
@@ -152,11 +161,11 @@
     </joint>
     <joint name="${prefix}joint3">
       <command_interface name="position">
-        <param name="min">-1.5</param>
-        <param name="max">1.65</param>
+        <param name="min">${arm_min[2]}</param>
+        <param name="max">${arm_max[2]}</param>
       </command_interface>
       <state_interface name="position">
-        <param name="initial_value">0.0</param>
+        <param name="initial_value">${arm_initial[2]}</param>
       </state_interface>
       <state_interface name="velocity">
         <param name="initial_value">0.0</param>
@@ -164,11 +173,11 @@
     </joint>
     <joint name="${prefix}joint4">
       <command_interface name="position">
-        <param name="min">-1.7</param>
-        <param name="max">1.97</param>
+        <param name="min">${arm_min[3]}</param>
+        <param name="max">${arm_max[3]}</param>
       </command_interface>
       <state_interface name="position">
-        <param name="initial_value">0.0</param>
+        <param name="initial_value">${arm_initial[3]}</param>
       </state_interface>
       <state_interface name="velocity">
         <param name="initial_value">0.0</param>
