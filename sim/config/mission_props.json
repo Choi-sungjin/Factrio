@@ -1,0 +1,73 @@
+{
+  "description": "Mission prop layout inside a single 1862 x 2202 mm arena set (xy_mm from that set's SW corner post). 3 White PLA bins sit along the North wall (x = 0..1128 mm, facing -Y South); 3 trash items sit scattered on the floor.",
+  "robot_start_mm_deg": [420.0, 380.0, 0.0],
+  "bins": [
+    {
+      "name": "BinCan",
+      "bin_type": "can",
+      "tag_id": 30,
+      "xy_mm": [220.0, 2095.0],
+      "yaw_deg": -90.0,
+      "note": "North-West bay left White PLA bin (246x196x160 mm, front lip -Y South), inner tag 30"
+    },
+    {
+      "name": "BinPet",
+      "bin_type": "pet",
+      "tag_id": 31,
+      "xy_mm": [514.0, 2095.0],
+      "yaw_deg": -90.0,
+      "note": "North-West bay right White PLA bin (front lip -Y South), inner tag 31"
+    },
+    {
+      "name": "BinPaper",
+      "bin_type": "paper",
+      "tag_id": 32,
+      "xy_mm": [931.0, 2095.0],
+      "yaw_deg": -90.0,
+      "note": "North-Center 380-panel bay White PLA bin (front lip -Y South), inner tag 32"
+    }
+  ],
+  "floor_drop_zones_mm": [
+    {"name": "ZoneSouthEast", "x_range": [980.0, 1520.0], "y_range": [300.0, 620.0]},
+    {"name": "ZoneCenter",    "x_range": [780.0, 1320.0], "y_range": [860.0, 1260.0]},
+    {"name": "ZoneWestMid",   "x_range": [300.0, 680.0],  "y_range": [1050.0, 1480.0]}
+  ],
+  "default_items": [
+    {
+      "name": "Item1",
+      "asset": "can_slim",
+      "xy_mm": [1185.0, 445.0],
+      "yaw_deg": 37.0,
+      "fallen_z_m": 0.027,
+      "radius_m": 0.0265
+    },
+    {
+      "name": "Item2",
+      "asset": "pet_bottle",
+      "xy_mm": [1120.0, 1040.0],
+      "yaw_deg": -52.0,
+      "fallen_z_m": 0.033,
+      "radius_m": 0.0325
+    },
+    {
+      "name": "Item3",
+      "asset": "paper_pack",
+      "xy_mm": [460.0, 1260.0],
+      "yaw_deg": 118.0,
+      "fallen_z_m": 0.028,
+      "radius_m": 0.0390
+    }
+  ],
+  "obstacles": {
+    "bypass": {
+      "xy_mm": [931.0, 950.0],
+      "yaw_deg": 0.0,
+      "note": "Center S-corridor obstacle (300x200x200 mm) with bypass clearance"
+    },
+    "blocking": {
+      "xy_mm": [931.0, 1520.0],
+      "yaw_deg": 0.0,
+      "note": "Blocks corridor toward North bins for safety-wait test"
+    }
+  }
+}

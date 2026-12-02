@@ -1,0 +1,225 @@
+{
+  "setup": {
+    "simulator": "mission_sim.py (Perception 잡음·어려운 물체 30%, 팔 결과는 실측 성공률로 뽑음)",
+    "eval_seed": 900000,
+    "eval_episodes": 300,
+    "teacher": "gpt-6.2-astra reasoning high",
+    "student": "Qwen/Qwen2.5-1.5B-Instruct + LoRA r16",
+    "method": "Distilling Step-by-Step(판단+근거, λ=1) + GKD식 블랙박스 on-policy 1라운드"
+  },
+  "runs": {
+    "rule": {
+      "planner": "rule",
+      "model": "None",
+      "effort": "high",
+      "episodes": 300,
+      "items": 900,
+      "correct": 799,
+      "wrong_bin": 20,
+      "dropped": 77,
+      "failed": 4,
+      "look_again": 254,
+      "invalid": 0,
+      "calls": 1323,
+      "mean_plan_wait_s": 7.032302140335863e-06,
+      "mean_sim_s": 206.31666666666666,
+      "mean_real_equiv_s": 206.3166736989688,
+      "cost_usd": 0.0,
+      "budget_stop": false,
+      "wall_s": 0.10618554799293634
+    },
+    "teacher_astra_high": {
+      "planner": "gpt",
+      "model": "gpt-6.2-astra",
+      "effort": "high",
+      "episodes": 800,
+      "items": 2400,
+      "correct": 2148,
+      "wrong_bin": 1,
+      "dropped": 186,
+      "failed": 1,
+      "look_again": 51,
+      "invalid": 0,
+      "calls": 2896,
+      "mean_plan_wait_s": 22.776070226225183,
+      "mean_sim_s": 190.01875,
+      "mean_real_equiv_s": 212.7948202262252,
+      "cost_usd": 29.241608000000095,
+      "budget_stop": false,
+      "wall_s": 2310.5978742820007
+    },
+    "student_r1": {
+      "planner": "qwen",
+      "model": "student-qwen-sbs-r16/adapter",
+      "effort": "high",
+      "episodes": 300,
+      "items": 900,
+      "correct": 790,
+      "wrong_bin": 4,
+      "dropped": 84,
+      "failed": 1,
+      "look_again": 25,
+      "invalid": 0,
+      "calls": 1090,
+      "mean_plan_wait_s": 1.6179088329164855,
+      "mean_sim_s": 190.68333333333334,
+      "mean_real_equiv_s": 192.3012421662498,
+      "cost_usd": 0.0,
+      "budget_stop": false,
+      "wall_s": 485.6881358089886
+    },
+    "student_op1": {
+      "planner": "qwen",
+      "model": "student-qwen-sbs-r16-op1/adapter",
+      "effort": "high",
+      "episodes": 300,
+      "items": 900,
+      "correct": 790,
+      "wrong_bin": 0,
+      "dropped": 81,
+      "failed": 0,
+      "look_again": 57,
+      "invalid": 0,
+      "calls": 1140,
+      "mean_plan_wait_s": 1.70319267288675,
+      "mean_sim_s": 192.3,
+      "mean_real_equiv_s": 194.00319267288674,
+      "cost_usd": 0.0,
+      "budget_stop": false,
+      "wall_s": 511.30957572600164
+    },
+    "onpolicy_r1_collect": {
+      "planner": "qwen",
+      "model": "student-qwen-sbs-r16/adapter",
+      "effort": "high",
+      "episodes": 300,
+      "items": 900,
+      "correct": 799,
+      "wrong_bin": 3,
+      "dropped": 68,
+      "failed": 0,
+      "look_again": 29,
+      "invalid": 0,
+      "calls": 1111,
+      "mean_plan_wait_s": 2.38063436434027,
+      "mean_sim_s": 190.61666666666667,
+      "mean_real_equiv_s": 192.99730103100694,
+      "cost_usd": 11.216415999999864,
+      "budget_stop": false,
+      "wall_s": 971.4337711330008
+    }
+  },
+  "train": {
+    "student_r1": {
+      "args": {
+        "out": "student-qwen-sbs-r16",
+        "runs": [
+          "teacher-astra-high-800"
+        ],
+        "epochs": "3",
+        "lr": "0.0002",
+        "lam": "1.0",
+        "r": "16",
+        "batch": "4",
+        "accum": "4",
+        "val_frac": "0.1",
+        "max_len": "1024",
+        "seed": "0"
+      },
+      "n_train": 2595,
+      "n_val": 301,
+      "before": {
+        "agree": 0.016611295681063124,
+        "material": 0.0,
+        "n": 301,
+        "ms": 313.5388264053233
+      },
+      "epochs": [
+        {
+          "epoch": 0,
+          "train_loss": 0.3257202844761532,
+          "agree": 0.7574750830564784,
+          "material": 0.7622950819672131,
+          "n": 301,
+          "ms": 445.8182821229357
+        },
+        {
+          "epoch": 1,
+          "train_loss": 0.16319996221541253,
+          "agree": 0.8106312292358804,
+          "material": 0.8155737704918032,
+          "n": 301,
+          "ms": 444.9696449434889
+        },
+        {
+          "epoch": 2,
+          "train_loss": 0.12393372851811686,
+          "agree": 0.8338870431893688,
+          "material": 0.8483606557377049,
+          "n": 301,
+          "ms": 443.16017163451954
+        }
+      ],
+      "best_agree": 0.8338870431893688
+    },
+    "student_op1": {
+      "args": {
+        "out": "student-qwen-sbs-r16-op1",
+        "runs": [
+          "teacher-astra-high-800",
+          "onpolicy-r1"
+        ],
+        "epochs": "3",
+        "lr": "0.0002",
+        "lam": "1.0",
+        "r": "16",
+        "batch": "4",
+        "accum": "4",
+        "val_frac": "0.1",
+        "max_len": "1024",
+        "seed": "0"
+      },
+      "n_train": 3616,
+      "n_val": 391,
+      "before": {
+        "agree": 0.015345268542199489,
+        "material": 0.0,
+        "n": 391,
+        "ms": 307.6101110332519
+      },
+      "epochs": [
+        {
+          "epoch": 0,
+          "train_loss": 0.28775807809880116,
+          "agree": 0.6956521739130435,
+          "material": 0.6677215189873418,
+          "n": 391,
+          "ms": 443.4415541534625
+        },
+        {
+          "epoch": 1,
+          "train_loss": 0.15372262866483136,
+          "agree": 0.7468030690537084,
+          "material": 0.7341772151898734,
+          "n": 391,
+          "ms": 453.39804558823886
+        },
+        {
+          "epoch": 2,
+          "train_loss": 0.11837419235793925,
+          "agree": 0.8132992327365729,
+          "material": 0.8069620253164557,
+          "n": 391,
+          "ms": 451.50612043223526
+        }
+      ],
+      "best_agree": 0.8132992327365729
+    }
+  },
+  "ledger": {
+    "planner:gpt-6.2-astra@standard/high": {
+      "spent_usd": 40.488448,
+      "budget_usd": 50.0
+    }
+  }
+}

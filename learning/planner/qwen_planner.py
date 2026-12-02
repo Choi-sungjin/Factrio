@@ -1,0 +1,39 @@
+"""실행기(Isaac 파이썬)에서 쓰는 학생 계획기 클라이언트: LeRobot 가상환경의 qwen_planner_worker.py를 띄워 줄 단위 JSON으로 묻는다."""
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PY = Path(os.environ.get('LEROBOT_PY', Path.home() / 'waffle_mpx/.venv-lerobot/bin/python'))   # transformers + peft가 든 가상환경
+
+
+class Client:
+    def __init__(self, ckpt):
+        env = os.environ.copy()
+        env['HF_HUB_OFFLINE'] = '1'
+        env.pop('PYTHONPATH', None)
+        self.p = subprocess.Popen([str(PY), str(HERE / 'qwen_planner_worker.py'), str(ckpt) if ckpt else 'base'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(HERE / '.qwen_worker.log', 'w'),
+                                  text=True, bufsize=1, env=env)
+        self.lock = threading.Lock()
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise RuntimeError('qwen 계획기 프로세스가 시작하지 못함(.qwen_worker.log 확인)')
+            if line.startswith('{') and json.loads(line).get('ready'):
+                break
+
+    def __call__(self, inp):
+        t0 = time.monotonic()
+        with self.lock:
+            self.p.stdin.write(json.dumps(inp) + '\n')
+            self.p.stdin.flush()
+            out = json.loads(self.p.stdout.readline())
+        return dict(status='ok', action=out['action'], latency=time.monotonic() - t0, usage=None,
+                    reasoning_summary='', scores=out.get('scores'))
+
+    def close(self):
+        self.p.terminate()
