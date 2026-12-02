@@ -1,13 +1,10 @@
 """PA18 팔 관절 조그. 각도 단위는 도(°)."""
 import argparse
 import math
-import os
 import select
 import signal
 import sys
-import termios
 import time
-import tty
 import uuid
 
 import numpy as np
@@ -25,6 +22,7 @@ from unique_identifier_msgs.msg import UUID
 
 from api_grasp import ARM, LIMITS
 from jacobian_approach import safe_segment
+from jog_keyboard import StopStep, TerminalKeys, interactive
 
 CONTROLLER = "/arm_controller"
 ACTION = CONTROLLER + "/follow_joint_trajectory"
@@ -109,39 +107,6 @@ def select_goal(joint, degrees, reference, actual, allow_smaller):
         raise StepLimit(f"{original} 이 방향으로 가능한 작은 스텝도 없어.") from original
 
 
-class TerminalKeys:
-    """Decode plain and application-keypad keys without leaking escape-sequence bytes."""
-
-    def __init__(self):
-        self.prefix = b""
-        self.last_byte = 0.
-
-    def read(self, fd):
-        byte = os.read(fd, 1)
-        if not byte:
-            return b"q"
-        now = time.monotonic()
-        if self.prefix and now-self.last_byte > .15:
-            self.prefix = b""
-        self.last_byte = now
-        if byte == b"\x1b":
-            self.prefix = byte
-            return None
-        if self.prefix == b"\x1b":
-            self.prefix = byte if byte in (b"O", b"[") else b""
-            return byte if byte in (b"q", b"Q") else None
-        if self.prefix:
-            if 0x40 <= byte[0] <= 0x7e:
-                prefix, self.prefix = self.prefix, b""
-                if prefix == b"O":
-                    return {b"k": b"+", b"m": b"-", b"q": b"1", b"r": b"2",
-                            b"s": b"3", b"t": b"4"}.get(byte)
-            else:
-                self.prefix = b"sequence"
-            return None
-        return byte
-
-
 class ShortStep(ValueError):
     """Forward progress was measured but fell short after settling."""
 
@@ -198,7 +163,9 @@ class Jog:
         if self.keyboard_fd is not None:
             while select.select([self.keyboard_fd],[],[],0)[0]:
                 key = self.keys.read(self.keyboard_fd)
-                if key in (b"q",b"Q",b""):
+                if key in (b" ", b"focus-lost"):
+                    raise StopStep
+                if key in (b"q", b"Q", b""):
                     raise KeyboardInterrupt
 
     def stationary(self):
@@ -391,43 +358,6 @@ class Jog:
         stamp, _, measured, _ = self.reading
         if not -.05 <= time.time()-stamp <= .4 or not safe_segment(measured, measured, TOOL):
             raise RuntimeError("팔 응답 또는 경로 확인 실패.")
-
-
-def interactive(jog, preview):
-    if not sys.stdin.isatty():
-        raise ValueError("대화 모드는 터미널에서 실행해. 예: jog 2 +1")
-    joint = None
-    step_index = STEPS.index(DEFAULT_STEP)
-    fd = sys.stdin.fileno()
-    original = termios.tcgetattr(fd)
-    try:
-        tty.setcbreak(fd)
-        jog.keyboard_fd = fd
-        print("1 베이스 회전 · 2 어깨 · 3 팔꿈치 · 4 손목 | 키패드 + / - 이동 (기본 3°) | [ / ] 스텝 변경 | q 중단·종료",flush=True)
-        while True:
-            jog.check_input()
-            if not select.select([fd],[],[],.1)[0]:
-                continue
-            key = jog.keys.read(fd)
-            if key in (b"q",b"Q",b""):
-                return
-            if key in (b"1",b"2",b"3",b"4"):
-                joint = int(key)
-                print(f"선택 J{joint} {LABELS[joint-1]}",flush=True)
-            elif key in (b"[",b"]"):
-                step_index = min(len(STEPS)-1,max(0,step_index + (1 if key==b"]" else -1)))
-                print(f"스텝 {STEPS[step_index]:g}°",flush=True)
-            elif key in (b"+",b"-"):
-                if joint is None:
-                    print("먼저 관절 번호 1~4를 눌러.",flush=True)
-                    continue
-                try:
-                    jog.step(joint, STEPS[step_index] if key==b"+" else -STEPS[step_index], preview, allow_smaller=True)
-                except ValueError as exc:
-                    print(exc,flush=True)
-    finally:
-        jog.keyboard_fd = None
-        termios.tcsetattr(fd,termios.TCSAFLUSH,original)
 
 
 def main():
