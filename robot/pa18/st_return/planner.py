@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 from numpy.polynomial import Polynomial
 
+from sp import arm_percent
+
 
 @lru_cache(maxsize=1)
 def collision_check():
@@ -93,7 +95,25 @@ def certify(t, q, v, a, measured, check, guard):
     return True
 
 
-def plan_return(start, measured, end, speed, accel, guard):
+def retime(path, speeds):
+    t, q, v, a = path
+    moving = np.any((q != q[0]) | (v != 0.) | (a != 0.), axis=0)
+    percent = arm_percent(speeds, moving)
+    if percent == 100:
+        return path
+    rate = percent / 100.
+    return np.rint(t/rate*1e9)*1e-9, q, v*rate, a*rate**2
+
+
+def certify_speed(path, speeds, measured, check, guard):
+    """Retime an already selected/certified path, preserving the original shape."""
+    adjusted = retime(path, speeds)
+    if adjusted is not path and not certify(*adjusted, measured, check, guard):
+        raise ValueError("설정 속도에서 기존 경로의 충돌 여유가 부족해. 이동 명령 0건.")
+    return adjusted
+
+
+def plan_return(start, measured, end, speed, accel, guard, speeds=None):
     check = collision_check()
     bends = [(0.,0.)]
     if abs(start[1]-end[1]) > .15:
@@ -102,5 +122,5 @@ def plan_return(start, measured, end, speed, accel, guard):
     for elbow, wrist in bends:
         path = trajectory(start, end, np.array([0.,0.,elbow,wrist]), speed, accel)
         if certify(*path, measured, check, guard):
-            return path
+            return certify_speed(path, speeds, measured, check, guard)
     raise ValueError("현재 자세에서 대기자세까지 충돌 여유를 확보할 수 없어. 이동 명령 0건.")

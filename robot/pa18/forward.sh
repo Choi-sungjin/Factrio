@@ -3,7 +3,8 @@ set -e
 started=$EPOCHREALTIME
 root=$(cd "$(dirname "$0")" && pwd -P)
 case "$#:${1:-}" in
-    1:--check) exec bash "$root/forward/fr.sh" --check ;;
+    1:--check) bash "$root/forward/fr.sh" --check
+               exec /usr/bin/python3 "$root/saved_forward.py" ;;
     1:--help|1:-h) echo 'fr [--check | --check-route]   대기자세 또는 dr에서 전진'; exit 0 ;;
     0:|1:--check-route) ;;
     *) echo '사용법: fr [--check | --check-route]' >&2; exit 2 ;;

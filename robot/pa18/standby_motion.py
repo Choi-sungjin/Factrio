@@ -13,6 +13,7 @@ from control_msgs.action import FollowJointTrajectory
 from rclpy.signals import SignalHandlerOptions
 from trajectory_msgs.msg import JointTrajectoryPoint
 
+from sp import arm_percent, load
 from api_grasp import ARM
 from jacobian_approach import REST, at_rest, safe_segment
 from jog import Jog, request_stop
@@ -26,13 +27,14 @@ GOAL_TOL = .045
 COMMAND_GOAL_TOL = math.radians(5)
 
 
-def segment_goal(start, target):
+def segment_goal(start, target, speeds=None):
     """Zero endpoint velocity/acceleration gives the controller a straight quintic in joint space."""
     travel = float(np.max(np.abs(target-start)))
     # Peak first and second derivatives of 10s³−15s⁴+6s⁵ on [0, 1].
     speed = FOLD_SPEED if at_rest(target) else MAX_SPEED
     duration = max(.20, 1.875 * travel / speed,
                    math.sqrt((10 / math.sqrt(3)) * travel / MAX_ACCEL))
+    duration *= 100 / arm_percent(speeds, target != start)
     ns = math.ceil(duration * 1e9)
     goal = FollowJointTrajectory.Goal()
     goal.trajectory.joint_names = list(ARM)
@@ -106,7 +108,7 @@ def hold_state(arm, target=None, *, st_return=False, goal_tol=None, resume_targe
     raise RuntimeError(f"팔의 정지·도착 확인 시간 초과. {detail}.")
 
 
-def move_to(arm, target, state=None, *, st_return=False, goal_tol=None):
+def move_to(arm, target, state=None, *, st_return=False, goal_tol=None, speeds=None):
     """Move the arm to one absolute joint pose and return the verified endpoint state."""
     target = np.asarray(target, dtype=float)
     if not (arm.client.wait_for_server(timeout_sec=1) and arm.cancel.wait_for_service(timeout_sec=1)
@@ -121,13 +123,14 @@ def move_to(arm, target, state=None, *, st_return=False, goal_tol=None):
     checked_segment(ref, target)
     if np.array_equal(ref, target) and within_position_tolerance(np.max(abs(pos-target)), goal_tol):
         return ref, pos
-    goal, _ = segment_goal(ref, target)
+    goal, _ = segment_goal(ref, target, speeds)
     arm.execute_goal(goal)
     return hold_state(arm, target, st_return=st_return, goal_tol=goal_tol)
 
 
 def park(arm, check_only=False):
     from st_return.planner import collision_check, plan_return
+    speeds = load()
     check = collision_check()
     ref, pos = hold_state(arm, st_return=True, goal_tol=COMMAND_GOAL_TOL, resume_target=REST,
                           pose_check=check)
@@ -135,9 +138,9 @@ def park(arm, check_only=False):
         print("이미 대기자세야.", flush=True)
         return
     print("현재 자세에서 대기자세까지 복귀 경로 확인 중.", flush=True)
-    path = plan_return(ref, pos, REST, FOLD_SPEED, MAX_ACCEL, arm.check_input)
+    path = plan_return(ref, pos, REST, FOLD_SPEED, MAX_ACCEL, arm.check_input, speeds)
     if check_only:
-        print("최종 대기자세까지 경로 1개 확인. 중간 정지 0회, 이동 명령 0건.", flush=True)
+        print(f"최종 대기자세까지 {path[0][-1]:.2f}초. 중간 정지 0회, 이동 명령 0건.", flush=True)
         return
     if not (arm.client.wait_for_server(timeout_sec=1) and arm.cancel.wait_for_service(timeout_sec=1)
             and arm.result.wait_for_service(timeout_sec=1)):

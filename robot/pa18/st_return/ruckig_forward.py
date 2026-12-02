@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .planner import certify, collision_check
+from .planner import certify, certify_speed, collision_check
 
 ASSETS = Path(__file__).resolve().parent
 # Cap speed so the middle half of DR → FR can run at constant joint velocities.
@@ -36,7 +36,7 @@ def forward_target():
     return forward_model()[0]
 
 
-def plan_forward(reference, measured, guard):
+def plan_forward(reference, measured, guard, speeds=None):
     from dr import TARGET
     from standby_motion import COMMAND_GOAL_TOL, MAX_ACCEL, MAX_SPEED
 
@@ -74,6 +74,7 @@ def plan_forward(reference, measured, guard):
         t = np.rint(t*1e9)*1e-9
         if np.any(np.diff(t) <= 0) or not np.isfinite(rows[:count]).all():
             raise ValueError("러킥 구간의 시각 또는 관절 상태가 잘못됐어.")
-        if certify(t, q, v, a, measured, check, guard):
-            return t, q, v, a
+        path = (t, q, v, a)
+        if certify(*path, measured, check, guard):
+            return certify_speed(path, speeds, measured, check, guard)
     raise ValueError("dr에서 fr까지 충돌 여유를 확보할 수 없어. 이동 명령 0건.")

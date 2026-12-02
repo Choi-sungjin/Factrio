@@ -11,6 +11,7 @@ import time
 import numpy as np
 import rclpy
 
+from sp import load
 from api_grasp import RUNS, fk_base
 from forward_route import PeripheralMonitor, execute_checked, tracking_envelope
 from jacobian_approach import REST
@@ -32,6 +33,7 @@ def load_policy():
 
 
 def run(arm, preview):
+    speeds = load()
     policy = load_policy()
     named = poses()
     tool = forward_model()[2]
@@ -39,7 +41,7 @@ def run(arm, preview):
     monitor = PeripheralMonitor(arm)
     RUNS.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="routine-", dir=RUNS))
-    report = {"order": ROUTE, "preview": preview, "started_epoch": time.time(), "legs": [], "completed": False}
+    report = {"order": ROUTE, "preview": preview, "started_epoch": time.time(), "legs": [], "speed_percent": speeds, "completed": False}
     def save():
         tmp = folder / "result.tmp"
         tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2))
@@ -81,7 +83,7 @@ def run(arm, preview):
             for attempt in range(3):
                 live_start = index == 0 or not preview
                 ref, pos = read_start(source) if live_start else (named[source], named[source])
-                path = plan_leg(source, dest, ref, pos, action, poll)
+                path = plan_leg(source, dest, ref, pos, action, poll, speeds)
                 envelope = tracking_envelope(path, pos, tool, poll)
                 if not live_start:
                     break

@@ -1,4 +1,4 @@
-"""PA18 per-motor manual speed settings. The editor has no ROS dependencies."""
+"""PA18 per-motor speed settings. The editor has no ROS dependencies."""
 import argparse
 import fcntl
 import json
@@ -34,6 +34,14 @@ def load():
         values = {}
     validate(values)
     return {name: values.get(name, 100) for name in MOTORS}
+
+
+def arm_percent(speeds, moving):
+    """Shared clock for one coordinated move. Ignore wheels and stationary axes."""
+    if speeds is None:
+        return 100
+    return min((speeds[name] for name, active in zip(MOTORS[:4], moving, strict=True)
+                if active), default=100)
 
 
 def save(changes):
@@ -73,7 +81,7 @@ def edit(values):
         tty.setcbreak(fd)
         print("\x1b[?1049h", end="")
         while True:
-            print("\x1b[H\x1b[2J모터별 조그 속도\n")
+            print("\x1b[H\x1b[2J모터별 속도 · jog / st / dr / fr / routine\n")
             show(values, selected)
             print("\n1~6 선택 · ↑/+ 빠르게 · ↓/- 느리게 (5%p)\n"
                   "Enter 저장 후 종료 · q 취소", flush=True)
@@ -99,14 +107,14 @@ def edit(values):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="모터별 수동 조그 속도")
+    parser = argparse.ArgumentParser(description="수동 조그 및 자동 자세 이동의 모터별 속도")
     parser.add_argument("--show", action="store_true", help="저장된 설정 출력")
     args = parser.parse_args()
     values = load()
     if args.show:
         show(values)
     elif edit(values):
-        print("속도 설정 확인. 다음 jog부터 적용돼.")
+        print("속도 설정 확인. 다음 jog · st · dr · fr · routine부터 적용돼.")
     else:
         print("편집 취소.")
 

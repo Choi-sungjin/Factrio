@@ -8,6 +8,7 @@ if __name__ == "__main__":
 import csv
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 
@@ -20,6 +21,7 @@ from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 from api_grasp import ARM, RUNS, fk_base
+from sp import load
 from dr import TARGET as DR
 from jacobian_approach import at_rest
 from standby_motion import COMMAND_GOAL_TOL, hold_state
@@ -64,11 +66,14 @@ class PeripheralMonitor:
 def make_goal(path):
     goal = FollowJointTrajectory.Goal()
     goal.trajectory.joint_names = list(ARM)
-    for t, q, v, a in zip(*path):
+    for i, (t, q) in enumerate(zip(*path[:2])):
         ns = round(t * 1e9)
-        goal.trajectory.points.append(JointTrajectoryPoint(
-            positions=q.tolist(), velocities=v.tolist(), accelerations=a.tolist(),
-            time_from_start=Duration(sec=ns//10**9, nanosec=ns%10**9)))
+        point = JointTrajectoryPoint(positions=q.tolist(),
+            time_from_start=Duration(sec=ns//10**9, nanosec=ns%10**9))
+        if len(path) == 4:
+            point.velocities = path[2][i].tolist()
+            point.accelerations = path[3][i].tolist()
+        goal.trajectory.points.append(point)
     return goal
 
 
@@ -78,21 +83,9 @@ def run(arm, preview):
         if time.monotonic() > deadline:
             raise RuntimeError("최신 팔 위치가 없어. 브링업을 확인해.")
         arm.spin()
+    speeds = load()
     if at_rest(arm.reading[2]):
-        if preview:
-            monitor = PeripheralMonitor(arm)
-            try:
-                _, pos = hold_state(arm, goal_tol=COMMAND_GOAL_TOL)
-                with np.load(Path(__file__).resolve().parent/"forward/plan.npz") as stored:
-                    if max(abs(pos-stored["q"][0])) > .012:
-                        raise ValueError("저장된 전진 경로의 시작 자세를 벗어났어.")
-                monitor.check()
-                if not (arm.client.server_is_ready() and arm.result.service_is_ready() and arm.cancel.service_is_ready()):
-                    raise RuntimeError("팔 제어기에 연결할 수 없어.")
-                print("대기자세 → fr 저장 경로의 출발 자세 확인. 이동 명령 0건.")
-            finally:
-                arm.node.destroy_subscription(monitor.sub)
-        return USE_STANDBY_PROFILE
+        return run_saved(arm, preview, speeds)
     target, xyz, tool = forward_model()
     if max(abs(arm.reading[2]-DR)) > COMMAND_GOAL_TOL:
         raise ValueError("fr은 dr 또는 대기자세에서 시작해. 현재 자세에서는 이동 명령 0건.")
@@ -105,7 +98,7 @@ def run(arm, preview):
             arm.check_input()
             rclpy.spin_once(arm.node, timeout_sec=0.)
             monitor.check()
-        path = plan_forward(ref, pos, poll)
+        path = plan_forward(ref, pos, poll, speeds)
         envelope = tracking_envelope(path, pos, tool, poll)
         now_ref, now_pos = hold_state(arm, goal_tol=COMMAND_GOAL_TOL, resume_target=DR, pose_check=check)
         monitor.check()
@@ -115,6 +108,67 @@ def run(arm, preview):
             print(f"dr → fr 러킥 경로 {path[0][-1]:.2f}초 확인. 이동 명령 0건.")
             return 0
         execute(arm, monitor, check, target, xyz, tool, path, envelope)
+        return 0
+    finally:
+        arm.node.destroy_subscription(monitor.sub)
+
+
+def run_saved(arm, preview, speeds):
+    from saved_forward import certified_envelope, saved_path
+    # The default native daemon verifies its pinned copy again at dispatch.
+    root = Path(__file__).resolve().parent
+    if not preview and all(speeds[name] == 100 for name in ARM):
+        return USE_STANDBY_PROFILE
+    if any(speeds[name] < 100 for name in ARM):
+        subprocess.run(["bash", str(root/"forward/fr.sh"), "--check"], check=True)
+    path, goal_xyz, tool, percent = saved_path(speeds)
+    if percent == 100 and not preview:
+        return USE_STANDBY_PROFILE
+    check = collision_check() if percent < 100 else None
+    monitor = PeripheralMonitor(arm)
+    try:
+        def start():
+            ref, pos = hold_state(arm, goal_tol=COMMAND_GOAL_TOL, pose_check=check)
+            if (not at_rest(pos) or max(abs(pos - path[1][0])) > .012
+                    or (percent < 100 and max(abs(ref - path[1][0])) > .012)):
+                raise ValueError("저장된 전진 경로의 시작 자세를 벗어났어.")
+            monitor.check()
+            if not (arm.client.server_is_ready() and arm.result.service_is_ready() and arm.cancel.service_is_ready()):
+                raise RuntimeError("팔 제어기에 연결할 수 없어.")
+            return ref, pos
+
+        ref, pos = start()
+        if percent == 100:
+            print(f"대기자세 → fr 저장 경로 100% · {path[0][-1]:.2f}초. 이동 명령 0건.")
+            return USE_STANDBY_PROFILE
+
+        def poll():
+            arm.check_input()
+            for _ in range(4):
+                rclpy.spin_once(arm.node, timeout_sec=0.)
+            monitor.check()
+
+        print(f"대기자세 → fr {percent}% 경로의 손끝 오차와 충돌 여유 확인 중.", flush=True)
+        envelope = certified_envelope(path, pos, tool, check, poll)
+        new_ref, new_pos = start()
+        if max(abs(new_ref-ref)) > 1e-5 or np.any(abs(new_pos-pos) > [.010,.002,.002,.002]):
+            raise RuntimeError("저장 전진 경로 확인 중 출발 자세가 바뀌었어.")
+        print(f"대기자세 → fr 저장 경로 {percent}% · {path[0][-1]:.2f}초.", flush=True)
+        if preview:
+            print("이동 명령 0건.")
+            return 0
+        RUNS.mkdir(parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix="forward-scaled-", dir=RUNS))
+        print(f"전진 실행 기록 {folder}", flush=True)
+        report = dict(mode="saved_ik", speed_percent=percent, command_s=float(path[0][-1]), completed=False)
+        try:
+            execute_checked(arm, monitor, check, path[1][-1], goal_xyz, tool, path, envelope,
+                            report, folder/"joints.csv", "대기자세 → fr")
+        except (Exception, KeyboardInterrupt) as exc:
+            report["stop_reason"] = str(exc) or type(exc).__name__
+            raise
+        finally:
+            (folder/"result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     finally:
         arm.node.destroy_subscription(monitor.sub)
@@ -193,7 +247,11 @@ def execute_checked(arm, monitor, collision_free, target, xyz, tool, path, envel
             def endpoint_check(pos):
                 feedback()
                 return collision_free(pos)
-            _, actual = hold_state(arm, target, goal_tol=COMMAND_GOAL_TOL, pose_check=endpoint_check)
+            if len(path) == 2:
+                from saved_forward import saved_endpoint
+                actual = saved_endpoint(arm, target, xyz, tool, endpoint_check, COMMAND_GOAL_TOL)
+            else:
+                _, actual = hold_state(arm, target, goal_tol=COMMAND_GOAL_TOL, pose_check=endpoint_check)
             monitor.check()
             endpoint_mm = np.linalg.norm(np.array(fk_base(actual, tool))-xyz)*1000.
             result.update(endpoint_mm=float(endpoint_mm), joint_error_deg=float(np.degrees(max(abs(actual-target)))))

@@ -4,7 +4,7 @@ from itertools import product
 import numpy as np
 
 from jacobian_approach import REST, jacobian, pose
-from .planner import certify, collision_check
+from .planner import certify, collision_check, retime
 from .ruckig_forward import FORWARD_ACCEL, FORWARD_SPEED, MAX_JERK, _native, forward_model
 
 ROUTE = ("st", "dr", "fr", "dr", "st", "fr", "st")
@@ -103,7 +103,7 @@ def _trajectory(start, target, bend, rate):
     return path
 
 
-def plan_leg(source, dest, reference, measured, action, guard):
+def plan_leg(source, dest, reference, measured, action, guard, speeds=None):
     """Certify one ROS goal from the fresh stationary reference to the named endpoint."""
     if (source, dest) not in LEGS:
         raise ValueError("지원하지 않는 루틴 구간이야.")
@@ -124,7 +124,7 @@ def plan_leg(source, dest, reference, measured, action, guard):
     bend = _curve_bend(ref, target, tool, action)
     if max(jacobian_error(q, tool) for q in (ref, (ref+target)/2+bend, target)) > 1e-7:
         raise ValueError("자코비안과 순기구학 미분이 일치하지 않아.")
-    path = _trajectory(ref, target, bend, action["rate"])
+    path = retime(_trajectory(ref, target, bend, action["rate"]), speeds)
     if not certify(*path, measured, check, guard):
         raise ValueError("지연을 포함한 루틴 경로에서 충돌 여유 부족.")
     return path

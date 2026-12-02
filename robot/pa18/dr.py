@@ -10,23 +10,26 @@ from rclpy.signals import SignalHandlerOptions
 
 from arm_command_server import exclusive_motion, reconcile
 from jog_motion import Jog, request_stop
-from standby_motion import COMMAND_GOAL_TOL, checked_segment, hold_state, move_to
+from sp import load
+from standby_motion import COMMAND_GOAL_TOL, checked_segment, hold_state, move_to, segment_goal
 
 # /joint_states stamp 1796112468.276733615, joint1 through joint4, radians.
 TARGET = np.array([0.0, -0.5246214294568893, 0.023009711818284616, 1.2762720155208536])
 
 
 def recall(arm, check_only):
+    speeds = load()
     reference, measured = hold_state(arm, goal_tol=COMMAND_GOAL_TOL, resume_target=TARGET)
     checked_segment(measured, TARGET)
     checked_segment(reference, TARGET)
-    if check_only:
-        print("dr 경로 확인. 팔 이동 명령 0건.")
-        return
     if max(np.max(abs(pose - TARGET)) for pose in (measured, reference)) <= COMMAND_GOAL_TOL + 1e-12:
         print("이미 dr 자세야.")
         return
-    _, measured = move_to(arm, TARGET, (reference, measured), goal_tol=COMMAND_GOAL_TOL)
+    if check_only:
+        _, seconds = segment_goal(reference, TARGET, speeds)
+        print(f"dr 경로 {seconds:.2f}초 확인. 팔 이동 명령 0건.")
+        return
+    _, measured = move_to(arm, TARGET, (reference, measured), goal_tol=COMMAND_GOAL_TOL, speeds=speeds)
     print(f"dr 도착. 최대 관절 오차 {np.degrees(np.max(abs(measured - TARGET))):.2f}°.")
 
 
