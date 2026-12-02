@@ -15,3 +15,6 @@ __pycache__/
 *.ckpt
 *.safetensors
 checkpoints/
+
+# learning/planner (학생 계획기 작업 프로세스 로그)
+.qwen_worker.log
