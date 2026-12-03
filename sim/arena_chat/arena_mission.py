@@ -48,7 +48,7 @@ GRASP_P3 = {'can': dict(z=.075, pitch=.55, stand=.23, carry=(.19, .21), place=(.
             'carton': dict(z=.065, pitch=.55, stand=.23, carry=(.19, .20), place=(.26, .125))}
 HOME_P3, HOME_PITCH_P3 = np.array([.16, 0., .34]), -.1
 # 물체 크기·형상 변화: 높이·굵기 배율 범위(굵기는 그리퍼 최대 간격 60 mm 안). 종이팩은 가로·세로를 따로(직사각 단면).
-NOMINAL = {'can': (.133, .0525, .0525), 'bottle': (.170, .0528, .0528), 'carton': (.118, .037, .050)}   # 높이, x폭, y폭(m)
+NOMINAL = {'can': (.133, .0525, .0525), 'bottle': (.170, .0528, .0528), 'carton': (.118, .037, .050)}   # 높이, x폭, y폭(m) — 실물 스캔 소품
 SCALE_RANGE = {'can': ((.80, 1.20), (.92, 1.08)), 'bottle': ((.80, 1.12), (.90, 1.05)), 'carton': ((.80, 1.25), (.90, .98))}
 # 프로젝트 3 한계에서 높이(z)별로 IK가 닿는 집기 자세(집기 거리 ±2 cm·옆 ±2 cm·+9 cm 들기, 운반·놓기 경로까지 계산으로 확인)
 # z: (집기 거리, 기울기, 운반 x, 놓기 x). 운반 높이 = z + DZ_CARRY, 놓기 높이 = z + DZ_PLACE
@@ -108,6 +108,7 @@ def sample_scale(kind, rng, amount=1.):
     return sw, sw, sh
 PRE = .42               # 접근 전 대기 거리
 BIN_STAND = .16         # 수거함 앞 턱 ↔ 차체 중심
+BIN_PRE = (.45, .40, .35, .30, .25)   # 넣기 전 정렬 지점(수거함 턱에서): 앞에서부터 비어 있는 첫 지점을 쓴다
 UPD = 3                 # 팔 목표 한 칸을 유지하는 갱신 수(60 Hz → 0.05 s)
 
 S = {}
@@ -132,7 +133,13 @@ def yaw_of(q):
 # ---------- 무작위 배치: 벽 비용(Nav2 팽창 비용처럼 벽에 가까울수록 커짐)이 기준을 넘는 자리는 버린다
 WALL_LETHAL, WALL_DECAY, WALL_COST_MAX = .25, .08, .30     # d < 0.25 m면 1, 이후 exp(-(d-0.25)/0.08), 0.30 넘으면(≈ d < 0.35 m) 탈락
 OBST_SIZE = (.07, .20, .20)                                 # 종이 상자 두께·폭·높이(m)
-DYN_SIZE = (.07, .21, .21)                                  # 동적 장애물 상자 두께·폭·높이(m)
+DYN_SIZE = (.07, .205, .205)                                # 동적 장애물 상자 두께·폭·높이(m) — 실물 종이 상자
+# 도면(project3_closed_layout) 바닥 수거 위치 3곳. 시뮬 1세트 좌표(남서 기둥 기준, m). 도면은 이 경기장을 반시계 90° 돌린 것
+SPOTS = ((.937, .720), (.457, 1.070), (1.097, 1.270))
+SPOT_JITTER = .15
+MAP_MEMORY_S = 20.                                          # 라이다로 본 동적 장애물을 사라진 뒤에도 지도에 남기는 시간
+FOOT = (-.205, .125, -.16, .16)                             # 차체 바닥 사각형(x 뒤·앞, y 오른·왼, base_footprint 기준 m)
+ESTOP_M = .04                                               # 벽·상자와 차체 앞(뒤) 모서리 거리가 이보다 가까우면 비상 정지
 DYN_INFL = .22                                              # 경로 계획 때 동적 상자 팽창(m)
 
 
@@ -145,6 +152,40 @@ def rect_dist(px, py, cx, cy, yaw, hx, hy):
     u = (np.asarray(px) - cx) * c + (np.asarray(py) - cy) * s
     v = -(np.asarray(px) - cx) * s + (np.asarray(py) - cy) * c
     return np.hypot(np.maximum(np.abs(u) - hx, 0.), np.maximum(np.abs(v) - hy, 0.))
+
+
+def cam_xsign(urdf_path, frame):
+    """카메라 광학 좌표의 x축(화면 오른쪽)이 위쪽 몸체(차체·link5)의 오른쪽(−y)을 향하면 +1, 왼쪽이면 −1(뒤집힌 장착).
+    URDF의 고정 관절만 따라 올라간다(움직이는 관절에서 멈춤)."""
+    import xml.etree.ElementTree as _ET
+    root = _ET.parse(str(urdf_path)).getroot()
+    parent_of = {j.find('child').get('link'): j for j in root.findall('joint')}
+
+    def rpy_mat(r, p, y):
+        cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(y), math.sin(y)
+        return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                         [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                         [-sp, cp * sr, cp * cr]])
+    Rm, link = np.eye(3), frame
+    while link in parent_of and parent_of[link].get('type') == 'fixed':
+        j = parent_of[link]
+        o = j.find('origin')
+        rpy = [float(v) for v in o.get('rpy').split()] if o is not None and o.get('rpy') else [0., 0., 0.]
+        Rm = rpy_mat(*rpy) @ Rm
+        link = j.find('parent').get('link')
+    return (1. if Rm[1, 0] < 0 else -1.), link
+
+
+def spots_layout(seed, ox, oy, kinds):
+    """도면의 바닥 수거 위치 3곳 근처(반경 SPOT_JITTER 안)에 쓰레기를 놓는다. 어느 자리에 무엇을 놓을지는 시드마다 무작위."""
+    rng = np.random.default_rng(seed + 5151)
+    order = [int(i) for i in rng.permutation(len(SPOTS))]
+    out = {}
+    for k, kind in enumerate(kinds):
+        sx, sy = SPOTS[order[k % len(SPOTS)]]
+        r, a = SPOT_JITTER * math.sqrt(rng.random()), rng.uniform(0, math.tau)
+        out[kind] = (ox + sx + r * math.cos(a), oy + sy + r * math.sin(a), float(rng.uniform(-180, 180)), 0.)
+    return out
 
 
 def random_layout(seed, ox, oy, start, walls, bins, kinds, n_obst=2, lying=None):
@@ -215,7 +256,9 @@ def random_layout(seed, ox, oy, start, walls, bins, kinds, n_obst=2, lying=None)
                 if 0 <= n[0] < GX.shape[0] and 0 <= n[1] < GX.shape[1] and not seen[n] and not occ[n]:
                     seen[n] = True
                     stack.append(n)
-        ok = all(bool((seen & ((GX - b['x']) ** 2 + (GY - (b['y'] - .0965 - .45)) ** 2 <= .06 ** 2)).any()) for b in bins.values())
+        # 수거함 앞 접근점: 0.45 m 앞이 칸막이 끝에 걸리는 칸(도면 남쪽 첫 칸)은 0.25 m까지 당겨서 본다(place와 같은 규칙)
+        ok = all(any(bool((seen & ((GX - b['x']) ** 2 + (GY - (b['y'] - .0965 - d)) ** 2 <= .06 ** 2)).any()) for d in BIN_PRE)
+                 for b in bins.values())
         def cell_of(px, py):
             return (min(GX.shape[0] - 1, max(0, round((px - ox) / R))), min(GX.shape[1] - 1, max(0, round((py - oy) / R))))
         for kind, p in items.items():
@@ -281,6 +324,9 @@ def prepare(stage, layout_data, set_key, base_path, urdf_path, props_cfg_path, l
         lim = urdf.find(f"joint[@name='{name}']/limit")
         K.LOW[i], K.HIGH[i] = float(lim.get('lower')), float(lim.get('upper'))
     S['p3'] = urdf.find("link[@name='pi_camera_optical_frame']") is not None
+    S['cam_xsign'] = [cam_xsign(urdf_path, 'camera_color_optical_frame')[0],
+                      cam_xsign(urdf_path, 'pi_camera_optical_frame')[0] if S['p3'] else 1.]
+    print('[mission] camera x-sign (wrist, pi)', S['cam_xsign'], flush=True)
     print('[mission] model', 'project3(손목 D435·Pi 카메라)' if S['p3'] else 'default(차체 D435)', 'limits',
           np.round(K.LOW[:4], 3).tolist(), np.round(K.HIGH[:4], 3).tolist(), flush=True)
     flip = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.XAxis(), 180.0))
@@ -314,11 +360,25 @@ def prepare(stage, layout_data, set_key, base_path, urdf_path, props_cfg_path, l
     cfg = json.loads(Path(props_cfg_path).read_text())
     S['bins'] = {b['tag_id']: dict(x=ox + b['xy_mm'][0] / 1000., y=oy + b['xy_mm'][1] / 1000., name=b['name'],
                                    kind={v: k for k, v in KIND_BINTYPE.items()}[b['bin_type']]) for b in cfg['bins']}
+    if not getattr(args, 'bin_random', False) and getattr(args, 'bin_shuffle', True):
+        # 수거함 자리(도면의 동쪽 벽 = 시뮬 북쪽 벽 3칸)는 그대로, 어느 태그 수거함이 어느 자리인지만 에피소드마다 섞는다
+        brng = np.random.default_rng((args.seed or 0) + 2468)
+        tags = sorted(S['bins'], key=lambda t: S['bins'][t]['x'])
+        xs = [S['bins'][t]['x'] for t in tags]
+        for t, i in zip(tags, brng.permutation(len(tags))):
+            S['bins'][t]['x'] = xs[int(i)]
+            prim = stage.GetPrimAtPath(f"/World/MissionProps/{set_key}/Bins/{S['bins'][t]['name']}")
+            op = UsdGeom.Xformable(prim).GetOrderedXformOps()[0]
+            v = op.Get()
+            op.Set(Gf.Vec3d(xs[int(i)], v[1], v[2]))
+        print('[mission] bins', json.dumps({t: round((S['bins'][t]['x'] - ox) * 1000) for t in tags}), flush=True)
     if getattr(args, 'bin_random', False):
-        # 12시 방향(북쪽 벽 앞)에 그대로 두고 좌우 위치·간격만 무작위. 순서(캔·페트병·종이팩)는 유지.
+        # 12시 방향(북쪽 벽 앞)에 그대로 두고 좌우 위치·간격과 순서(--bin-shuffle)를 무작위.
         # 가운데 x 0.20~1.25 m: 동쪽 칸막이(y 1.468, x 1.475~) 근처는 수거함 앞 접근 자리가 막혀 비운다.
         brng = np.random.default_rng((args.seed or 0) + 2468)
         tags = sorted(S['bins'], key=lambda t: S['bins'][t]['x'])
+        if getattr(args, 'bin_shuffle', True):         # 어느 태그 수거함이 어디 있는지도 무작위 → AprilTag를 읽어야 안다
+            tags = [tags[i] for i in brng.permutation(len(tags))]
         W, GAP, LO, HI = .243, .03, .20 - .1215, 1.25 + .1215
         slack = (HI - LO) - len(tags) * W - (len(tags) - 1) * GAP
         parts = brng.dirichlet(np.ones(len(tags) + 1)) * slack
@@ -356,11 +416,13 @@ def prepare(stage, layout_data, set_key, base_path, urdf_path, props_cfg_path, l
     if getattr(args, 'random_layout', False):
         walls = [b for b in S['boxes'] if ox - .1 < b[0] < ox + 1.97 and oy - .1 < b[1] < oy + 2.31]
         lrng = np.random.default_rng((args.seed or 0) + 999)
-        lying = {it['kind']: bool(lrng.random() < getattr(args, 'lying_p', .5)) for it in items}
+        lying = {it['kind']: bool(lrng.random() < getattr(args, 'lying_p', 0.)) for it in items}
         if getattr(args, 'lying_fixed', None):
             lying = {it['kind']: (args.lying_fixed == 'all' or it['kind'] in args.lying_fixed.split(',')) for it in items}
         lay = random_layout(args.seed or 0, ox, oy, S['start'], walls, S['bins'], [it['kind'] for it in items],
                             n_obst=getattr(args, 'static_boxes', 2), lying=lying)
+        if getattr(args, 'spots', False):              # 도면의 수거 1·2·3 근처(±15 cm), 자리 배정은 무작위
+            lay['items'] = spots_layout(args.seed or 0, ox, oy, [it['kind'] for it in items])
         srng = np.random.default_rng((args.seed or 0) + 7777)
         for it in items:
             x, y, yaw, cst = lay['items'][it['kind']]
@@ -479,6 +541,12 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             st['dyn_update']()
         if st.get('explore'):
             st['explore']()
+        if st.get('read_tags') and st['tick'] % 10 == 0:     # 카메라 영상에서 수거함 AprilTag 읽기
+            st['read_tags']()
+        if st.get('lidar') and st['tick'] % 6 == 0:          # 라이다 한 바퀴 + 기억 층 갱신
+            st['lidar']()
+        if st.get('collide') and st['tick'] % 3 == 0:
+            st['collide']()
         if st.get('poll') and st['tick'] % 6 == 0:
             st['poll']()
         if st.get('cancel'):
@@ -541,6 +609,13 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             err = (math.atan2(dy, dx) - th + math.pi) % math.tau - math.pi
             w = max(-1., min(1., 2. * err))
             v = 0. if abs(err) > .45 else min(vmax, .6 * dd + .03)
+            if v > 0 and st['tick'] % 3 == 0 and st.get('lidar') and clearance(True) < ESTOP_M:
+                drive(0., 0.)                                   # 벽·상자에 너무 가까움 → 멈추고 조금 물러나 다시 계획
+                st['estops'] += 1
+                dlog('estop', n=st['estops'], clear_m=round(clearance(True), 3))
+                st['note'] = '벽에 너무 가까워 멈춤 → 물러나 다시 계획'
+                backoff(.08)
+                return 'changed' if watch is not None else False
             drive(v, w)
             step()
         drive(0., 0.)
@@ -564,6 +639,8 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         x0, y0, _ = pose()
         t = timeline.get_current_time()
         while math.hypot(pose()[0] - x0, pose()[1] - y0) < dist and timeline.get_current_time() - t < 6.:
+            if st.get('lidar') and st['tick'] % 3 == 0 and clearance(False) < ESTOP_M:
+                break                                           # 뒤가 막힘
             drive(-.12, 0.)
             step()
         drive(0., 0.)
@@ -597,14 +674,110 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
     def cell(p):
         return (min(len(gx) - 1, max(0, round((p[0] - ox) / RES))), min(len(gy) - 1, max(0, round((p[1] - oy) / RES))))
 
+    # ---------- 가상 LDS-03 라이다(360°, 1° 간격, base_scan 높이 약 17 cm): 벽·기둥·칸막이·상자만 맞는다(수거함 16 cm·쓰레기는 아래로 지나감)
+    #            지도(벽·칸막이)로 설명되지 않는 점 = 동적 장애물 → 격자에 마지막으로 맞은 시각을 적고 MAP_MEMORY_S초 동안 장애물로 둔다
+    from scipy.ndimage import binary_dilation
+    LID = dict(t=np.full(X.shape, -1e9), raw=np.zeros(X.shape, bool), infl=None, shrink=None, rev=-1, hits=0, last_scan=None)
+    ray_a = np.radians(np.arange(360.))
+    lid_walls = [(cx, cy, 0., hx, hy) for cx, cy, hx, hy in S['boxes'] if ox - .1 < cx < ox + 1.97 and oy - .1 < cy < oy + 2.31]
+
+    def disk(r):
+        n = int(math.ceil(r / RES))
+        a = np.arange(-n, n + 1)
+        return (a[:, None] ** 2 + a[None, :] ** 2) * RES * RES <= r * r
+    DISK_I, DISK_S = disk(DYN_INFL), disk(DYN_INFL - .03)
+
+    def ray_rects(o, d, rects, rmax=3.5):
+        """광선(원점 o, 방향 d[N,2])이 사각형들에 처음 닿는 거리(N) — 슬랩 방법"""
+        best = np.full(len(d), rmax)
+        for cx, cy, yaw, hx, hy in rects:
+            c, s_ = math.cos(yaw), math.sin(yaw)
+            ox_, oy_ = (o[0] - cx) * c + (o[1] - cy) * s_, -(o[0] - cx) * s_ + (o[1] - cy) * c
+            dx, dy = d[:, 0] * c + d[:, 1] * s_, -d[:, 0] * s_ + d[:, 1] * c
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t1, t2 = (-hx - ox_) / dx, (hx - ox_) / dx
+                t3, t4 = (-hy - oy_) / dy, (hy - oy_) / dy
+            tmin = np.maximum(np.minimum(t1, t2), np.minimum(t3, t4))
+            tmax = np.minimum(np.maximum(t1, t2), np.maximum(t3, t4))
+            hit = (tmax >= np.maximum(tmin, 0.)) & (tmin > .02)
+            best = np.where(hit & (tmin < best), tmin, best)
+        return best
+
+    def lidar_scan():
+        x, y, th = pose()
+        o = (x - .036 * math.cos(th), y - .036 * math.sin(th))
+        d = np.stack([np.cos(th + ray_a), np.sin(th + ray_a)], 1)
+        rects = list(lid_walls) + [(q[0], q[1], q[2], q[3] + .005, q[4] + .005) for q in S['obstacles']]
+        if DYN['present'] and DYN['rect'] is not None:
+            rects.append(DYN['rect'])
+        r = ray_rects(o, d, rects)
+        LID['last_scan'] = (o, th, r)
+        m = r < 3.4
+        hx_, hy_ = o[0] + d[m, 0] * r[m], o[1] + d[m, 1] * r[m]
+        if not len(hx_):
+            return
+        # 지도(벽)로 설명되는 점은 버린다
+        dmin = np.full(len(hx_), 9.)
+        for w in rects[:len(lid_walls)] + [(q[0], q[1], q[2], q[3], q[4]) for q in S['obstacles']]:
+            dmin = np.minimum(dmin, rect_dist(hx_, hy_, *w))
+        dyn = dmin > .04
+        now = timeline.get_current_time()
+        for px, py in zip(hx_[dyn], hy_[dyn]):
+            LID['t'][cell((px, py))] = now
+        LID['hits'] = int(dyn.sum())
+
+    def lidar_layer(shrink=False):
+        now = timeline.get_current_time()
+        raw = (now - LID['t']) < MAP_MEMORY_S
+        if not np.array_equal(raw, LID['raw']) or LID['infl'] is None:
+            LID['raw'] = raw
+            LID['infl'] = binary_dilation(raw, DISK_I) if raw.any() else np.zeros(X.shape, bool)
+            LID['shrink'] = binary_dilation(raw, DISK_S) if raw.any() else np.zeros(X.shape, bool)
+            map_rev[0] += 1
+            # 두뇌·대화에 알릴 동적 장애물 위치(기억 층의 가운데)
+            if raw.any():
+                DYN.update(known=True, krect=(float(X[raw].mean()), float(Y[raw].mean()), 0., DYN_SIZE[0] / 2, DYN_SIZE[1] / 2))
+            else:
+                DYN.update(known=False, krect=None)
+        return LID['shrink'] if shrink else LID['infl']
+
+    def foot_pts(n=6):
+        x, y, th = pose()
+        c, s_ = math.cos(th), math.sin(th)
+        x0, x1, y0, y1 = FOOT
+        loc = [(a, y0) for a in np.linspace(x0, x1, n)] + [(a, y1) for a in np.linspace(x0, x1, n)] + \
+              [(x1, b) for b in np.linspace(y0, y1, n)] + [(x0, b) for b in np.linspace(y0, y1, n)]
+        return np.array([(x + a * c - b * s_, y + a * s_ + b * c, a) for a, b in loc])
+
+    def clearance(front=True):
+        """차체 앞(뒤) 모서리와 벽·칸막이·상자 사이 가장 가까운 거리(m)"""
+        P = foot_pts()
+        sel = P[:, 2] >= FOOT[1] - .01 if front else P[:, 2] <= FOOT[0] + .01
+        rects = list(lid_walls) + ([DYN['rect']] if DYN['present'] and DYN['rect'] is not None else [])
+        return min(float(rect_dist(P[sel, 0], P[sel, 1], *r).min()) for r in rects)
+
+    st['collisions'], st['estops'] = 0, 0
+    COL = dict(touch=False)
+
+    def collision_check():
+        """차체가 벽·칸막이·상자에 닿으면 충돌(감점) 한 번으로 센다(떨어졌다 다시 닿아야 다음 번)"""
+        P = foot_pts(4)
+        rects = list(lid_walls) + ([DYN['rect']] if DYN['present'] and DYN['rect'] is not None else [])
+        d = min(float(rect_dist(P[:, 0], P[:, 1], *r).min()) for r in rects)
+        if d <= .002 and not COL['touch']:
+            st['collisions'] += 1
+            x, y, th = pose()
+            dlog('collision', n=st['collisions'], xy_mm=[round((x - ox) * 1000), round((y - oy) * 1000)])
+            st['note'] = f"벽·상자에 닿음(감점 {st['collisions']}번)"
+        COL['touch'] = d <= .01
+
     def occupancy(skip=None):
         occ = static.copy()
         for it in S['items']:
             if it['state'] == 'floor' and it['name'] != skip:
                 q = item_center(it)
-                occ |= (X - q[0]) ** 2 + (Y - q[1]) ** 2 <= .26 ** 2
-        if DYN['known']:
-            occ |= rect_dist(X, Y, *DYN['krect']) <= DYN_INFL
+                occ |= (X - q[0]) ** 2 + (Y - q[1]) ** 2 <= .22 ** 2
+        occ |= lidar_layer()
         return occ
 
     def astar(frm, goal_mask, occ):
@@ -661,24 +834,27 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         pts, _ = astar(pose()[:2], mask, occ)
         return pts
 
-    def path_hits_dyn(pts, infl=DYN_INFL - .03):
-        if not DYN['known'] or len(pts) < 1:
+    def path_hits_dyn(pts, infl=None):
+        lay = lidar_layer(shrink=True)
+        if not lay.any() or len(pts) < 1:
             return False
         for a, b in zip(pts, pts[1:] or pts):
             n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / .02))
-            t = np.linspace(0., 1., n + 1)
-            if (rect_dist(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, *DYN['krect']) <= infl).any():
-                return True
+            for t in np.linspace(0., 1., n + 1):
+                if lay[cell((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))]:
+                    return True
         return False
 
     def dyn_ahead():
-        if not DYN['known']:
+        lay = LID['raw']
+        if not lay.any():
             return False
         x, y, th = pose()
-        return float(rect_dist(x + .18 * math.cos(th), y + .18 * math.sin(th), *DYN['krect'])) < .10
+        px, py = x + .18 * math.cos(th), y + .18 * math.sin(th)
+        return bool((((X - px) ** 2 + (Y - py) ** 2 <= .10 ** 2) & lay).any())
 
     def wait_path(replan, max_s=20.):
-        """길이 동적 상자에 막혔으면 사라지기를 기다리며 다시 계획한다."""
+        """길이 동적 상자(라이다 기억 층)에 막혔으면 사라지기를 기다리며 다시 계획한다."""
         if not DYN['known']:
             return None
         t = timeline.get_current_time()
@@ -792,33 +968,134 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         return c[:2], grasp_of(it), None
 
     PICK_WHY_KO = {'pick_failed': '잡다가 놓침', 'no_path': '다가갈 경로가 안 나옴', 'blocked': '길이 상자에 막힘'}
+    PICK_TRIES, SCAN_FROM = 10, 3
+    drop_rng = np.random.default_rng((args.seed or 0) + 8642)       # 집기 기술 하나 안에서 최대 시도 수, 이 시도부터(2번 실패한 뒤) 손목 카메라 스캔
 
-    def pick(it, max_tries=3):
-        """집기. 잡다가 놓치거나 다가갈 경로가 안 나오거나 상자에 막히면, 물체를 다시 보고 다른 방향·출발점으로
-        경로를 다시 계획해 max_tries번까지 다시 잡는다. → dict(ok, why, attempts, …)"""
-        used, last = [], None
+    def wrap(a):
+        return (a + math.pi) % math.tau - math.pi
+
+    def wrist_sees(p, r_max=1.8):
+        """손목 D435 시야(가로 ±35°, 1.8 m 안)에 있고 벽·수거함·상자에 가리지 않으면 True. 팔 기준 방향 = 차체 방향 + joint1."""
+        x, y, th = pose()
+        yaw = th + float(joints()[0])
+        cx, cy = x + .20 * math.cos(yaw), y + .20 * math.sin(yaw)
+        dx, dy = p[0] - cx, p[1] - cy
+        dd = math.hypot(dx, dy)
+        if dd > r_max or dd < .06 or abs(wrap(math.atan2(dy, dx) - yaw)) > .60:
+            return False
+        t = np.linspace(0., 1. - .06 / dd, max(2, int(dd / .01)))
+        px, py = cx + dx * t, cy + dy * t
+        return not any((rect_dist(px, py, *b) <= 0.).any() for b in blockers)
+
+    def wrist_scan(it, rate=.55):
+        """손목 카메라로 제자리를 한 바퀴 돌며 물체를 찾는다. 못 찾으면 가까운 관측 지점으로 옮겨 한 번 더. → 찾았는지"""
+        kind = it['kind']
+        for rnd in range(2):
+            st['caption'] = f'손목 카메라로 둘러보며 {KIND_KO[kind]} 찾는 중' + (' (관측 지점 옮김)' if rnd else '')
+            arm_go(HP, HPI, OPEN, 6)
+            dlog('wrist_scan', item=kind, round=rnd + 1)
+            turned, last = 0., pose()[2]
+            seen = wrist_sees(item_center(it))
+            while not seen and turned < math.tau - .05:
+                drive(0., rate)
+                step()
+                th = pose()[2]
+                turned += abs(wrap(th - last))
+                last = th
+                seen = wrist_sees(item_center(it))
+            drive(0., 0.)
+            for _ in range(6):
+                step()
+            if seen:
+                c = item_center(it)
+                it['kxy'] = (float(c[0]), float(c[1]))
+                dlog('wrist_scan_found', item=kind, round=rnd + 1, turned_deg=round(math.degrees(turned)),
+                     xy_mm=[round((c[0] - ox) * 1000), round((c[1] - oy) * 1000)])
+                st['note'] = f'손목 카메라로 {KIND_KO[kind]} 다시 찾음'
+                return True
+            if rnd == 0:                                   # 가장 가까운 비어 있는 관측 지점으로 옮겨 한 번 더
+                x, y, _ = pose()
+                vps = sorted(((ox + vx, oy + vy) for vx, vy in VIEWPOINTS), key=lambda v: math.hypot(v[0] - x, v[1] - y))
+                vp = next((v for v in vps if math.hypot(v[0] - x, v[1] - y) > .3 and not occupancy()[cell(v)]), None)
+                if vp is None or not nav_to(vp):
+                    break
+        dlog('wrist_scan_lost', item=kind)
+        return False
+
+    def pick(it, max_tries=None):
+        """집기. 잡다가 놓치거나 다가갈 경로가 안 나오거나 상자에 막히면 물러나 다시 보고 다른 방향·출발점으로 경로를 다시 계획해
+        최대 PICK_TRIES번 다시 잡는다. 2번 실패한 뒤부터는 시도 전에 손목 카메라로 제자리를 돌며 스캔해 튕겨 나간 물체를 찾는다.
+        → dict(ok, why, attempts, …). why: pick_failed | no_path | blocked | lost(스캔해도 못 찾음)"""
+        max_tries = max_tries or PICK_TRIES
+        used, last, n_block = [], None, 0
         for k in range(max_tries):
             if k:
                 why = last.get('why')
                 dlog('pick_retry', item=it['kind'], attempt=k + 1, why=why)
-                st['note'] = f"{KIND_KO[it['kind']]} 집기 {k}번째 실패({PICK_WHY_KO.get(why, why)}) → 다시 보고 경로를 다시 계획"
-                if why in ('pick_failed', 'no_path'):      # 출발점을 바꾸고 물체를 다시 본다
-                    backoff(.2 if why == 'pick_failed' else .12)
+                st['note'] = (f"{KIND_KO[it['kind']]} 집기 {k}번째 실패({PICK_WHY_KO.get(why, why)}) → "
+                              + ('손목 카메라로 둘러보며 다시 찾기' if k + 1 >= SCAN_FROM else '다시 보고 경로를 다시 계획'))
+                if why == 'no_path':
+                    # 다가갈 경로가 없음(누운 물체는 몸통 축 방향으로만 집음): 뒤가 비었으면 후진해 출발점을 바꾸고,
+                    # 뒤가 막혔으면 다른 관측 지점으로 돌아가 스캔하며 물체를 다시 찾는다
+                    arm_go(HP, HPI, OPEN, 6)
+                    if not st.get('lidar') or clearance(False) > .30:
+                        st['note'] = f"{KIND_KO[it['kind']]}에 다가갈 경로 없음 → 후진해서 경로 다시 계획"
+                        dlog('no_path_reverse', item=it['kind'], attempt=k + 1)
+                        backoff(.25)
+                    else:
+                        x, y, _ = pose()
+                        c0 = item_center(it)
+                        vps = sorted(((ox + vx, oy + vy) for vx, vy in VIEWPOINTS),
+                                     key=lambda v: -min(math.hypot(v[0] - x, v[1] - y), 1.2) + .5 * abs(math.hypot(v[0] - c0[0], v[1] - c0[1]) - .8))
+                        vp = next((v for v in vps if not occupancy()[cell(v)]), None)
+                        st['note'] = f"{KIND_KO[it['kind']]}에 다가갈 경로 없음, 뒤도 막힘 → 다른 경로로 돌아 스캔하며 다시 찾기"
+                        dlog('no_path_patrol', item=it['kind'], attempt=k + 1, vp_mm=[round((vp[0] - ox) * 1000), round((vp[1] - oy) * 1000)] if vp else None)
+                        if vp is not None:
+                            nav_to(vp)
+                        wrist_scan(it)
+                elif why == 'pick_failed':                 # 출발점을 바꾸고 물체를 다시 본다
+                    backoff(.2)
                     arm_go(HP, HPI, OPEN, 6)
                 hold(.5)
                 if it['state'] != 'floor':
                     break
+                if visible(it):                            # 차체 카메라에 보이면 위치를 새로 안다
+                    c = item_center(it)
+                    it['kxy'] = (float(c[0]), float(c[1]))
+                if k + 1 >= SCAN_FROM and not wrist_scan(it):
+                    found.pop(it['name'], None)            # 어디 있는지 모름 → 다시 찾아야 함
+                    return dict(ok=False, why='lost', attempts=k)
             r = pick_once(it, k, used)
             r['attempts'] = k + 1
             if r['ok']:
                 return r
             if r.get('dir') is not None:
                 used.append(r['dir'])
+            if r.get('why') == 'blocked':
+                n_block += 1
+                if n_block >= 2:
+                    return r
             last = r
         return last
 
     def pick_once(it, attempt=0, used=()):
         kind = it['kind']
+        now = item_center(it)
+        kxy = it.get('kxy') or (float(now[0]), float(now[1]))
+        if math.hypot(now[0] - kxy[0], now[1] - kxy[1]) > .06:       # 로봇이 아는 자리에 물체가 없다(튕겨 나감)
+            if not (visible(it) or wrist_sees(now)):
+                st['caption'] = f"{KIND_KO[kind]}가 있던 자리로 가서 보기"
+                pts = ring_plan(kxy, it['name'])
+                if pts:
+                    follow(pts, lambda: ring_plan(kxy, it['name']))
+                    x, y, _ = pose()
+                    face(math.atan2(kxy[1] - y, kxy[0] - x))
+                hold(.5)
+                now = item_center(it)
+                if not (visible(it) or wrist_sees(now)):
+                    dlog('pick_not_there', item=kind, attempt=attempt + 1)
+                    return dict(ok=False, why='pick_failed', not_there=True)
+            it['kxy'] = (float(now[0]), float(now[1]))
         c, G, ldirs = grasp_target(it)
         it['G'] = G
         # 접근 방향: 둥근 물체는 지금 위치에서 가까운 쪽, 종이팩은 면에 수직인 네 방향 중 길이 닿는 곳, 누운 물체는 축 방향
@@ -886,6 +1163,34 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         ok = arm_go((pb[0], pb[1], G['z'] + .06), G['pitch'], OPEN, 12)
         ok &= arm_go(pb, G['pitch'], OPEN, 8)
         arm_grip(CLOSED, 8)
+        n_fail = it.get('forced_fail', 0)
+        p_drop = getattr(args, 'pick_drop_p', 0.)
+        if n_fail < getattr(args, 'pick_fail_test', 0) or (p_drop > 0 and drop_rng.random() < p_drop):
+            # 놓침(시험 조건): 그리퍼를 열고 물체를 경기장 안 다른 곳(공중 포함)으로 튕겨 낸다 → 떨어지고 튀는 것은 물리 엔진
+            it['forced_fail'] = n_fail + 1
+            arm_grip(OPEN, 6)
+            cnow = item_center(it)
+            rx, ry, _ = pose()
+            occ_now = occupancy(skip=it['name'])
+            spot = None
+            for _ in range(80):
+                ang, dd = drop_rng.uniform(0, math.tau), drop_rng.uniform(.30, .50)
+                nx, ny = cnow[0] + dd * math.cos(ang), cnow[1] + dd * math.sin(ang)
+                if (.18 < nx - ox < 1.862 - .18 and .18 < ny - oy < 2.202 - .18 and math.hypot(nx - rx, ny - ry) > .40
+                        and not occ_now[cell((nx, ny))] and not any(abs(nx - b['x']) < .30 and ny > b['y'] - .45 for b in S['bins'].values())):
+                    spot = (nx, ny, float(drop_rng.uniform(.04, .25)))
+                    break
+            if spot is not None:
+                p_, q_ = it['rp'].get_world_poses()
+                it['rp'].set_world_poses(positions=[[spot[0], spot[1], float(p_.numpy()[0][2]) + spot[2]]],
+                                         orientations=[q_.numpy()[0].tolist()])
+                dlog('pick_drop', item=kind, n=it['forced_fail'], to_mm=[round((spot[0] - ox) * 1000), round((spot[1] - oy) * 1000)],
+                     lift_m=round(spot[2], 2))
+                st['note'] = f'(놓침 {int(p_drop * 100)}%) {KIND_KO[kind]}를 놓쳐 {math.hypot(spot[0] - cnow[0], spot[1] - cnow[1]):.2f} m 튕겨 나감'
+            else:
+                dlog('pick_drop', item=kind, n=it['forced_fail'], to_mm=None)
+                st['note'] = f'(놓침) {KIND_KO[kind]}를 놓침(제자리)'
+            hold(.8)
         arm_go((pb[0], pb[1], G['z'] + .09), G['pitch'], CLOSED, 10)
         z = item_pos(it)[2]
         held = z > (.035 if not G.get('lying') else it['dims'][1] / 2 + .035)
@@ -906,8 +1211,11 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         px, pz = G['place']
         pp = G.get('place_pitch', G['pitch'])
         b = S['bins'][tag]
+        bx = st['bins_read'].get(tag, (b['x'], b['y']))[0]       # AprilTag로 읽은 위치(못 읽었으면 지도 위치)
         lip = b['y'] - .0965
-        pre, fin = (b['x'], lip - .45), (b['x'], lip - BIN_STAND)
+        occ_ = occupancy(skip=it['name'])
+        pre = next(((bx, lip - d) for d in BIN_PRE if not occ_[cell((bx, lip - d))]), (bx, lip - BIN_PRE[-1]))
+        fin = (bx, lip - BIN_STAND)
         st['caption'] = f"{KIND_KO[kind]} 들고 {b['name']}(태그 {tag})로 이동"
         backoff(.15)
         if not nav_to(pre):
@@ -973,11 +1281,17 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
     dyn_rp = RigidPrim(S['dyn_path']) if S.get('dyn_path') else None
     dyn_rng = np.random.default_rng(args.dyn_seed if getattr(args, 'dyn_seed', None) is not None else (args.seed or 0) + 4242)
 
+    dyn_ops = UsdGeom.Xformable(S['stage'].GetPrimAtPath(S['dyn_path'])).GetOrderedXformOps() if S.get('dyn_path') else []
+
     def dyn_put(rect):
         x, y, yaw = (rect[0], rect[1], rect[2]) if rect else (S['dyn_park'][0], S['dyn_park'][1], 0.)
         dyn_rp.set_world_poses(positions=[[x, y, DYN_SIZE[2] / 2]], orientations=[[math.cos(yaw / 2), 0., 0., math.sin(yaw / 2)]])
+        # kinematic 강체는 물리 위치만 바꾸면 렌더링은 USD(경기장 밖 대기 자리)에 남는다 → USD 변환도 같이 옮긴다
+        if len(dyn_ops) >= 2:
+            dyn_ops[0].Set(Gf.Vec3d(x, y, DYN_SIZE[2] / 2))
+            dyn_ops[1].Set(Gf.Quatf(math.cos(yaw / 2), 0., 0., math.sin(yaw / 2)))
 
-    def dyn_spawn():
+    def dyn_spawn(force_ahead=False):
         x0, y0, _ = pose()
         path = [(x0, y0)] + [tuple(q) for q in (st.get('path') or [])]
         near, acc = [], 0.
@@ -999,8 +1313,12 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 if 1.2 <= acc + t * seg <= 2.0:
                     ahead.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, math.atan2(b[1] - a[1], b[0] - a[0])))
             acc += seg
-        on_path = bool(ahead) and dyn_rng.random() < getattr(args, 'dyn_on_path', 0.)
+        on_path = bool(ahead) and (force_ahead or dyn_rng.random() < getattr(args, 'dyn_on_path', 0.))
+        if force_ahead and not ahead:
+            return None, None
         for k_try in range(80):
+            if force_ahead and k_try >= 40:
+                break
             if on_path and k_try < 40:
                 px_, py_, hd = ahead[int(dyn_rng.integers(len(ahead)))]
                 x, y = px_ + dyn_rng.normal(0, .04), py_ + dyn_rng.normal(0, .04)
@@ -1041,10 +1359,48 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         t = np.linspace(0., 1. - .05 / dd, max(2, int(dd / .01)))
         return not any((rect_dist(x + dx * t, y + dy * t, *b) <= 0.).any() for b in blockers)
 
+    def dyn_arm():
+        """새 미션(대화 한 메시지의 작업) 시작: 이번 미션에 동적 상자를 한 번 경로 전방에 세울 준비"""
+        DYN.update(armed=True, spawned=False, cycle_t0=None, rect_plan=None)
+
+    def dyn_disarm():
+        if DYN.get('present'):
+            dyn_put(None)
+            dlog('dyn_vanish', n=DYN['n'], why='mission_end')
+        DYN.update(armed=False, spawned=False, present=False, rect=None, cycle_t0=None, rect_plan=None)
+
     def dyn_update():
         if dyn_rp is None:
             return
         t = timeline.get_current_time()
+        mode = getattr(args, 'dyn_mode', 'random')
+        if mode == 'mission':
+            # 미션마다 한 번: 로봇이 경로를 따라가는 중에 1.2~2.0 m 앞을 가로막게 세우고, 그 자리에서 on초 있음 ↔ off초 없음 반복
+            on_s, off_s = getattr(args, 'dyn_on_s', 20.), getattr(args, 'dyn_off_s', 60.)
+            if DYN.get('armed') and not DYN.get('spawned') and len(st.get('path') or []) and t >= DYN.get('t_ready', 0.):
+                rect, dist = dyn_spawn(force_ahead=True)
+                if rect is not None:
+                    DYN.update(spawned=True, rect_plan=rect, cycle_t0=t, t_on=t, t_off=None)
+                    dlog('dyn_plan', xy_mm=[round((rect[0] - ox) * 1000), round((rect[1] - oy) * 1000)],
+                         yaw_deg=round(math.degrees(rect[2])), on_s=on_s, off_s=off_s, min_dist_m=dist)
+            if DYN.get('spawned'):
+                # 나타날 때마다 on초를 꽉 채우고, 사라진 뒤 off초가 지나면 다시 나타난다(로봇이 그 자리에 있으면 등장만 미룸)
+                if not DYN['present'] and t >= DYN['t_on']:
+                    x, y, _ = pose()
+                    if float(rect_dist(x, y, *DYN['rect_plan'])) > .30:
+                        dyn_put(DYN['rect_plan'])
+                        DYN.update(present=True, rect=DYN['rect_plan'], t_off=t + on_s)
+                        DYN['n'] += 1
+                        r = DYN['rect']
+                        dlog('dyn_appear', n=DYN['n'], xy_mm=[round((r[0] - ox) * 1000), round((r[1] - oy) * 1000)], life_s=on_s)
+                        st['note'] = f"동적 장애물 등장({DYN['n']}번째, {on_s:.0f}초 뒤 사라짐)"
+                elif DYN['present'] and t >= DYN['t_off']:
+                    dyn_put(None)
+                    DYN.update(present=False, rect=None, t_on=t + off_s)
+                    dlog('dyn_vanish', n=DYN['n'])
+            return
+        if mode == 'none':
+            return
         if DYN['t_next'] is None:
             DYN['t_next'] = t + getattr(args, 'dyn_first', args.dyn_every)
         if not DYN['present'] and t >= DYN['t_next']:
@@ -1065,20 +1421,92 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             dyn_put(None)
             DYN.update(present=False, rect=None, t_next=t + args.dyn_every)
             dlog('dyn_vanish', n=DYN['n'])
-        # 감지(360° 라이다 대역, 3.5 m, 벽·수거함에 가리면 못 봄)
-        if DYN['present'] and DYN['krect'] != DYN['rect'] and dyn_los(*DYN['rect'][:2]):
-            DYN.update(known=True, krect=DYN['rect'])
-            map_rev[0] += 1
-            dlog('dyn_seen', n=DYN['n'])
-        elif DYN['known'] and DYN['krect'] != DYN['rect'] and dyn_los(*DYN['krect'][:2]):
-            DYN.update(known=False, krect=None)
-            map_rev[0] += 1
-            dlog('dyn_gone_seen')
+        # 감지는 라이다(lidar_scan → 기억 층)가 맡는다
 
+    st['lidar'], st['collide'] = lidar_scan, collision_check
     st['dyn_update'] = dyn_update
     found = {}
     st['found'] = found
     st['seen_boxes'] = set()
+
+    # ---------- 수거함 AprilTag(tag36h11): 손목 D435·차체 Pi 카메라 영상에서 검출하고, 화면 가로 위치로 방위각을 구해
+    #            지도에 있는 수거함 3개 중 어느 통의 태그인지 짝짓는다. 태그 번호 → 재질은 정책 표(30 캔, 31 페트병, 32 종이팩).
+    import cv2
+    _tag_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+    if hasattr(cv2.aruco, 'ArucoDetector'):          # OpenCV 4.7+
+        tag_det = cv2.aruco.ArucoDetector(_tag_dict, cv2.aruco.DetectorParameters())
+    else:                                            # Isaac에서 먼저 잡히는 시스템 OpenCV(4.6 이하) 예전 API
+        _tag_par = cv2.aruco.DetectorParameters_create()
+        tag_det = SimpleNamespace(detectMarkers=lambda g: cv2.aruco.detectMarkers(g, _tag_dict, parameters=_tag_par))
+    print('[mission] apriltag', cv2.__version__, flush=True)
+    st['bins_read'] = {}                 # 태그 → (x, y) 세계 좌표(로봇이 읽어 알게 된 수거함)
+
+    def read_tags():
+        anns = S['anns'][1:]
+        x, y, th = pose()
+        q0 = float(joints()[0])
+        for k, a in enumerate(anns):
+            d = a.get_data()
+            if d is None or not getattr(d, 'size', 0):
+                continue
+            im = np.asarray(d)[:, :, :3].astype(np.uint8)
+            corners, ids, _ = tag_det.detectMarkers(cv2.cvtColor(im, cv2.COLOR_RGB2GRAY))
+            if ids is None:
+                continue
+            wrist_cam = k == 0 and S['p3']
+            yaw = th + (q0 if wrist_cam else 0.)
+            off = .20 if wrist_cam else .10
+            cx, cy = x + off * math.cos(yaw), y + off * math.sin(yaw)
+            w = im.shape[1]
+            f_px = (w / 2) / (10. / 14.3)                # 가로 조리개 20 mm, 초점 14.3 mm
+            for tid, cn in zip(ids.ravel().tolist(), corners):
+                if tid not in S['bins'] or tid in st['bins_read']:
+                    continue
+                u = float(cn[0][:, 0].mean())
+                bearing = yaw - S['cam_xsign'][0 if wrist_cam else 1] * math.atan((u - w / 2) / f_px)
+                errs = {t: abs(wrap(math.atan2(b['y'] + .09 - cy, b['x'] - cx) - bearing)) for t, b in S['bins'].items()}
+                best = min(errs, key=errs.get)
+                if errs[best] > .15:
+                    continue
+                b = S['bins'][best]
+                st['bins_read'][tid] = (b['x'], b['y'])
+                dlog('tag_read', tag=tid, cam='wrist' if wrist_cam else ('pi' if k else 'front'), px=round(u),
+                     bearing_err_deg=round(math.degrees(errs[best]), 1), bin_x_mm=round((b['x'] - ox) * 1000), match=bool(best == tid))
+                st['note'] = 'AprilTag 읽음: ' + ', '.join(f'{t}({KIND_KO[S["bins"][t]["kind"]]})' for t in sorted(st['bins_read']))
+
+    st['read_tags'] = read_tags
+
+    def scan_bins(want=None):
+        """수거함 앞(북쪽 벽에서 약 0.8 m)으로 가서 카메라로 AprilTag를 찍어 읽는다. want(태그)를 읽으면 멈춘다.
+        → 읽은 태그 집합, 길이 막혀 못 가면 None"""
+        done = lambda: (want in st['bins_read']) if want else len(st['bins_read']) == len(S['bins'])   # noqa: E731
+        if done():
+            return set(st['bins_read'])
+        xs = [b['x'] for b in S['bins'].values()]
+        lip = next(iter(S['bins'].values()))['y'] - .0965
+        st['caption'] = '수거함 AprilTag 찍어 읽는 중'
+        dlog('scan_bins_start', want=want, read=sorted(st['bins_read']))
+        tgt = None
+        for back in (.80, .70, .90, .60):
+            p = (sum(xs) / len(xs), lip - back)
+            if not occupancy()[cell(p)]:
+                tgt = p
+                break
+        if tgt is None or not nav_to(tgt):
+            dlog('scan_bins_blocked')
+            return None
+        face(math.pi / 2)
+        if not any(i['state'] == 'held' for i in S['items']):      # 들고 있으면 손목 카메라가 가려 차체 카메라로 읽는다
+            arm_go(HP, HPI, OPEN, 6)
+        hold(1.)
+        for dyaw in (.35, -.35, .6, -.6):
+            if done():
+                break
+            face(math.pi / 2 + dyaw)
+            hold(.8)
+        face(math.pi / 2)
+        dlog('scan_bins', read=sorted(st['bins_read']))
+        return set(st['bins_read'])
 
     def sees(p, skip=None):
         """차체 카메라 시야(±31°, 2.6 m 안)에 있고 벽·수거함·상자에 가리지 않으면 True."""
@@ -1100,6 +1528,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             if it['name'] not in found and visible(it):
                 found[it['name']] = round(timeline.get_current_time(), 1)
                 p = item_pos(it)
+                it['kxy'] = (float(item_center(it)[0]), float(item_center(it)[1]))
                 dlog('found', item=it['kind'], xy_mm=[round((p[0] - ox) * 1000), round((p[1] - oy) * 1000)])
                 st['note'] = '찾음: ' + ', '.join(KIND_KO[i['kind']] for i in S['items'] if i['name'] in found)
         nb = len(blockers) - len(S['obstacles'])
@@ -1120,7 +1549,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         for _ in range(6):
             step()
 
-    VIEWPOINTS = ((1.10, .45), (.95, 1.10), (.45, 1.15), (1.35, 1.10), (.70, 1.70), (1.45, 1.85), (.35, .40))
+    VIEWPOINTS = ((1.10, .45), (.95, 1.10), (.45, 1.15), (1.35, 1.10), (.70, 1.70), (1.45, 1.60), (.35, .40))
 
     def explore(want=None):
         """못 찾은 쓰레기를 찾는다(제자리 둘러보기 → 관측 지점). want(종류 집합)가 있으면 그 종류를 다 찾으면 멈춘다.
@@ -1178,10 +1607,26 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         remaining, close_ids, history, res = set(percep.items), set(), [], []
         tries_now, att_now = {}, {}                    # 이번 분리수거 안에서 물체별 pick 호출 수·실제 시도 수
         t_start = timeline.get_current_time()
+        def path_cost(n):
+            """로봇 → 물체(0.3 m 고리) A* 길이 + 물체 → 수거함 앞 가운데까지 직선 거리"""
+            c = item_center(id_item[n])
+            occ = occupancy(skip=id_item[n]['name'])
+            mask = (np.abs(np.hypot(X - c[0], Y - c[1]) - .30) <= .03) & ~occ
+            _, d1 = astar(pose()[:2], mask, occ)
+            bx = float(np.mean([b['x'] for b in S['bins'].values()]))      # 재질을 아직 모르므로 수거함 3개 앞 가운데까지
+            by = next(iter(S['bins'].values()))['y']
+            return d1 * RES + math.hypot(c[0] - bx, c[1] - (by - .55))
+
         for n_dec in range(16):
             if not remaining or timeline.get_current_time() - t_start > args.mission_max_s:
                 break
-            inp = PL.planner_input(instruction, scene(remaining, close_ids), history)
+            show = remaining
+            if not test and len(remaining) > 1 and getattr(args, 'cost_order', True):
+                costs = {n: path_cost(n) for n in remaining}
+                nxt = min(costs, key=costs.get)
+                show = {nxt}
+                dlog('cost_order', costs={percep.items[n]['kind']: round(v, 2) for n, v in costs.items()}, next=percep.items[nxt]['kind'])
+            inp = PL.planner_input(instruction, scene(show, close_ids), history)
             if test:
                 n = next((k for k in remaining if percep.items[k]['kind'] == test), None)
                 if n is None:
@@ -1222,7 +1667,9 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 stats['skips'] += 1
                 remaining.discard(n)
                 history.append(dict(event='skipped', item_id=n))
-                res.append(dict(kind=it['kind'], result='skipped'))
+                # 누운 페트병을 건너뛰었으면 이유(수거함보다 길어 못 넣음)를 결과에 남긴다 — 두뇌가 이유를 지어내지 않게
+                too_long = it['kind'] == 'bottle' and S['p3'] and is_lying(it)
+                res.append(dict(kind=it['kind'], result='too_long' if too_long else 'skipped'))
                 continue
             if kinds and mat not in kinds:
                 remaining.discard(n)
@@ -1248,10 +1695,12 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 # pick 안에서 이미 경로를 다시 계획해 3번 시도했다. 이 분리수거 안에서 한 번 더(다른 물체를 먼저 할 수 있게) 기회를 주고,
                 # 그래도 안 되면 이유와 시도 횟수를 두뇌에 알린다(두뇌가 기다리거나 출발점을 바꿔 다시 시킬 수 있음).
                 history.append(dict(event='pick_failed', item_id=n, tries=it['tries']))
-                if tries_now[n] >= 2:
+                if tries_now[n] >= 1:                     # pick 안에서 이미 10번(스캔 포함) 시도
                     remaining.discard(n)
                     res.append(dict(kind=it['kind'], result=pr.get('why') or 'pick_failed', attempts=att_now[n]))
                 continue
+            if tag not in st['bins_read']:
+                scan_bins(want=tag)
             pl = place(it, tag)
             hold(1.)
             got = where(it)
@@ -1367,6 +1816,9 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
 
     for _ in range(30):
         arm_go(HP, HPI, OPEN, 1)
+    if getattr(args, 'dyn_mode', 'random') == 'mission':
+        dyn_arm()
+        DYN['t_ready'] = timeline.get_current_time() + 2.
     st['caption'] = f'명령: 「{args.command}」'
     st['note'] = '쓰레기 3종(캔·페트병·종이팩)을 찾아 맞는 수거함에 넣습니다'
     hold(2.5)
