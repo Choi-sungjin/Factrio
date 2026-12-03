@@ -14,7 +14,7 @@ motor_accel_tuner_node:
     #   hold_heading_in_linear : actively counter-steers using IMU yaw during straight forward/reverse runs
     use_imu_heading: true
     hold_heading_in_linear: true
-    k_heading_hold: 2.0
+    k_heading_hold: 3.5
 
     # Automatic slip / high-center escape:
     # If wheels spin (|odom_w| > 0.25 rad/s) while IMU yaw rate stays near zero (< 0.04 rad/s) for 0.35s,
@@ -34,7 +34,7 @@ motor_accel_tuner_node:
     profile_mode: "linear_trapezoid"
 
     # Linear profile parameters
-    target_linear_mps: 0.235
+    target_linear_mps: 0.220
     accel_linear_mps2: 0.22
     decel_linear_mps2: 0.26
 

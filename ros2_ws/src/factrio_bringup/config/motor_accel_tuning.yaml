@@ -16,10 +16,15 @@ diff_drive_controller:
     right_wheel_names: ["wheel_right_joint"]
     wheel_separation: 0.288
     wheel_radius: 0.033
-    # Calibrated from +/-90 deg spin vs IMU with 2.550 kg Wrist-D435 robot (2026-12-02: 1.0458..1.0513 -> 1.048)
-    wheel_separation_multiplier: 1.0480
-    left_wheel_radius_multiplier: 1.0
-    right_wheel_radius_multiplier: 1.0
+    # Calibrated on 2.550 kg Wrist-D435 robot:
+    # - Straight tape measure (2026-12-03, 2 unsaturated runs at 0.220 m/s):
+    #     Run 2: real 0.420 m vs odom 0.41355 m (at 0.9517) -> 0.9665
+    #     Run 3: real 0.425 m vs odom 0.41909 m (at 0.9517) -> 0.9651
+    #     Mean radius multiplier = 0.9658 (r_eff = 31.87 mm, +/-0.3 mm repeatability)
+    # - +/-90 deg spin vs IMU (2026-12-02): ratio (r_mult / sep_mult) = 1 / 1.0480 -> sep_mult = 1.0480 * 0.9658 = 1.0122
+    wheel_separation_multiplier: 1.0122
+    left_wheel_radius_multiplier: 0.9658
+    right_wheel_radius_multiplier: 0.9658
 
     odom_frame_id: "odom"
     base_frame_id: "base_footprint"
@@ -30,8 +35,8 @@ diff_drive_controller:
     pose_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
     twist_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
 
-    # Velocity caps [m/s, rad/s] (0.235 m/s keeps both wheels below 0.241 m/s saturation)
-    linear.x.max_velocity: 0.235
+    # Velocity caps [m/s, rad/s] (0.220 m/s keeps both wheels below 0.229 m/s true saturation at r_eff = 31.41 mm)
+    linear.x.max_velocity: 0.220
     linear.x.min_velocity: -0.20
     angular.z.max_velocity: 1.10
     angular.z.min_velocity: -1.10

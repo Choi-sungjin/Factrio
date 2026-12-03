@@ -18,9 +18,9 @@ _factrio_find_root() {
     fi
     local candidate
     for candidate in \
-        "$HOME/Desktop/physical_ai/projects/Factrio/worktrees/hw-jog-motor" \
+        "$HOME/Desktop/physical_ai/projects/Factrio" \
         "$HOME/Factrio" \
-        "$HOME/Desktop/physical_ai/projects/Factrio"; do
+        "$HOME/Desktop/physical_ai/projects/Factrio/worktrees/hw-jog-motor"; do
         if [[ -d "${candidate}/ros2_ws" ]]; then
             printf '%s\n' "${candidate}"
             return 0
@@ -168,7 +168,7 @@ jog() (
     return 1
 )
 
-# Repeatable arm speed, settling lag & gravity sag calibration sweep (saves CSV + YAML logs)
+# Repeatable arm speed, settling lag & gravity sag calibration sweep (direct C++ ros2 run)
 atest() (
     _factrio_setup_ros_env || return 1
     local lock
@@ -182,14 +182,26 @@ atest() (
         echo "먼저 ${repo_root}/ros2_ws 에서 colcon build를 실행해." >&2
         return 1
     fi
+    local ros_args=()
+    while [[ $# -gt 0 ]]; do
+        if [[ "$1" == *:=* && "$1" != -* ]]; then
+            ros_args+=(-p "$1")
+        else
+            ros_args+=("$1")
+        fi
+        shift
+    done
+    mkdir -p "${repo_root}/logs"
     source /opt/ros/lyrical/setup.bash
     source "${repo_root}/ros2_ws/install/setup.bash"
     exec flock -n -E 75 "${lock}" \
-        ros2 launch factrio_manipulation arm_tuner.launch.xml \
-        "jog_config_file:=${repo_root}/ros2_ws/src/factrio_manipulation/config/jog.yaml" \
-        "log_dir:=${repo_root}/logs" \
-        "csv_path:=${repo_root}/logs/arm_tune_latest.csv" \
-        "summary_yaml_path:=${repo_root}/logs/arm_tune_summary_latest.yaml" "$@"
+        ros2 run factrio_manipulation arm_speed_tuner_node --ros-args \
+        --params-file "${repo_root}/ros2_ws/src/factrio_manipulation/config/arm_tuner.yaml" \
+        -p "jog_yaml_path:=${repo_root}/ros2_ws/src/factrio_manipulation/config/jog.yaml" \
+        -p "log_dir:=${repo_root}/logs" \
+        -p "csv_path:=${repo_root}/logs/arm_tune_latest.csv" \
+        -p "summary_yaml_path:=${repo_root}/logs/arm_tune_summary_latest.yaml" \
+        "${ros_args[@]}"
 )
 
 # Interactive + auto-stall joint & gripper hardware limit finder (Space = instant cable/clearance stop)
@@ -228,7 +240,7 @@ mtune() (
     exec bash "${repo_root}/scripts/apply_motor_params.sh" "$@"
 )
 
-# Run repeatable trapezoid/step motor acceleration & braking test
+# Run repeatable trapezoid/step motor acceleration & braking test (direct C++ ros2 run avoids extra launch DDS participant)
 mtest() (
     _factrio_setup_ros_env || return 1
     local repo_root
@@ -240,27 +252,37 @@ mtest() (
         echo "먼저 ${repo_root}/ros2_ws 에서 colcon build를 실행해." >&2
         return 1
     fi
+    local ros_args=()
+    while [[ $# -gt 0 ]]; do
+        if [[ "$1" == *:=* && "$1" != -* ]]; then
+            ros_args+=(-p "$1")
+        else
+            ros_args+=("$1")
+        fi
+        shift
+    done
+    mkdir -p "${repo_root}/logs"
     source /opt/ros/lyrical/setup.bash
     source "${repo_root}/ros2_ws/install/setup.bash"
-    if ! ros2 topic list 2>/dev/null | grep -qx "/diff_drive_controller/cmd_vel_out"; then
-        if ros2 node list 2>/dev/null | grep -qx "/controller_manager"; then
-            echo "[mtune 자동 적용] 로봇 재부팅(초기 설정)이 감지되어 motor_accel_tuning.yaml을 먼저 반영합니다..."
-            bash "${repo_root}/scripts/apply_motor_params.sh" || return 1
-            sleep 0.5
-        fi
-    fi
-    exec ros2 launch factrio_navigation motor_tuner.launch.xml \
-        "csv_path:=${repo_root}/logs/motor_tune_latest.csv" "$@"
+    exec ros2 run factrio_navigation motor_accel_tuner_node --ros-args \
+        --params-file "${repo_root}/ros2_ws/src/factrio_navigation/config/motor_tuner.yaml" \
+        -p "csv_path:=${repo_root}/logs/motor_tune_latest.csv" \
+        "${ros_args[@]}"
 )
 
-# Smooth forward drive along straight line (+0.235 m/s for 2.0 s -> ~41.2 cm)
+# Smooth forward drive along straight line (+0.220 m/s for 2.0 s -> ~42.5 cm calibrated real travel)
 ac() {
-    mtest profile_mode:=linear_step target_linear_mps:=0.235 cruise_s:=2.0 "$@"
+    mtest profile_mode:=linear_step target_linear_mps:=0.220 cruise_s:=2.0 "$@"
 }
 
-# Smooth reverse back along straight line (-0.20 m/s for 2.28 s -> ~43.9 cm, matched to `ac`)
+# Smooth reverse back along straight line (-0.20 m/s for 2.22 s -> ~41.1 cm calibrated real travel, matched to `ac`)
 re() {
-    mtest profile_mode:=reverse_step target_linear_mps:=0.20 cruise_s:=2.28 "$@"
+    mtest profile_mode:=reverse_step target_linear_mps:=0.20 cruise_s:=2.22 "$@"
+}
+
+# Single-session forward + pause + reverse round-trip (uses symmetric +/-0.200 m/s so net travel = 0.000 m!)
+rt() {
+    mtest profile_mode:=forward_reverse target_linear_mps:=0.200 cruise_s:=1.20 pause_s:=1.0 "$@"
 }
 
 # Closed-loop in-place rotation: `rl` (+90 deg left), `rr` (-90 deg right), `rot <deg>` (e.g. `rot 180`)

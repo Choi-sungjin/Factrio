@@ -128,7 +128,7 @@ public:
       });
 
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      odom_topic, rclcpp::SensorDataQoS(),
+      odom_topic, rclcpp::QoS(10),
       [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto & p = msg->pose.pose.position;
@@ -153,24 +153,36 @@ public:
         imu_pitch_rad_ = quatToPitch(q.x, q.y, q.z, q.w);
         imu_wy_rps_ = msg->angular_velocity.y;
         imu_wz_rps_ = msg->angular_velocity.z;
+        const double stamp_s =
+          static_cast<double>(msg->header.stamp.sec) +
+          1e-9 * static_cast<double>(msg->header.stamp.nanosec);
         const double iyaw = quatToYaw(q.x, q.y, q.z, q.w);
         if (has_imu_) {
           cum_imu_yaw_rad_ += wrapAngle(iyaw - imu_yaw_);
+          if (last_imu_stamp_s_ > 0.0) {
+            const double dt_imu = std::clamp(stamp_s - last_imu_stamp_s_, 0.0, 0.05);
+            cum_gyro_yaw_rad_ += (imu_wz_rps_ - gyro_bias_wz_) * dt_imu;
+          }
         }
+        last_imu_stamp_s_ = stamp_s;
         imu_yaw_ = iyaw;
+        if (calibrating_gyro_) {
+          gyro_bias_sum_ += imu_wz_rps_;
+          gyro_bias_count_++;
+        }
         has_imu_ = true;
       });
   }
 
   int run(rclcpp::executors::SingleThreadedExecutor & exec)
   {
-    if (!waitForOdom(exec, 5.0)) {
+    if (!waitForOdom(exec, 10.0)) {
       RCLCPP_ERROR(
         get_logger(),
         "Timed out waiting for /odom. Start robot bringup (`br`) before running motor tuner.");
       return 1;
     }
-    calibrateImuAtRest(exec, 0.25);
+    calibrateImuAtRest(exec, 0.35);
 
     if (profile_mode_ == "turn_angle") {
       return runTurnAngleClosedLoop(exec);
@@ -211,6 +223,7 @@ private:
       y0 = odom_y_;
       cum_odom_yaw_rad_ = 0.0;
       cum_imu_yaw_rad_ = 0.0;
+      cum_gyro_yaw_rad_ = 0.0;
       pitch0 = imu_pitch_rad_;
     }
 
@@ -223,7 +236,14 @@ private:
     const auto t_start = std::chrono::steady_clock::now();
     double brake_start_dist = -1.0;
     bool safety_tripped = false;
-    const double total_duration = computeTotalDuration();
+    const bool is_roundtrip = (profile_mode_ == "forward_reverse");
+    const double leg_s =
+      target_linear_ / accel_linear_ + cruise_s_ + target_linear_ / decel_linear_;
+    const double total_duration = is_roundtrip ? (leg_s + pause_s_ + leg_s + 3.5) : computeTotalDuration();
+    double fused_x_m = 0.0;
+    double fused_y_m = 0.0;
+    bool rt_returned = false;
+    double rt_settle_s = 0.0;
 
     while (rclcpp::ok()) {
       exec.spin_some();
@@ -244,8 +264,12 @@ private:
         std::lock_guard<std::mutex> lock(mutex_);
         dist = std::hypot(odom_x_ - x0, odom_y_ - y0);
         dyaw_deg = cum_odom_yaw_rad_ * 180.0 / M_PI;
-        imu_yaw_deg = cum_imu_yaw_rad_ * 180.0 / M_PI;
-        ctrl_yaw_rad = (use_imu_heading_ && has_imu_) ? cum_imu_yaw_rad_ : cum_odom_yaw_rad_;
+        // Pure bias-calibrated gyro avoids Madgwick accel-tilt yaw coupling during linear accel/decel;
+        // 50/50 blend with calibrated wheel odom eliminates both slip spikes and long-term drift.
+        ctrl_yaw_rad = (use_imu_heading_ && has_imu_) ?
+          (0.5 * cum_gyro_yaw_rad_ + 0.5 * cum_odom_yaw_rad_) :
+          cum_odom_yaw_rad_;
+        imu_yaw_deg = (has_imu_ ? cum_gyro_yaw_rad_ : cum_imu_yaw_rad_) * 180.0 / M_PI;
         ov = odom_v_;
         ow = odom_w_;
         if (has_lim_) {
@@ -258,11 +282,62 @@ private:
         }
       }
 
-      // Active IMU heading-hold during straight/reverse runs to counter asymmetric wheel slip
+      fused_x_m += ov * std::cos(ctrl_yaw_rad) * dt;
+      fused_y_m += ov * std::sin(ctrl_yaw_rad) * dt;
+
+      // Closed-loop longitudinal return to exact x=0.000 m on forward_reverse (`rt`)
+      if (is_roundtrip && t >= leg_s + pause_s_) {
+        const double speed_back = std::max(0.0, -ov);
+        const double stop_dist = speed_back * 0.10 + (speed_back * speed_back) / (2.0 * 0.24);
+        if (!rt_returned) {
+          if (fused_x_m <= std::max(0.002, stop_dist)) {
+            cmd_v = 0.0;
+            phase = "rev_decel";
+            if (std::abs(ov) < 0.008 && std::abs(fused_x_m) <= 0.015) {
+              rt_returned = true;
+            } else if (fused_x_m < -0.004 && std::abs(ov) < 0.015) {
+              // Gentle creep forward if slightly past 0
+              cmd_v = std::clamp(-1.2 * fused_x_m, 0.03, 0.07);
+              phase = "rev_trim";
+            }
+          } else {
+            const double v_bound = std::sqrt(2.0 * 0.20 * std::max(0.0, fused_x_m - 0.01));
+            const double elapsed_rev = t - (leg_s + pause_s_);
+            const double v_ramp = std::min(target_linear_, accel_linear_ * elapsed_rev);
+            cmd_v = -std::clamp(std::min(v_bound, v_ramp), 0.04, target_linear_);
+            phase = (v_bound < target_linear_) ? "rev_decel" : "rev_cruise";
+          }
+        } else {
+          cmd_v = 0.0;
+          phase = "settle";
+        }
+      }
+
+      // Active cross-track (y -> 0) + heading-hold (yaw -> 0) during straight/reverse runs
       const bool is_pure_linear =
         (profile_mode_ != "angular_step" && profile_mode_ != "angular_trapezoid");
-      if (is_pure_linear && hold_heading_in_linear_ && std::abs(cmd_v) > 0.01) {
-        cmd_w = std::clamp(k_heading_hold_ * (0.0 - ctrl_yaw_rad), -0.35, 0.35);
+      if (is_pure_linear && hold_heading_in_linear_) {
+        if (std::abs(cmd_v) > 0.01 || std::abs(ov) > 0.015) {
+          const double s_dir =
+            (std::abs(cmd_v) > 0.01) ? ((cmd_v > 0.0) ? 1.0 : -1.0) : ((ov >= 0.0) ? 1.0 : -1.0);
+          const double yaw_ref = std::clamp(-s_dir * 3.0 * fused_y_m, -0.14, 0.14);
+          cmd_w = std::clamp(k_heading_hold_ * (yaw_ref - ctrl_yaw_rad), -0.35, 0.35);
+        } else if (is_roundtrip && rt_returned) {
+          // Final stationary heading check (1.0 deg deadband avoids left-right hunting)
+          if (std::abs(ctrl_yaw_rad) > 0.0175 && rt_settle_s < 0.01) {
+            cmd_w = std::clamp(1.1 * (-ctrl_yaw_rad), -0.14, 0.14);
+          } else {
+            cmd_w = 0.0;
+            rt_settle_s += dt;
+            if (rt_settle_s >= 0.45) {
+              publishTwist(0.0, 0.0);
+              samples_.push_back(
+                {t, phase, 0.0, 0.0, lv, lw, ov, ow, std::hypot(fused_x_m, fused_y_m),
+                  dyaw_deg, imu_yaw_deg, pitch_deg, wy_dps});
+              break;
+            }
+          }
+        }
       }
 
       if (dist >= max_travel_m_) {
@@ -313,8 +388,9 @@ private:
     }
 
     const double target_rad = target_angle_deg_ * M_PI / 180.0;
-    const double tol_rad = yaw_tolerance_deg_ * M_PI / 180.0;
-    const double dir = (target_rad >= 0.0) ? 1.0 : -1.0;
+    const double primary_dir = (target_rad >= 0.0) ? 1.0 : -1.0;
+    constexpr double kAcceptBandRad = 1.2 * M_PI / 180.0;   // <= 1.2 deg on first stop -> done in ONE glide!
+    constexpr double kTrimStopRad = 0.6 * M_PI / 180.0;
 
     const bool imu_ctrl = use_imu_heading_ && has_imu_;
     RCLCPP_INFO(
@@ -324,8 +400,11 @@ private:
 
     const double dt = 1.0 / rate_hz_;
     const auto t_start = std::chrono::steady_clock::now();
-    bool settling = false;
-    double settle_start_s = 0.0;
+    bool primary_stopped = false;
+    bool in_recovery_trim = false;
+    double trim_dir = 0.0;
+    bool converged = false;
+    double post_converge_s = 0.0;
     double prev_w_mag = 0.0;
     double brake_start_yaw_deg = -1.0;
 
@@ -357,30 +436,30 @@ private:
 
       const double ctrl_yaw_rad = imu_ctrl ? imu_yaw_rad : odom_yaw_rad;
       const double err_rad = target_rad - ctrl_yaw_rad;
-      const double signed_rem = dir * err_rad;  // >0 before reaching target, <=0 once reached/crossed
-      const double active_w = std::abs(imu_ctrl ? iwz : (has_lim_ ? lw : ow));
+      const double abs_err = std::abs(err_rad);
+      const double meas_w = imu_ctrl ? iwz : (has_lim_ ? lw : ow);
+      const double active_w = std::abs(meas_w);
       const double predicted_coast_rad =
         active_w * turn_lookahead_s_ + (active_w * active_w) / (2.0 * 1.30);
-      const double stop_threshold_rad = std::max(tol_rad, predicted_coast_rad);
+
       std::string phase = "turn_cruise";
       double cmd_w = 0.0;
 
-      if (!settling) {
-        if (t > turn_timeout_s_) {
-          RCLCPP_WARN(
-            get_logger(), "Turn timed out at %.2f s (yaw=%.2f deg)", t, ctrl_yaw_rad * 180.0 / M_PI);
-          settling = true;
-          settle_start_s = t;
-          phase = "timeout_stop";
-        } else if (signed_rem <= stop_threshold_rad) {
-          settling = true;
-          settle_start_s = t;
+      if (t > turn_timeout_s_ && !converged) {
+        RCLCPP_WARN(
+          get_logger(), "Turn timed out at %.2f s (yaw=%.2f deg)", t, ctrl_yaw_rad * 180.0 / M_PI);
+        converged = true;
+        phase = "timeout_stop";
+      } else if (!primary_stopped) {
+        // Single smooth primary glide (no oscillation!)
+        const double signed_rem = primary_dir * err_rad;
+        if (signed_rem <= std::max(0.004, predicted_coast_rad)) {
+          primary_stopped = true;
           phase = "settle";
           cmd_w = 0.0;
         } else {
-          // Reach min_angular_ ~3 deg (0.052 rad) early so SpeedLimiter settles to creep speed before stopping
-          const double creep_lead_rad = 0.052;
-          const double rem_eff = std::max(0.0, signed_rem - creep_lead_rad);
+          constexpr double kCreepLeadRad = 0.07;  // ~4 deg smooth final glide
+          const double rem_eff = std::max(0.0, signed_rem - kCreepLeadRad);
           const double w_decel_bound = std::sqrt(2.0 * decel_angular_ * rem_eff);
           double w_mag = std::clamp(w_decel_bound, min_angular_, target_angular_);
           if (w_decel_bound < target_angular_) {
@@ -393,12 +472,38 @@ private:
           }
           w_mag = std::min(w_mag, prev_w_mag + accel_angular_ * dt);
           prev_w_mag = w_mag;
-          cmd_w = dir * w_mag;
+          cmd_w = primary_dir * w_mag;
+        }
+      } else if (!converged) {
+        // Wait until primary coast finishes; accept immediately if within 1.2 deg,
+        // or do AT MOST ONE unidirectional recovery pass if Wi-Fi lag caused >1.2 deg error.
+        if (!in_recovery_trim) {
+          cmd_w = 0.0;
+          phase = "settle";
+          if (active_w < 0.02) {
+            if (abs_err <= kAcceptBandRad) {
+              converged = true;
+            } else {
+              in_recovery_trim = true;
+              trim_dir = (err_rad >= 0.0) ? 1.0 : -1.0;
+            }
+          }
+        } else {
+          const double signed_trim_rem = trim_dir * err_rad;
+          if (signed_trim_rem <= std::max(kTrimStopRad, predicted_coast_rad)) {
+            converged = true;
+            phase = "settle";
+            cmd_w = 0.0;
+          } else {
+            phase = "trim";
+            cmd_w = trim_dir * std::clamp(1.2 * signed_trim_rem, 0.09, 0.18);
+          }
         }
       } else {
         phase = "settle";
         cmd_w = 0.0;
-        if (t - settle_start_s >= settle_s_) {
+        post_converge_s += dt;
+        if (post_converge_s >= std::min(settle_s_, 0.6)) {
           break;
         }
       }
@@ -679,19 +784,27 @@ private:
 
   void calibrateImuAtRest(rclcpp::executors::SingleThreadedExecutor & exec, double window_s)
   {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      gyro_bias_sum_ = 0.0;
+      gyro_bias_count_ = 0;
+      calibrating_gyro_ = true;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     while (rclcpp::ok() &&
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < window_s)
     {
       exec.spin_some();
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (has_imu_) {
-          cum_imu_yaw_rad_ = 0.0;
-          return;
-        }
+      std::this_thread::sleep_for(10ms);
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      calibrating_gyro_ = false;
+      if (gyro_bias_count_ >= 5) {
+        gyro_bias_wz_ = gyro_bias_sum_ / static_cast<double>(gyro_bias_count_);
       }
-      std::this_thread::sleep_for(15ms);
+      cum_imu_yaw_rad_ = 0.0;
+      cum_gyro_yaw_rad_ = 0.0;
     }
   }
 
@@ -1028,6 +1141,7 @@ private:
     const double lim_rmse = std::sqrt(lim_sq_err_sum / static_cast<double>(samples_.size()));
     const double final_dist = samples_.back().dist_m;
     const double final_yaw_deg = samples_.back().yaw_deg;
+    const double final_imu_yaw_deg = samples_.back().imu_yaw_deg;
     const double braking_dist_m =
       (brake_start_dist >= 0.0) ? std::max(0.0, final_dist - brake_start_dist) : 0.0;
     const double rise_time_s = (t_10_up >= 0.0 && t_90_up >= t_10_up) ? (t_90_up - t_10_up) : -1.0;
@@ -1051,8 +1165,8 @@ private:
               << "  90%->10% brake time   : "
               << (fall_time_s >= 0.0 ? std::to_string(fall_time_s).substr(0, 5) + " s" : "N/A")
               << "\n"
-              << "  Total displacement    : " << final_dist << " m  (yaw delta: " << final_yaw_deg
-              << " deg)\n"
+              << "  Total displacement    : " << final_dist << " m  (odom yaw: " << final_yaw_deg
+              << " deg, imu yaw: " << final_imu_yaw_deg << " deg)\n"
               << "  Braking distance      : " << braking_dist_m << " m\n"
               << "  Max IMU pitch tilt    : " << peak_abs_pitch_deg << " deg\n"
               << "  Max IMU pitch rate    : " << peak_abs_pitch_rate_dps << " deg/s\n";
@@ -1101,6 +1215,12 @@ private:
   double lim_v_{0.0}, lim_w_{0.0};
   double imu_pitch_rad_{0.0}, imu_wy_rps_{0.0}, imu_wz_rps_{0.0}, imu_yaw_{0.0};
   double cum_imu_yaw_rad_{0.0};
+  double cum_gyro_yaw_rad_{0.0};
+  double last_imu_stamp_s_{-1.0};
+  double gyro_bias_wz_{0.0};
+  double gyro_bias_sum_{0.0};
+  int gyro_bias_count_{0};
+  bool calibrating_gyro_{false};
   bool has_odom_{false};
   bool has_lim_{false};
   bool has_imu_{false};

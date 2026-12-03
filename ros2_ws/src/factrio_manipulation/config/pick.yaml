@@ -14,3 +14,9 @@ pick_node:
     velocity_scaling: 0.19      # ~0.90 rad/s (0.19 * 4.8 rad/s) prevents rear-caster lift with 271.4g wrist D435
     hold_at_grasp_s: 0.0        # debug: >0 waits open at the grasp pose before closing (measure by hand)
     floor_z_m: -0.010           # floor height in base_link
+    # Automatic gravity-sag Z compensation calibrated on real hardware (2026-12-02/03):
+    #   - k_sag_rad_per_nm: Dynamixel P-gain compliance (-20.9 mm at flat 300 mm reach)
+    #   - structural_sag_z_per_nm: Waffle plate/bracket + front tire compression (-26.6 mm / 1.196 N*m = 0.0222 m/Nm)
+    auto_gravity_sag_comp: true
+    k_sag_rad_per_nm: [0.0, 0.0280, 0.0478, 0.0330]
+    structural_sag_z_per_nm: 0.0222
