@@ -484,6 +484,10 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
     map_rev = [0]          # 로봇이 아는 지도가 바뀔 때마다 1씩(동적 상자 발견·사라짐)
     DYN = dict(present=False, rect=None, known=False, krect=None, t_next=None, t_vanish=None, n=0)
     st['dyn'] = DYN
+
+    def dyn_wait_s():
+        """길이 상자에 막혔을 때 기다리는 최대 시간: 상자가 보이는 시간 + 사라진 뒤 기억하는 시간 + 여유"""
+        return float(getattr(args, 'dyn_on_s', 20.)) + MAP_MEMORY_S + 8.
     log = []
     t0w = time.monotonic()
 
@@ -597,8 +601,11 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             dd = math.hypot(dx, dy)
             if dd < stop_r:
                 break
+            err = (math.atan2(dy, dx) - th + math.pi) % math.tau - math.pi
+            w = max(-1., min(1., 2. * err))
+            v = 0. if abs(err) > .45 else min(vmax, .6 * dd + .03)
             if watch is not None and st['tick'] % 6 == 0:
-                ahead = dyn_ahead()
+                ahead = v > 0 and dyn_ahead()           # 제자리에서 돌아 다른 길로 갈 때는 지금 앞의 기억 층을 보지 않는다
                 if ahead or map_rev[0] != watch[0]:
                     watch[0] = map_rev[0]
                     if ahead or path_hits_dyn([(x, y)] + list(watch[1])):
@@ -606,9 +613,6 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                         for _ in range(6):
                             step()
                         return 'changed'
-            err = (math.atan2(dy, dx) - th + math.pi) % math.tau - math.pi
-            w = max(-1., min(1., 2. * err))
-            v = 0. if abs(err) > .45 else min(vmax, .6 * dd + .03)
             if v > 0 and st['tick'] % 3 == 0 and st.get('lidar') and clearance(True) < ESTOP_M:
                 drive(0., 0.)                                   # 벽·상자에 너무 가까움 → 멈추고 조금 물러나 다시 계획
                 st['estops'] += 1
@@ -771,14 +775,25 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             st['note'] = f"벽·상자에 닿음(감점 {st['collisions']}번)"
         COL['touch'] = d <= .01
 
+    NO_DYN = [False]
+
     def occupancy(skip=None):
         occ = static.copy()
         for it in S['items']:
             if it['state'] == 'floor' and it['name'] != skip:
                 q = item_center(it)
                 occ |= (X - q[0]) ** 2 + (Y - q[1]) ** 2 <= .22 ** 2
-        occ |= lidar_layer()
+        if not NO_DYN[0]:
+            occ |= lidar_layer()
         return occ
+
+    def free_without_dyn(plan):
+        """동적 상자 기억 층을 빼면 길이 있는가 = 길을 막은 것이 상자인가(아니면 벽·칸막이 때문에 원래 길이 없음)"""
+        NO_DYN[0] = True
+        try:
+            return plan() is not None
+        finally:
+            NO_DYN[0] = False
 
     def astar(frm, goal_mask, occ):
         s = cell(frm)
@@ -838,10 +853,14 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         lay = lidar_layer(shrink=True)
         if not lay.any() or len(pts) < 1:
             return False
+        x0, y0, _ = pose()
         for a, b in zip(pts, pts[1:] or pts):
             n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / .02))
             for t in np.linspace(0., 1., n + 1):
-                if lay[cell((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))]:
+                q = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                if math.hypot(q[0] - x0, q[1] - y0) <= .22:   # 로봇이 지금 서 있는 자리는 지나갈 수 있다(A*와 같은 반경)
+                    continue
+                if lay[cell(q)]:
                     return True
         return False
 
@@ -853,10 +872,12 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         px, py = x + .18 * math.cos(th), y + .18 * math.sin(th)
         return bool((((X - px) ** 2 + (Y - py) ** 2 <= .10 ** 2) & lay).any())
 
-    def wait_path(replan, max_s=20.):
-        """길이 동적 상자(라이다 기억 층)에 막혔으면 사라지기를 기다리며 다시 계획한다."""
-        if not DYN['known']:
+    def wait_path(replan, max_s=None):
+        """길이 동적 상자(라이다 기억 층)에 막혔으면 사라지기를 기다리며 다시 계획한다.
+        상자가 보이는 시간 + 사라진 뒤 기억하는 시간보다 길게 기다린다. 상자를 빼도 길이 없으면 기다리지 않는다."""
+        if not DYN['known'] or not free_without_dyn(replan):
             return None
+        max_s = max_s or dyn_wait_s()
         t = timeline.get_current_time()
         dlog('nav_wait')
         st['note'] = '길이 상자에 막혀 사라지기를 기다리는 중'
@@ -893,7 +914,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             if new is None:
                 new = wait_path(replan)
                 if new is None:
-                    st['blocked'] = True
+                    st['blocked'] = DYN['known'] and free_without_dyn(replan)
                     return False
             pts = new
         return False
@@ -903,7 +924,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         if pts is None:
             pts = wait_path(lambda: plan_to(point, skip))
             if pts is None:
-                st['blocked'] = DYN['known']
+                st['blocked'] = DYN['known'] and free_without_dyn(lambda: plan_to(point, skip))
                 return False
         return follow(pts, lambda: plan_to(point, skip))
 
@@ -974,6 +995,43 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
     def wrap(a):
         return (a + math.pi) % math.tau - math.pi
 
+    def spin(rate, stop=lambda: False, full=math.tau - .05):
+        """제자리에서 돈다. stop()이 참이 되거나 한 바퀴를 돌면 끝 → 돈 각도(rad).
+        돌지 못하면(차체가 벽에 걸림) 조금 앞(앞이 막혔으면 뒤)으로 옮겨 다시 돌고, 그래도 안 되면 시간 제한으로 끝낸다."""
+        turned, last = 0., pose()[2]
+        t0 = t_prog = timeline.get_current_time()
+        max_s, nudges = 2.5 * math.tau / abs(rate) + 6., 0
+        while turned < full and not stop():
+            now = timeline.get_current_time()
+            if now - t0 > max_s or (now - t_prog > 3. and nudges >= 2):
+                dlog('spin_stuck', turned_deg=round(math.degrees(turned)), waited_s=round(now - t0, 1))
+                break
+            if now - t_prog > 3.:
+                nudges += 1
+                dlog('spin_nudge', n=nudges, turned_deg=round(math.degrees(turned)))
+                if clearance(True) > ESTOP_M + .03:
+                    t1 = timeline.get_current_time()
+                    while timeline.get_current_time() - t1 < 1.5 and clearance(True) > ESTOP_M + .02:
+                        drive(.08, 0.)
+                        step()
+                    drive(0., 0.)
+                else:
+                    backoff(.08)
+                t_prog, last = timeline.get_current_time(), pose()[2]
+                continue
+            drive(0., rate)
+            step()
+            th = pose()[2]
+            d = abs(wrap(th - last))
+            turned += d
+            last = th
+            if d > 2e-3:
+                t_prog = now
+        drive(0., 0.)
+        for _ in range(6):
+            step()
+        return turned
+
     def wrist_sees(p, r_max=1.8):
         """손목 D435 시야(가로 ±35°, 1.8 m 안)에 있고 벽·수거함·상자에 가리지 않으면 True. 팔 기준 방향 = 차체 방향 + joint1."""
         x, y, th = pose()
@@ -994,18 +1052,13 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             st['caption'] = f'손목 카메라로 둘러보며 {KIND_KO[kind]} 찾는 중' + (' (관측 지점 옮김)' if rnd else '')
             arm_go(HP, HPI, OPEN, 6)
             dlog('wrist_scan', item=kind, round=rnd + 1)
-            turned, last = 0., pose()[2]
-            seen = wrist_sees(item_center(it))
-            while not seen and turned < math.tau - .05:
-                drive(0., rate)
-                step()
-                th = pose()[2]
-                turned += abs(wrap(th - last))
-                last = th
-                seen = wrist_sees(item_center(it))
-            drive(0., 0.)
-            for _ in range(6):
-                step()
+            flag = [wrist_sees(item_center(it))]
+
+            def seen_now():
+                flag[0] = flag[0] or wrist_sees(item_center(it))
+                return flag[0]
+            turned = spin(rate, seen_now)
+            seen = flag[0]
             if seen:
                 c = item_center(it)
                 it['kxy'] = (float(c[0]), float(c[1]))
@@ -1131,11 +1184,11 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                         break
             return best
         best = approach()
-        if best is None and DYN['known']:             # 동적 상자에 막혔으면 사라지기를 기다린다
+        if best is None and DYN['known'] and free_without_dyn(approach):   # 동적 상자에 막혔으면 사라지기를 기다린다
             t_w = timeline.get_current_time()
             dlog('nav_wait', why='pick_approach')
             st['note'] = '길이 상자에 막혀 사라지기를 기다리는 중'
-            while best is None and timeline.get_current_time() - t_w < 20.:
+            while best is None and timeline.get_current_time() - t_w < dyn_wait_s():
                 hold(1.)
                 best = approach()
             if best is None:
@@ -1538,16 +1591,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 dlog('found_box', box=k, xy_mm=[round((o[0] - ox) * 1000), round((o[1] - oy) * 1000)])
 
     def scan(full=False, rate=.7):
-        turned, last = 0., pose()[2]
-        while turned < math.tau - .05 and (full or len(found) < len(S['items'])):
-            drive(0., rate)
-            step()
-            th = pose()[2]
-            turned += abs((th - last + math.pi) % math.tau - math.pi)
-            last = th
-        drive(0., 0.)
-        for _ in range(6):
-            step()
+        spin(rate, stop=lambda: not full and len(found) >= len(S['items']))
 
     VIEWPOINTS = ((1.10, .45), (.95, 1.10), (.45, 1.15), (1.35, 1.10), (.70, 1.70), (1.45, 1.60), (.35, .40))
 
