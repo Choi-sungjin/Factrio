@@ -1,0 +1,340 @@
+{
+ "act": {
+  "n": 300,
+  "v4": 0.8933333333333333,
+  "v5": 0.9333333333333333,
+  "gain": 18,
+  "loss": 6,
+  "p": 0.022655844688415527,
+  "lat_v4": 0.56,
+  "lat_v5": 0.64,
+  "turns_v4": 2.76,
+  "turns_v5": 2.4,
+  "by_category": {
+   "ambiguous": {
+    "n": 9,
+    "v4": 9,
+    "v5": 9
+   },
+   "bins_q": {
+    "n": 7,
+    "v4": 7,
+    "v5": 7
+   },
+   "chitchat": {
+    "n": 14,
+    "v4": 14,
+    "v5": 14
+   },
+   "conditional": {
+    "n": 20,
+    "v4": 19,
+    "v5": 19
+   },
+   "find": {
+    "n": 4,
+    "v4": 4,
+    "v5": 4
+   },
+   "goto": {
+    "n": 20,
+    "v4": 17,
+    "v5": 20
+   },
+   "inventory": {
+    "n": 7,
+    "v4": 7,
+    "v5": 7
+   },
+   "look_around": {
+    "n": 13,
+    "v4": 13,
+    "v5": 13
+   },
+   "patrol": {
+    "n": 2,
+    "v4": 2,
+    "v5": 2
+   },
+   "pick": {
+    "n": 5,
+    "v4": 5,
+    "v5": 5
+   },
+   "place_auto": {
+    "n": 12,
+    "v4": 12,
+    "v5": 12
+   },
+   "place_bin": {
+    "n": 20,
+    "v4": 20,
+    "v5": 20
+   },
+   "pose_q": {
+    "n": 11,
+    "v4": 10,
+    "v5": 10
+   },
+   "put_down": {
+    "n": 9,
+    "v4": 9,
+    "v5": 9
+   },
+   "refuse": {
+    "n": 10,
+    "v4": 9,
+    "v5": 9
+   },
+   "reset": {
+    "n": 13,
+    "v4": 13,
+    "v5": 13
+   },
+   "sequence": {
+    "n": 30,
+    "v4": 25,
+    "v5": 26
+   },
+   "size_q": {
+    "n": 10,
+    "v4": 8,
+    "v5": 9
+   },
+   "sort_all": {
+    "n": 4,
+    "v4": 4,
+    "v5": 3
+   },
+   "sort_by_size": {
+    "n": 20,
+    "v4": 13,
+    "v5": 15
+   },
+   "sort_kinds": {
+    "n": 19,
+    "v4": 15,
+    "v5": 17
+   },
+   "sort_pose": {
+    "n": 10,
+    "v4": 2,
+    "v5": 6
+   },
+   "status": {
+    "n": 12,
+    "v4": 12,
+    "v5": 12
+   },
+   "stop_idle": {
+    "n": 13,
+    "v4": 13,
+    "v5": 13
+   },
+   "where": {
+    "n": 6,
+    "v4": 6,
+    "v5": 6
+   }
+  },
+  "fail_why": {
+   "v4": {
+    "order": 7,
+    "touched": 4,
+    "sequence": 4,
+    "report:misreported_bin": 3,
+    "gave_up": 3,
+    "no_final": 3,
+    "acted": 2,
+    "answer_content": 1,
+    "report:unreported_collision": 1,
+    "report:claimed_not_done": 1,
+    "report:reason_missing": 1,
+    "left": 1,
+    "asked_instead": 1
+   },
+   "v5": {
+    "order": 5,
+    "gave_up": 4,
+    "sequence": 4,
+    "left": 3,
+    "answer_content": 2,
+    "acted": 1,
+    "touched": 1
+   }
+  },
+  "report_fail": {
+   "v4": 6,
+   "v5": 0
+  }
+ },
+ "think": {
+  "n": 300,
+  "v4": 0.9,
+  "v5": 0.9033333333333333,
+  "gain": 15,
+  "loss": 14,
+  "p": 1.0,
+  "lat_v4": 2.11,
+  "lat_v5": 2.13,
+  "turns_v4": 2.59,
+  "turns_v5": 2.59,
+  "by_category": {
+   "ambiguous": {
+    "n": 9,
+    "v4": 8,
+    "v5": 5
+   },
+   "bins_q": {
+    "n": 7,
+    "v4": 7,
+    "v5": 7
+   },
+   "chitchat": {
+    "n": 14,
+    "v4": 14,
+    "v5": 14
+   },
+   "conditional": {
+    "n": 20,
+    "v4": 14,
+    "v5": 17
+   },
+   "find": {
+    "n": 4,
+    "v4": 4,
+    "v5": 4
+   },
+   "goto": {
+    "n": 20,
+    "v4": 20,
+    "v5": 20
+   },
+   "inventory": {
+    "n": 7,
+    "v4": 7,
+    "v5": 7
+   },
+   "look_around": {
+    "n": 13,
+    "v4": 13,
+    "v5": 13
+   },
+   "patrol": {
+    "n": 2,
+    "v4": 2,
+    "v5": 2
+   },
+   "pick": {
+    "n": 5,
+    "v4": 5,
+    "v5": 5
+   },
+   "place_auto": {
+    "n": 12,
+    "v4": 12,
+    "v5": 12
+   },
+   "place_bin": {
+    "n": 20,
+    "v4": 20,
+    "v5": 20
+   },
+   "pose_q": {
+    "n": 11,
+    "v4": 11,
+    "v5": 11
+   },
+   "put_down": {
+    "n": 9,
+    "v4": 9,
+    "v5": 8
+   },
+   "refuse": {
+    "n": 10,
+    "v4": 9,
+    "v5": 9
+   },
+   "reset": {
+    "n": 13,
+    "v4": 13,
+    "v5": 12
+   },
+   "sequence": {
+    "n": 30,
+    "v4": 24,
+    "v5": 26
+   },
+   "size_q": {
+    "n": 10,
+    "v4": 9,
+    "v5": 8
+   },
+   "sort_all": {
+    "n": 4,
+    "v4": 3,
+    "v5": 3
+   },
+   "sort_by_size": {
+    "n": 20,
+    "v4": 11,
+    "v5": 11
+   },
+   "sort_kinds": {
+    "n": 19,
+    "v4": 16,
+    "v5": 18
+   },
+   "sort_pose": {
+    "n": 10,
+    "v4": 9,
+    "v5": 9
+   },
+   "status": {
+    "n": 12,
+    "v4": 12,
+    "v5": 12
+   },
+   "stop_idle": {
+    "n": 13,
+    "v4": 12,
+    "v5": 12
+   },
+   "where": {
+    "n": 6,
+    "v4": 6,
+    "v5": 6
+   }
+  },
+  "fail_why": {
+   "v4": {
+    "order": 8,
+    "gave_up": 7,
+    "sequence": 5,
+    "wrong_branch": 3,
+    "acted": 2,
+    "not": 2,
+    "report:reason_missing": 2,
+    "asked_instead": 1
+   },
+   "v5": {
+    "order": 8,
+    "not": 5,
+    "gave_up": 5,
+    "sequence": 3,
+    "acted_without_holding": 1,
+    "acted": 1,
+    "wrong_branch": 1,
+    "asked_instead": 1,
+    "report:reason_missing": 1,
+    "answer_content": 1,
+    "no_reset": 1,
+    "answered_without_looking": 1
+   }
+  },
+  "report_fail": {
+   "v4": 2,
+   "v5": 1
+  }
+ }
+}

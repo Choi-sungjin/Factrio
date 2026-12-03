@@ -1,0 +1,67 @@
+턴 8731개(회차 3293) → 학습 8252 / 검증 479
+Loading weights:   0%|          | 0/338 [00:00<?, ?it/s]Loading weights: 100%|██████████| 338/338 [00:00<00:00, 18472.29it/s]
+이어 학습: /home/pasp1/factrio_brain/runs/student-brain-v4/adapter
+trainable params: 18,464,768 || all params: 1,562,179,072 || trainable%: 1.1820
+표본 16504개, 길이 중앙 671 / 최대 1519 토큰
+학습 전 검증(ACT) {'agree': 0.835, 'n': 200, 'ms': 852, 'by_do': {'answer': '62/74', 'ask': '2/2', 'find': '6/6', 'goto': '3/4', 'look_around': '4/4', 'patrol': '8/9', 'pick': '7/7', 'place': '14/16', 'reset': '2/2', 'scan_bins': '4/5', 'sort': '31/40', 'survey': '16/23', 'wait': '8/8'}}
+[transformers] `use_cache=True` is incompatible with gradient checkpointing. Setting `use_cache=False`.
+/home/pasp1/factrio_brain/code/train_brain.py:187: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+Consider using tensor.detach() first. (Triggered internally at /pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:836.)
+  run_loss += float(loss) * args.accum
+epoch 0 step 20/1032 loss 0.2311 mem_gb 5.20 경과 3.1분 남은 예상 156.5분
+epoch 0 step 40/1032 loss 0.2220 mem_gb 5.43 경과 6.1분 남은 예상 152.4분
+epoch 0 step 60/1032 loss 0.2172 mem_gb 5.43 경과 9.2분 남은 예상 149.2분
+epoch 0 step 80/1032 loss 0.2111 mem_gb 5.43 경과 12.3분 남은 예상 146.9분
+epoch 0 step 100/1032 loss 0.2063 mem_gb 5.43 경과 15.4분 남은 예상 143.6분
+epoch 0 step 120/1032 loss 0.2087 mem_gb 5.43 경과 18.5분 남은 예상 140.4분
+epoch 0 step 140/1032 loss 0.2075 mem_gb 5.43 경과 21.4분 남은 예상 136.3분
+epoch 0 step 160/1032 loss 0.2067 mem_gb 5.43 경과 24.5분 남은 예상 133.7분
+epoch 0 step 180/1032 loss 0.2055 mem_gb 5.43 경과 27.5분 남은 예상 130.1분
+epoch 0 step 200/1032 loss 0.2035 mem_gb 5.43 경과 30.6분 남은 예상 127.2분
+epoch 0 step 220/1032 loss 0.2021 mem_gb 5.43 경과 33.6분 남은 예상 124.1분
+epoch 0 step 240/1032 loss 0.2018 mem_gb 5.44 경과 36.7분 남은 예상 121.0분
+epoch 0 step 260/1032 loss 0.1992 mem_gb 5.44 경과 39.7분 남은 예상 118.0분
+epoch 0 step 280/1032 loss 0.1994 mem_gb 5.44 경과 42.7분 남은 예상 114.8분
+epoch 0 step 300/1032 loss 0.1978 mem_gb 5.52 경과 45.8분 남은 예상 111.7분
+epoch 0 step 320/1032 loss 0.1973 mem_gb 5.52 경과 48.9분 남은 예상 108.9분
+epoch 0 step 340/1032 loss 0.1965 mem_gb 5.52 경과 52.0분 남은 예상 105.9분
+epoch 0 step 360/1032 loss 0.1955 mem_gb 5.52 경과 55.1분 남은 예상 102.9분
+epoch 0 step 380/1032 loss 0.1941 mem_gb 5.52 경과 58.1분 남은 예상 99.6분
+epoch 0 step 400/1032 loss 0.1930 mem_gb 5.52 경과 61.1분 남은 예상 96.5분
+epoch 0 step 420/1032 loss 0.1925 mem_gb 5.52 경과 64.1분 남은 예상 93.4분
+epoch 0 step 440/1032 loss 0.1905 mem_gb 5.52 경과 67.1분 남은 예상 90.3분
+epoch 0 step 460/1032 loss 0.1894 mem_gb 5.52 경과 70.1분 남은 예상 87.2분
+epoch 0 step 480/1032 loss 0.1879 mem_gb 5.52 경과 73.1분 남은 예상 84.0분
+epoch 0 step 500/1032 loss 0.1872 mem_gb 5.52 경과 76.1분 남은 예상 80.9분
+epoch 0 step 520/1032 loss 0.1864 mem_gb 5.52 경과 79.1분 남은 예상 77.9분
+epoch 0 step 540/1032 loss 0.1855 mem_gb 5.52 경과 82.2분 남은 예상 74.9분
+epoch 0 step 560/1032 loss 0.1848 mem_gb 5.52 경과 85.3분 남은 예상 71.9분
+epoch 0 step 580/1032 loss 0.1841 mem_gb 5.52 경과 88.3분 남은 예상 68.8분
+epoch 0 step 600/1032 loss 0.1836 mem_gb 5.52 경과 91.4분 남은 예상 65.8분
+epoch 0 step 620/1032 loss 0.1824 mem_gb 5.53 경과 94.5분 남은 예상 62.8분
+epoch 0 step 640/1032 loss 0.1818 mem_gb 5.53 경과 97.5분 남은 예상 59.7분
+epoch 0 step 660/1032 loss 0.1811 mem_gb 5.53 경과 100.6분 남은 예상 56.7분
+epoch 0 step 680/1032 loss 0.1801 mem_gb 5.53 경과 103.7분 남은 예상 53.7분
+epoch 0 step 700/1032 loss 0.1791 mem_gb 5.53 경과 106.7분 남은 예상 50.6분
+epoch 0 step 720/1032 loss 0.1788 mem_gb 5.53 경과 109.8분 남은 예상 47.6분
+epoch 0 step 740/1032 loss 0.1782 mem_gb 5.53 경과 112.9분 남은 예상 44.5분
+epoch 0 step 760/1032 loss 0.1774 mem_gb 5.53 경과 116.0분 남은 예상 41.5분
+epoch 0 step 780/1032 loss 0.1768 mem_gb 5.53 경과 119.1분 남은 예상 38.5분
+epoch 0 step 800/1032 loss 0.1762 mem_gb 5.53 경과 122.2분 남은 예상 35.4분
+epoch 0 step 820/1032 loss 0.1755 mem_gb 5.53 경과 125.3분 남은 예상 32.4분
+epoch 0 step 840/1032 loss 0.1754 mem_gb 5.53 경과 128.2분 남은 예상 29.3분
+epoch 0 step 860/1032 loss 0.1746 mem_gb 5.53 경과 131.3분 남은 예상 26.3분
+epoch 0 step 880/1032 loss 0.1741 mem_gb 5.53 경과 134.3분 남은 예상 23.2분
+epoch 0 step 900/1032 loss 0.1735 mem_gb 5.53 경과 137.3분 남은 예상 20.1분
+epoch 0 step 920/1032 loss 0.1733 mem_gb 5.53 경과 140.4분 남은 예상 17.1분
+epoch 0 step 940/1032 loss 0.1728 mem_gb 5.53 경과 143.4분 남은 예상 14.0분
+epoch 0 step 960/1032 loss 0.1725 mem_gb 5.53 경과 146.4분 남은 예상 11.0분
+epoch 0 step 980/1032 loss 0.1722 mem_gb 5.53 경과 149.4분 남은 예상 7.9분
+epoch 0 step 1000/1032 loss 0.1717 mem_gb 5.53 경과 152.4분 남은 예상 4.9분
+epoch 0 step 1020/1032 loss 0.1714 mem_gb 5.53 경과 155.5분 남은 예상 1.8분
+검증(ACT) {'epoch': 0, 'train_loss': 0.17129772955039663, 'agree': 0.9275, 'n': 400, 'ms': 913, 'by_do': {'answer': '139/142', 'ask': '5/5', 'find': '8/9', 'goto': '11/11', 'look_around': '9/10', 'patrol': '14/16', 'pick': '18/19', 'place': '25/29', 'reset': '2/2', 'scan_bins': '13/14', 'sort': '66/77', 'survey': '45/50', 'wait': '16/16'}}
+/home/pasp1/factrio_brain/.venv/lib/python3.12/site-packages/peft/utils/save_and_load.py:364: UserWarning: Could not find a config file in Qwen/Qwen2.5-1.5B-Instruct - will assume that the vocabulary was not modified.
+  warnings.warn(
+검증(THINK, 80개) {'agree': 0.925, 'n': 80, 'ms': 2163, 'by_do': {'answer': '32/35', 'ask': '1/1', 'find': '3/3', 'goto': '1/1', 'look_around': '1/1', 'patrol': '2/2', 'pick': '4/5', 'place': '3/3', 'reset': '1/1', 'scan_bins': '0/1', 'sort': '13/14', 'survey': '11/11', 'wait': '2/2'}}
+완료 /home/pasp1/factrio_brain/runs/student-brain-v5/adapter 최고 일치율 0.9275
+exit 0
