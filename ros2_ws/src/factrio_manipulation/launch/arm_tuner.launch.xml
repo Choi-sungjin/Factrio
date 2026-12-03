@@ -1,0 +1,23 @@
+<launch>
+  <arg name="jog_config_file" default="$(find-pkg-share factrio_manipulation)/config/jog.yaml"/>
+  <arg name="tuner_config_file" default="$(find-pkg-share factrio_manipulation)/config/arm_tuner.yaml"/>
+  <arg name="start_pose" default="standby"/>
+  <arg name="target_pose" default="look"/>
+  <arg name="durations_s" default="[4.2, 3.0, 2.0, 1.5, 1.0, 0.7]"/>
+  <arg name="log_dir" default="logs"/>
+  <arg name="csv_path" default="logs/arm_tune_latest.csv"/>
+  <arg name="summary_yaml_path" default="logs/arm_tune_summary_latest.yaml"/>
+  <arg name="apply_to_jog" default="false"/>
+
+  <node pkg="factrio_manipulation" exec="arm_speed_tuner_node" name="arm_speed_tuner_node" output="screen">
+    <param from="$(var tuner_config_file)"/>
+    <param name="start_pose" value="$(var start_pose)"/>
+    <param name="target_pose" value="$(var target_pose)"/>
+    <param name="durations_s" value="$(var durations_s)"/>
+    <param name="log_dir" value="$(var log_dir)"/>
+    <param name="csv_path" value="$(var csv_path)"/>
+    <param name="summary_yaml_path" value="$(var summary_yaml_path)"/>
+    <param name="apply_to_jog" value="$(var apply_to_jog)"/>
+    <param name="jog_yaml_path" value="$(var jog_config_file)"/>
+  </node>
+</launch>

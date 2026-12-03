@@ -1,7 +1,9 @@
 <launch>
   <!-- pick_node on the PC; needs move_group (scripts/moveit.sh) running. -->
+  <arg name="hold_at_grasp_s" default="0.0"/>
   <node pkg="factrio_manipulation" exec="pick_node" name="pick_node" output="screen">
     <param from="$(find-pkg-share factrio_manipulation)/config/pick.yaml"/>
+    <param name="hold_at_grasp_s" value="$(var hold_at_grasp_s)"/>
     <param name="robot_description" type="str"
            value="$(command 'xacro $(find-pkg-share factrio_description)/urdf/turtlebot3_manipulation.urdf.xacro')"/>
     <param name="robot_description_semantic" type="str"

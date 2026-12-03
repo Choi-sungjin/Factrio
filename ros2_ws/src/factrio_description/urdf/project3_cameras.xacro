@@ -8,7 +8,7 @@
        - Bracket vertical span in base_link: z = 0.0550 .. 0.0825 m (8.5 mm above Deck 2 top at z = 0.0465 m)
        - Optical center in base_link: xyz = (0.0760, 0.0000, 0.0708) m
     2. Eye-in-Hand RealSense D435 (`wrist_bracket` + `camera_*` on `link5`):
-       Matches SpartaPA/waffle-mpx-lyrical R6 wrist bracket (`project3_wrist.stl` + `project3_hardware.stl`),
+       Uses the PLA body of the SpartaPA/waffle-mpx-lyrical R6 wrist bracket (`project3_wrist.stl`),
        tilted 30 deg downward (pitch = pi/6 = 0.523598776 rad) in `link5` frame.
   -->
   <xacro:macro name="project3_cameras"
@@ -33,7 +33,7 @@
       <collision>
         <origin xyz="-0.0115 0.011 0.01105" rpy="0 0 0"/>
         <geometry>
-          <box size="0.033 0.028 0.0275"/>
+          <box size="0.0285 0.028 0.026"/>
         </geometry>
       </collision>
 
@@ -69,7 +69,7 @@
     </joint>
 
     <link name="${prefix}wrist_bracket">
-      <!-- All-white PLA wrist bracket + 4 steel bolts via multi-material OBJ+MTL -->
+      <!-- White PLA wrist bracket -->
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
@@ -81,12 +81,6 @@
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
           <mesh filename="package://factrio_description/meshes/mount/project3_wrist.stl" scale="0.001 0.001 0.001"/>
-        </geometry>
-      </collision>
-      <collision>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <geometry>
-          <mesh filename="package://factrio_description/meshes/mount/project3_hardware.stl" scale="0.001 0.001 0.001"/>
         </geometry>
       </collision>
 
