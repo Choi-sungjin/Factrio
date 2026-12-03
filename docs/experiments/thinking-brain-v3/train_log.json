@@ -1,0 +1,61 @@
+{
+  "args": {
+    "out": "/home/pasp1/factrio_brain/runs/student-brain-v3",
+    "runs": "['/home/pasp1/factrio_brain/runs/teacher-sol-v3', '/home/pasp1/factrio_brain/runs/teacher-sol-v3b', '/home/pasp1/factrio_brain/runs/teacher-sol-v3a', '/home/pasp1/factrio_brain/runs/teacher-sol-1800-noretry:0.5', '/home/pasp1/factrio_brain/runs/teacher-sol-lying-noretry:0.5', '/home/pasp1/factrio_brain/runs/onpolicy-think-r1-noretry:0.5']",
+    "init": "/home/pasp1/factrio_brain/runs/student-brain-v2/adapter",
+    "epochs": "1",
+    "lr": "0.0001",
+    "r": "16",
+    "batch": "2",
+    "accum": "8",
+    "val_frac": "0.05",
+    "max_len": "2048",
+    "think_weight": "1.0",
+    "seed": "0"
+  },
+  "n_train": 7446,
+  "n_val": 448,
+  "epochs": [
+    {
+      "epoch": 0,
+      "train_loss": 0.17702241716280429,
+      "agree": 0.91,
+      "n": 400,
+      "ms": 825,
+      "by_do": {
+        "answer": "159/165",
+        "ask": "5/5",
+        "find": "20/20",
+        "goto": "14/19",
+        "look_around": "6/7",
+        "patrol": "19/21",
+        "pick": "24/25",
+        "place": "31/34",
+        "reset": "4/4",
+        "sort": "37/46",
+        "survey": "30/39",
+        "wait": "15/15"
+      }
+    }
+  ],
+  "think_val": {
+    "agree": 0.825,
+    "n": 80,
+    "ms": 1880,
+    "by_do": {
+      "answer": "32/34",
+      "ask": "0/1",
+      "find": "1/1",
+      "goto": "4/7",
+      "look_around": "2/4",
+      "patrol": "4/4",
+      "pick": "5/5",
+      "place": "2/4",
+      "reset": "1/1",
+      "sort": "4/6",
+      "survey": "8/9",
+      "wait": "3/4"
+    }
+  },
+  "best_agree": 0.91
+}

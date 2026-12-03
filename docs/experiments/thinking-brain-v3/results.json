@@ -1,0 +1,331 @@
+{
+ "act": {
+  "v2": {
+   "success": 0.8666666666666667,
+   "latency_median_s": 0.47,
+   "mean_turns": 2.88
+  },
+  "v3": {
+   "success": 0.9166666666666666,
+   "latency_median_s": 0.57,
+   "mean_turns": 2.95
+  },
+  "newly_ok": 21,
+  "newly_fail": 6,
+  "mcnemar_p": 0.00592,
+  "categories": {
+   "ambiguous": {
+    "n": 7,
+    "v2": 5,
+    "v3": 5
+   },
+   "bins_q": {
+    "n": 10,
+    "v2": 9,
+    "v3": 10
+   },
+   "chitchat": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "conditional": {
+    "n": 28,
+    "v2": 19,
+    "v3": 24
+   },
+   "find": {
+    "n": 10,
+    "v2": 7,
+    "v3": 9
+   },
+   "goto": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "inventory": {
+    "n": 20,
+    "v2": 18,
+    "v3": 18
+   },
+   "look_around": {
+    "n": 10,
+    "v2": 9,
+    "v3": 10
+   },
+   "patrol": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "pick": {
+    "n": 10,
+    "v2": 8,
+    "v3": 10
+   },
+   "place_auto": {
+    "n": 10,
+    "v2": 9,
+    "v3": 9
+   },
+   "place_bin": {
+    "n": 10,
+    "v2": 9,
+    "v3": 10
+   },
+   "put_down": {
+    "n": 8,
+    "v2": 8,
+    "v3": 8
+   },
+   "refuse": {
+    "n": 9,
+    "v2": 8,
+    "v3": 9
+   },
+   "reset": {
+    "n": 9,
+    "v2": 8,
+    "v3": 9
+   },
+   "sequence": {
+    "n": 49,
+    "v2": 41,
+    "v3": 45
+   },
+   "size_q": {
+    "n": 10,
+    "v2": 9,
+    "v3": 10
+   },
+   "sort_all": {
+    "n": 10,
+    "v2": 9,
+    "v3": 7
+   },
+   "sort_by_size": {
+    "n": 20,
+    "v2": 15,
+    "v3": 13
+   },
+   "sort_kinds": {
+    "n": 10,
+    "v2": 9,
+    "v3": 9
+   },
+   "status": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "stop_idle": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "where": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   }
+  },
+  "fail_why_v2": {
+   "sequence": 6,
+   "gave_up_can": 6,
+   "gave_up_carton": 5,
+   "wrong_branch_present": 4,
+   "no_find": 3,
+   "order": 3,
+   "wrong_branch_absent": 3,
+   "answered_without_looking": 2,
+   "not_ask": 2,
+   "acted": 1,
+   "answer_content": 1,
+   "asked_instead": 1,
+   "no_look": 1,
+   "no_reset": 1,
+   "gave_up_bottle": 1
+  },
+  "fail_why_v3": {
+   "order": 6,
+   "wrong_branch_present": 4,
+   "sequence": 4,
+   "no_final": 3,
+   "answered_without_looking": 2,
+   "not_ask": 2,
+   "no_find": 1,
+   "gave_up_can": 1,
+   "asked_instead": 1,
+   "gave_up_carton": 1
+  }
+ },
+ "think": {
+  "v2": {
+   "success": 0.8066666666666666,
+   "latency_median_s": 1.88,
+   "mean_turns": 2.92
+  },
+  "v3": {
+   "success": 0.89,
+   "latency_median_s": 1.93,
+   "mean_turns": 2.96
+  },
+  "newly_ok": 33,
+  "newly_fail": 8,
+  "mcnemar_p": 0.00011,
+  "categories": {
+   "ambiguous": {
+    "n": 7,
+    "v2": 4,
+    "v3": 4
+   },
+   "bins_q": {
+    "n": 10,
+    "v2": 9,
+    "v3": 9
+   },
+   "chitchat": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "conditional": {
+    "n": 28,
+    "v2": 16,
+    "v3": 22
+   },
+   "find": {
+    "n": 10,
+    "v2": 8,
+    "v3": 10
+   },
+   "goto": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "inventory": {
+    "n": 20,
+    "v2": 17,
+    "v3": 16
+   },
+   "look_around": {
+    "n": 10,
+    "v2": 9,
+    "v3": 10
+   },
+   "patrol": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "pick": {
+    "n": 10,
+    "v2": 8,
+    "v3": 10
+   },
+   "place_auto": {
+    "n": 10,
+    "v2": 9,
+    "v3": 8
+   },
+   "place_bin": {
+    "n": 10,
+    "v2": 9,
+    "v3": 10
+   },
+   "put_down": {
+    "n": 8,
+    "v2": 8,
+    "v3": 8
+   },
+   "refuse": {
+    "n": 9,
+    "v2": 8,
+    "v3": 7
+   },
+   "reset": {
+    "n": 9,
+    "v2": 8,
+    "v3": 8
+   },
+   "sequence": {
+    "n": 49,
+    "v2": 34,
+    "v3": 44
+   },
+   "size_q": {
+    "n": 10,
+    "v2": 9,
+    "v3": 10
+   },
+   "sort_all": {
+    "n": 10,
+    "v2": 7,
+    "v3": 8
+   },
+   "sort_by_size": {
+    "n": 20,
+    "v2": 12,
+    "v3": 14
+   },
+   "sort_kinds": {
+    "n": 10,
+    "v2": 7,
+    "v3": 10
+   },
+   "status": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   },
+   "stop_idle": {
+    "n": 10,
+    "v2": 10,
+    "v3": 9
+   },
+   "where": {
+    "n": 10,
+    "v2": 10,
+    "v3": 10
+   }
+  },
+  "fail_why_v2": {
+   "gave_up_carton": 10,
+   "sequence": 10,
+   "gave_up_can": 8,
+   "wrong_branch_present": 6,
+   "order": 5,
+   "gave_up_bottle": 3,
+   "not_ask": 3,
+   "no_find": 2,
+   "wrong_branch_absent": 2,
+   "answer_missing_can,bottle,carton": 1,
+   "answered_without_looking": 1,
+   "acted": 1,
+   "answer_content": 1,
+   "left_can,bottle": 1,
+   "acted_without_holding": 1,
+   "no_look": 1,
+   "no_reset": 1,
+   "unwanted_reset": 1
+  },
+  "fail_why_v3": {
+   "wrong_branch_present": 5,
+   "order": 5,
+   "sequence": 4,
+   "acted": 3,
+   "not_ask": 3,
+   "answered_without_looking": 2,
+   "answer_missing_can,bottle,carton": 2,
+   "gave_up_can": 2,
+   "acted_without_holding": 2,
+   "no_final": 1,
+   "no_reset": 1,
+   "not_answer": 1,
+   "gave_up_bottle": 1,
+   "wrong_branch_absent": 1
+  }
+ }
+}

@@ -159,7 +159,7 @@ def random_layout(seed, ox, oy, start, walls, bins, kinds, n_obst=2, lying=None)
         d = min(float(rect_dist(px, py, cx, cy, 0., hx, hy)) for cx, cy, hx, hy in walls)
         return min(d, min(float(rect_dist(px, py, b['x'], b['y'], 0., .125, .10)) for b in bins.values()))
 
-    def in_bin_zone(px, py):
+    def in_bin_zone(px, py):     # 수거함 앞(수거함 위치를 따라감)
         return (py - oy) > 1.40 and any(abs(px - b['x']) < .32 for b in bins.values())
 
     for attempt in range(400):
@@ -314,6 +314,24 @@ def prepare(stage, layout_data, set_key, base_path, urdf_path, props_cfg_path, l
     cfg = json.loads(Path(props_cfg_path).read_text())
     S['bins'] = {b['tag_id']: dict(x=ox + b['xy_mm'][0] / 1000., y=oy + b['xy_mm'][1] / 1000., name=b['name'],
                                    kind={v: k for k, v in KIND_BINTYPE.items()}[b['bin_type']]) for b in cfg['bins']}
+    if getattr(args, 'bin_random', False):
+        # 12시 방향(북쪽 벽 앞)에 그대로 두고 좌우 위치·간격만 무작위. 순서(캔·페트병·종이팩)는 유지.
+        # 가운데 x 0.20~1.25 m: 동쪽 칸막이(y 1.468, x 1.475~) 근처는 수거함 앞 접근 자리가 막혀 비운다.
+        brng = np.random.default_rng((args.seed or 0) + 2468)
+        tags = sorted(S['bins'], key=lambda t: S['bins'][t]['x'])
+        W, GAP, LO, HI = .243, .03, .20 - .1215, 1.25 + .1215
+        slack = (HI - LO) - len(tags) * W - (len(tags) - 1) * GAP
+        parts = brng.dirichlet(np.ones(len(tags) + 1)) * slack
+        x = LO + parts[0]
+        for k, t in enumerate(tags):
+            cx = x + W / 2
+            S['bins'][t]['x'] = ox + cx
+            prim = stage.GetPrimAtPath(f"/World/MissionProps/{set_key}/Bins/{S['bins'][t]['name']}")
+            op = UsdGeom.Xformable(prim).GetOrderedXformOps()[0]
+            v = op.Get()
+            op.Set(Gf.Vec3d(ox + cx, v[1], v[2]))
+            x += W + GAP + parts[k + 1]
+        print('[mission] bins', json.dumps({t: round((S['bins'][t]['x'] - ox) * 1000) for t in tags}), flush=True)
     S['boxes'] = [(b['center'][0], b['center'][1], b['size'][0] / 2, b['size'][1] / 2) for b in layout_data['collision_boxes']]
     S['start'] = tuple(layout_data['sets'][set_key]['spawn_poses_sim_m_deg']['start'][:2])
     S['obstacles'], S['layout'] = [], None
@@ -751,6 +769,8 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
     def arm_grip(g, n=6):
         p, pitch = last[0]
         q = solve(p, pitch)
+        if q is None:                       # 그 자세에 IK 해가 없으면 지금 관절 그대로 쥔다(집기 실패로 이어지면 다시 계획해 재시도)
+            q = joints()[:4]
         for _ in range(n * UPD):
             arm_set(q, g)
             step()
@@ -771,7 +791,33 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         c = item_center(it)
         return c[:2], grasp_of(it), None
 
-    def pick(it):
+    PICK_WHY_KO = {'pick_failed': '잡다가 놓침', 'no_path': '다가갈 경로가 안 나옴', 'blocked': '길이 상자에 막힘'}
+
+    def pick(it, max_tries=3):
+        """집기. 잡다가 놓치거나 다가갈 경로가 안 나오거나 상자에 막히면, 물체를 다시 보고 다른 방향·출발점으로
+        경로를 다시 계획해 max_tries번까지 다시 잡는다. → dict(ok, why, attempts, …)"""
+        used, last = [], None
+        for k in range(max_tries):
+            if k:
+                why = last.get('why')
+                dlog('pick_retry', item=it['kind'], attempt=k + 1, why=why)
+                st['note'] = f"{KIND_KO[it['kind']]} 집기 {k}번째 실패({PICK_WHY_KO.get(why, why)}) → 다시 보고 경로를 다시 계획"
+                if why in ('pick_failed', 'no_path'):      # 출발점을 바꾸고 물체를 다시 본다
+                    backoff(.2 if why == 'pick_failed' else .12)
+                    arm_go(HP, HPI, OPEN, 6)
+                hold(.5)
+                if it['state'] != 'floor':
+                    break
+            r = pick_once(it, k, used)
+            r['attempts'] = k + 1
+            if r['ok']:
+                return r
+            if r.get('dir') is not None:
+                used.append(r['dir'])
+            last = r
+        return last
+
+    def pick_once(it, attempt=0, used=()):
         kind = it['kind']
         c, G, ldirs = grasp_target(it)
         it['G'] = G
@@ -783,20 +829,29 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             dirs = [(math.cos(yaw + k * math.pi / 2), math.sin(yaw + k * math.pi / 2)) for k in range(4)]
         else:
             dirs = [(math.cos(a), math.sin(a)) for a in np.linspace(0, math.tau, 16, endpoint=False)]
+        # 다시 시도할 때: 대기 거리를 바꿔 보고, 앞서 실패한 방향은 비용을 더 매겨 다른 방향을 먼저 고른다
+        pres = (PRE,) if attempt == 0 else (PRE, PRE + .08, PRE - .06)
+
         def approach():
             occ = occupancy(skip=it['name'])
             best = None
             for d in dirs:
-                pre = (c[0] + d[0] * PRE, c[1] + d[1] * PRE)
                 fin = (c[0] + d[0] * G['stand'], c[1] + d[1] * G['stand'])
-                if occ[cell(pre)] or static[cell(fin)]:
+                if static[cell(fin)]:
                     continue
-                mask = (X - pre[0]) ** 2 + (Y - pre[1]) ** 2 <= .05 ** 2
-                pts, cost = astar(pose()[:2], mask, occ)
-                if pts:
-                    pts[-1] = tuple(pre)
-                if pts is not None and (best is None or cost < best[0]):
-                    best = (cost, pts, d, pre, fin)
+                pen = 25. * sum(1 for u in used if d[0] * u[0] + d[1] * u[1] > .9)    # 격자 칸(4 cm) 단위, 약 1 m
+                for pd in pres:
+                    pre = (c[0] + d[0] * pd, c[1] + d[1] * pd)
+                    if occ[cell(pre)]:
+                        continue
+                    mask = (X - pre[0]) ** 2 + (Y - pre[1]) ** 2 <= .05 ** 2
+                    pts, cost = astar(pose()[:2], mask, occ)
+                    if pts:
+                        pts[-1] = tuple(pre)
+                    if pts is not None and (best is None or cost + pen < best[0]):
+                        best = (cost + pen, pts, d, pre, fin)
+                    if pts is not None:
+                        break
             return best
         best = approach()
         if best is None and DYN['known']:             # 동적 상자에 막혔으면 사라지기를 기다린다
@@ -810,13 +865,14 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 dlog('nav_blocked', why='pick_approach')
                 return dict(ok=False, why='blocked')
         if best is None:
-            return dict(ok=False, why='no_approach')
+            dlog('no_path', why='pick_approach', attempt=attempt + 1)
+            return dict(ok=False, why='no_path')
         _, pts, d, pre, fin = best
         st['caption'] = f"{KIND_KO[kind]} 쪽으로 이동"
         arm_go(HP, HPI, OPEN, 10)
         pre_pt, skip_name = pre, it['name']
         if not follow(pts, lambda: plan_to(pre_pt, skip_name)):
-            return dict(ok=False, why='blocked' if st.get('blocked') else 'nav_fail')
+            return dict(ok=False, why='blocked' if st.get('blocked') else 'no_path', dir=d)
         face(math.atan2(c[1] - pre[1], c[0] - pre[0]))
         st['caption'] = f"{KIND_KO[kind]} 앞으로 다가감"
         go(fin, .012, vmax=.08)
@@ -840,7 +896,8 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         else:
             arm_go((pb[0], pb[1], G['z'] + .08), G['pitch'], OPEN, 6)
             arm_go(HP, HPI, OPEN, 10)
-        return dict(ok=held, **rec)
+            rec['why'] = 'pick_failed'
+        return dict(ok=held, dir=d, **rec)
 
     # ---------- 놓기
     def place(it, tag):
@@ -934,8 +991,22 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 break
         loose = [item_center(it)[:2] for it in S["items"] if it["state"] != "bin"]
         hx, hy = DYN_SIZE[0] / 2, DYN_SIZE[1] / 2
-        for _ in range(50):
-            x, y, yaw = ox + dyn_rng.uniform(.15, 1.71), oy + dyn_rng.uniform(.15, 2.05), float(dyn_rng.uniform(0, math.pi))
+        # 앞길 후보: 로봇이 가려는 경로의 1.2~2.0 m 앞(앞 0.8 m 구간에서 0.30 m 넘게 떨어지게), 진행 방향을 가로질러
+        ahead, acc = [], 0.
+        for a, b in zip(path, path[1:]):
+            seg = math.hypot(b[0] - a[0], b[1] - a[1])
+            for t in np.linspace(0., 1., max(2, int(seg / .05) + 1)):
+                if 1.2 <= acc + t * seg <= 2.0:
+                    ahead.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, math.atan2(b[1] - a[1], b[0] - a[0])))
+            acc += seg
+        on_path = bool(ahead) and dyn_rng.random() < getattr(args, 'dyn_on_path', 0.)
+        for k_try in range(80):
+            if on_path and k_try < 40:
+                px_, py_, hd = ahead[int(dyn_rng.integers(len(ahead)))]
+                x, y = px_ + dyn_rng.normal(0, .04), py_ + dyn_rng.normal(0, .04)
+                yaw = hd + float(dyn_rng.normal(0, .15))
+            else:
+                x, y, yaw = ox + dyn_rng.uniform(.15, 1.71), oy + dyn_rng.uniform(.15, 2.05), float(dyn_rng.uniform(0, math.pi))
             rect = (x, y, yaw, hx, hy)
             c, s_ = math.cos(yaw), math.sin(yaw)
             edge = [(x + a * c - b * s_, y + a * s_ + b * c)
@@ -955,7 +1026,8 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             d_item = min((float(rect_dist(p[0], p[1], *rect)) for p in loose), default=9.)
             if d_item < .25:
                 continue
-            return rect, dict(robot=round(d_robot, 3), path=round(d_path, 3), item=round(d_item, 3), wall=round(d_wall, 3))
+            return rect, dict(robot=round(d_robot, 3), path=round(d_path, 3), item=round(d_item, 3), wall=round(d_wall, 3),
+                              on_path=bool(on_path and k_try < 40))
         return None, None
 
     def dyn_los(px, py):
@@ -974,7 +1046,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             return
         t = timeline.get_current_time()
         if DYN['t_next'] is None:
-            DYN['t_next'] = t + args.dyn_every
+            DYN['t_next'] = t + getattr(args, 'dyn_first', args.dyn_every)
         if not DYN['present'] and t >= DYN['t_next']:
             DYN['t_next'] = t + args.dyn_every
             if args.dyn_p > 0 and dyn_rng.random() < args.dyn_p:
@@ -1104,6 +1176,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             return sc
 
         remaining, close_ids, history, res = set(percep.items), set(), [], []
+        tries_now, att_now = {}, {}                    # 이번 분리수거 안에서 물체별 pick 호출 수·실제 시도 수
         t_start = timeline.get_current_time()
         for n_dec in range(16):
             if not remaining or timeline.get_current_time() - t_start > args.mission_max_s:
@@ -1167,19 +1240,17 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 continue
             tag = PLANNER_TAG.get(dec.get('bin_tag')) or PLANNER_TAG[{'can': 1, 'bottle': 2, 'carton': 3}.get(mat, 1)]
             it['tries'] = it.get('tries', 0) + 1
+            tries_now[n] = tries_now.get(n, 0) + 1
             pr = pick(it)
-            dlog('pick', item=it['kind'], tries=it['tries'], **pr)
-            if not pr['ok'] and pr.get('why') == 'blocked':      # 상자가 길을 막음: 이 물체는 두고 두뇌에 알린다
-                remaining.discard(n)
-                history.append(dict(event='pick_failed', item_id=n, tries=it['tries']))
-                res.append(dict(kind=it['kind'], result='blocked'))
-                continue
+            att_now[n] = att_now.get(n, 0) + pr.get('attempts', 1)
+            dlog('pick', item=it['kind'], tries=it['tries'], **{k: v for k, v in pr.items() if k != 'dir'})
             if not pr['ok']:
+                # pick 안에서 이미 경로를 다시 계획해 3번 시도했다. 이 분리수거 안에서 한 번 더(다른 물체를 먼저 할 수 있게) 기회를 주고,
+                # 그래도 안 되면 이유와 시도 횟수를 두뇌에 알린다(두뇌가 기다리거나 출발점을 바꿔 다시 시킬 수 있음).
                 history.append(dict(event='pick_failed', item_id=n, tries=it['tries']))
-                backoff(.2)
-                if it['tries'] >= 3:
+                if tries_now[n] >= 2:
                     remaining.discard(n)
-                    res.append(dict(kind=it['kind'], result='pick_failed'))
+                    res.append(dict(kind=it['kind'], result=pr.get('why') or 'pick_failed', attempts=att_now[n]))
                 continue
             pl = place(it, tag)
             hold(1.)
@@ -1190,7 +1261,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             dlog('place', item=it['kind'], target_tag=tag, landed_tag=got, result=it['result'], **pl)
             st['caption'] = f"{KIND_KO[it['kind']]}: " + {'correct': '맞는 수거함에 들어감', 'wrong_bin': '다른 수거함에 들어감',
                                                          'dropped': '수거함 밖으로 떨어짐', 'place_failed': '수거함까지 못 감'}[it['result']]
-            res.append(dict(kind=it['kind'], judged=mat, result=it['result'], target_tag=tag, landed_tag=got))
+            res.append(dict(kind=it['kind'], judged=mat, result=it['result'], target_tag=tag, landed_tag=got, attempts=att_now.get(n, 1)))
             hold(1.5)
             remaining.discard(n)
             history.append(dict(event='placed', item_id=n, bin_tag=dec.get('bin_tag'), dropped_before_bin=it['result'] == 'dropped'))
