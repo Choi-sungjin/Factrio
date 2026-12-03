@@ -1,0 +1,63 @@
+{
+  "args": {
+    "out": "/home/pasp1/factrio_brain/runs/student-brain-v5",
+    "runs": "['/home/pasp1/factrio_brain/runs/teacher-v5', '/home/pasp1/factrio_brain/runs/teacher-v5-bins', '/home/pasp1/factrio_brain/runs/teacher-v5-focus', '/home/pasp1/factrio_brain/runs/teacher-v5-pilot']",
+    "init": "/home/pasp1/factrio_brain/runs/student-brain-v4/adapter",
+    "epochs": "1",
+    "lr": "0.0001",
+    "r": "16",
+    "batch": "2",
+    "accum": "8",
+    "val_frac": "0.05",
+    "max_len": "2048",
+    "think_weight": "1.0",
+    "seed": "0"
+  },
+  "n_train": 8252,
+  "n_val": 479,
+  "epochs": [
+    {
+      "epoch": 0,
+      "train_loss": 0.17129772955039663,
+      "agree": 0.9275,
+      "n": 400,
+      "ms": 913,
+      "by_do": {
+        "answer": "139/142",
+        "ask": "5/5",
+        "find": "8/9",
+        "goto": "11/11",
+        "look_around": "9/10",
+        "patrol": "14/16",
+        "pick": "18/19",
+        "place": "25/29",
+        "reset": "2/2",
+        "scan_bins": "13/14",
+        "sort": "66/77",
+        "survey": "45/50",
+        "wait": "16/16"
+      }
+    }
+  ],
+  "think_val": {
+    "agree": 0.925,
+    "n": 80,
+    "ms": 2163,
+    "by_do": {
+      "answer": "32/35",
+      "ask": "1/1",
+      "find": "3/3",
+      "goto": "1/1",
+      "look_around": "1/1",
+      "patrol": "2/2",
+      "pick": "4/5",
+      "place": "3/3",
+      "reset": "1/1",
+      "scan_bins": "0/1",
+      "sort": "13/14",
+      "survey": "11/11",
+      "wait": "2/2"
+    }
+  },
+  "best_agree": 0.9275
+}

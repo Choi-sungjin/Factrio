@@ -32,7 +32,7 @@ RESULT_KO = {'correct': '맞는 수거함에 넣음', 'wrong_bin': '다른 수�
              'place_failed': '수거함까지 못 감', 'not_target': '요청한 종류가 아니라고 판단해 그대로 둠', 'skipped': '건너뜀',
              'pick_failed': '집기 실패'}
 TASK_KO = dict(patrol='순찰', survey='쓰레기 찾기', look_around='둘러보기', sort='분리수거', pick='집기', place='놓기',
-               find='찾아가기', goto='이동', reset='재배치', wait='기다리기')
+               find='찾아가기', goto='이동', reset='재배치', wait='기다리기', scan_bins='수거함 태그 읽기')
 
 
 class ChatServer:
@@ -125,7 +125,14 @@ def serve(app, timeline, args, out, T):
 
     # ---------------------------------------------------------------- 상태(로봇이 아는 것만)
     def rel(p):
-        return (float(p[0]) - ox, float(p[1]) - oy)
+        """시뮬 세계 좌표 → 두뇌·대화에 보이는 도면 좌표(m). 도면은 시뮬 1세트를 반시계 90° 돌린 것:
+        도면 x = 시뮬 y, 도면 y = 1.862 − 시뮬 x (원점은 도면 남서 기둥). 수거함은 도면 동쪽 벽"""
+        rx, ry = float(p[0]) - ox, float(p[1]) - oy
+        return (ry, 1.862 - rx)
+
+    def from_rel(q):
+        """도면 좌표 → 시뮬 세계 좌표"""
+        return (ox + 1.862 - q[1], oy + q[0])
 
     def holding():
         return next((it for it in S['items'] if it['state'] == 'held'), None)
@@ -148,8 +155,20 @@ def serve(app, timeline, args, out, T):
     def world():
         x, y, th = T.pose()
         h = holding()
-        return B.world_dict(rel((x, y)), th, h['kind'] if h else None, known_items(),
-                            state['explored_all'] or len(T.found) == len(S['items']), dyn_xy())
+        return B.world_dict(rel((x, y)), th - math.pi / 2, h['kind'] if h else None, known_items(),
+                            state['explored_all'] or len(T.found) == len(S['items']), dyn_xy(), bins_read(), bin_xs())
+
+    def bins_read():
+        return {t: rel(xy) for t, xy in st['bins_read'].items()}
+
+    def bin_xs():
+        """도면 동쪽 벽 수거함 3칸의 도면 y(남쪽부터 순서를 매길 때 씀)"""
+        return [rel((b['x'], b['y']))[1] for b in S['bins'].values()]
+
+    def scan_note(before):
+        """이번 기술에서 새로 읽은 태그가 있으면 결과 앞에 붙일 문장"""
+        new = [t for t in st['bins_read'] if t not in before]
+        return (B.s_scan_bins(bins_read(), rel(T.pose()[:2]), new, bin_xs()) + ' ') if new else ''
 
     def cams():
         ims = []
@@ -213,10 +232,15 @@ def serve(app, timeline, args, out, T):
         (d / 'frames').mkdir(parents=True, exist_ok=True)
         st.update(frame_dir=d / 'frames', nframe=0, record=True, command=text, poll=poll, cancel=False)
         state['task'] = True
+        if getattr(args, 'dyn_mode', 'random') == 'mission':      # 미션(이 메시지의 작업)마다 동적 상자 한 번
+            T.dyn_arm()
+            st['dyn']['t_ready'] = T.timeline.get_current_time() + 2.
         return d
 
     def end_task(d, skills):
         st.update(record=False, poll=None, cancel=False)
+        if getattr(args, 'dyn_mode', 'random') == 'mission':
+            T.dyn_disarm()
         state['task'] = None
         name = d.parent / (d.name + '_' + '+'.join(dict.fromkeys(skills))[:40] + '.mp4')
         if st['nframe'] > 10:
@@ -315,6 +339,8 @@ def serve(app, timeline, args, out, T):
         if lying_held and it['kind'] == 'bottle':
             return B.res(False, B.S_TOO_LONG, 'too_long')
         tag = TAG_OF[it['kind'] if bin_ == 'auto' else bin_]
+        if tag not in st['bins_read'] and T.scan_bins(want=tag) is None:
+            return B.res(False, B.s_blocked('수거함 앞'), 'blocked')
         pl = T.place(it, tag)
         T.hold(1.)
         got = T.where(it)
@@ -329,9 +355,27 @@ def serve(app, timeline, args, out, T):
         return B.res(ok, B.s_place(it['kind'], tag, it['result']), None if ok else it['result'])
 
     def sk_place(a):
-        return place_held(a['bin'])
+        before = set(st['bins_read'])
+        r = place_held(a['bin'])
+        r['summary'] = scan_note(before) + r['summary']
+        return r
+
+    def sk_scan_bins(a):
+        before = set(st['bins_read'])
+        got = T.scan_bins()
+        if got is None:
+            return B.res(False, B.s_blocked('수거함 앞'), 'blocked')
+        ok = len(st['bins_read']) == len(S['bins'])
+        return B.res(ok, B.s_scan_bins(bins_read(), rel(T.pose()[:2]), [t for t in st['bins_read'] if t not in before], bin_xs()),
+                     None if ok else 'not_found')
 
     def sk_sort(a):
+        before = set(st['bins_read'])
+        r = sort_(a)
+        r['summary'] = scan_note(before) + r['summary']
+        return r
+
+    def sort_(a):
         kinds = set(a['kinds']) or None
         lines, fails = [], []
         h = holding()
@@ -375,14 +419,14 @@ def serve(app, timeline, args, out, T):
             return B.res(False, f'바닥에 있는 {B.eul(KIND_KO[k])} 찾지 못했어요.', 'not_found')
         it = its[0]
         it['tries'] = it.get('tries', 0) + 1
-        r = T.pick(it)                               # 안에서 경로를 다시 계획해 3번까지 시도
+        r = T.pick(it)                               # 안에서 10번까지(2번 실패 뒤부터 손목 카메라 스캔) 다시 시도
         T.dlog('pick', item=it['kind'], tries=it['tries'], by='chat', **{x: v for x, v in r.items() if x != 'dir'})
         n = r.get('attempts', 1)
         if r['ok']:
             return B.res(True, B.s_pick(k, True, attempts=n))
         if r.get('why') == 'pick_failed':
             T.backoff(.2)
-        why = r.get('why') if r.get('why') in ('blocked', 'no_path') else 'pick_failed'
+        why = r.get('why') if r.get('why') in ('blocked', 'no_path', 'lost') else 'pick_failed'
         return B.res(False, B.s_pick(k, False, why, n), why)
 
     def sk_find(a):
@@ -414,10 +458,14 @@ def serve(app, timeline, args, out, T):
         if pl == 'start':
             target, yaw = (x0, y0), th0
         elif pl == 'center':
-            target = free_near((ox + B.CENTER_XY[0], oy + B.CENTER_XY[1]))
+            target = free_near(from_rel(B.CENTER_XY))
         elif pl.startswith('bin_'):
-            b = S['bins'][TAG_OF[pl[4:]]]
-            target, yaw = free_near((b['x'], b['y'] - .0965 - .45)), math.pi / 2
+            tag = TAG_OF[pl[4:]]
+            if tag not in st['bins_read'] and T.scan_bins(want=tag) is None:
+                return B.res(False, B.s_blocked(B.PLACE_KO[pl]), 'blocked')
+            b = S['bins'][tag]
+            bx = st['bins_read'].get(tag, (b['x'], b['y']))[0]
+            target, yaw = free_near((bx, b['y'] - .0965 - .45)), math.pi / 2
         else:
             return B.res(False, '어디로 갈지 말씀해 주세요(시작 위치, 가운데, 수거함 앞).', 'no_target')
         name = B.PLACE_KO[pl]
@@ -442,6 +490,8 @@ def serve(app, timeline, args, out, T):
         walls = [b for b in S['boxes'] if ox - .1 < b[0] < ox + 1.97 and oy - .1 < b[1] < oy + 2.31]
         lying = {it['kind']: bool(rng.random() < getattr(args, 'lying_p', .5)) for it in S['items']}
         lay = AM.random_layout(seed, ox, oy, S['start'], walls, S['bins'], [it['kind'] for it in S['items']], n_obst=0, lying=lying)
+        if getattr(args, 'spots', False):
+            lay['items'] = AM.spots_layout(seed, ox, oy, [it['kind'] for it in S['items']])
         T.drive(0., 0.)
         T.arm_go(T.HP, T.HPI, AM.OPEN, 6)
         T.body.set_world_poses(positions=[p0], orientations=[q0])
@@ -458,7 +508,7 @@ def serve(app, timeline, args, out, T):
             q = Gf.Matrix4d(m).RemoveScaleShear().ExtractRotationQuat()
             it['rp'].set_world_poses(positions=[[t[0], t[1], t[2]]], orientations=[[q.GetReal(), *q.GetImaginary()]])
             it['rp'].set_velocities(np.zeros((1, 3)), np.zeros((1, 3)))
-            it.update(state='floor', xy0=(x, y), wall_cost=cst, tries=0)
+            it.update(state='floor', xy0=(x, y), wall_cost=cst, tries=0, kxy=None, forced_fail=0)
             it.pop('result', None)
             it.pop('G', None)
         S['layout'] = lay
@@ -477,7 +527,7 @@ def serve(app, timeline, args, out, T):
         T.dlog('reset', seed=seed, lying=lying)
         return B.res(True, B.S_RESET)
 
-    SKILLS = dict(survey=sk_survey, look_around=sk_look_around, patrol=sk_patrol, place=sk_place, sort=sk_sort,
+    SKILLS = dict(survey=sk_survey, look_around=sk_look_around, scan_bins=sk_scan_bins, patrol=sk_patrol, place=sk_place, sort=sk_sort,
                   pick=sk_pick, find=sk_find, goto=sk_goto, reset=sk_reset, wait=sk_wait)
 
     # ---------------------------------------------------------------- 메시지 하나 = 생각하고 행동하는 고리(최대 MAX_TURNS)
@@ -486,6 +536,7 @@ def serve(app, timeline, args, out, T):
             srv.say('user', text, ref=mid)
         agent = make_agent()
         steps, used, d = [], [], None
+        tm = dict(t0=time.monotonic(), think_s=0., n_think=0, exec_s=0., exec_sim_s=0., skills=[])
         st['note'] = ''
         try:
             for turn in range(B.MAX_TURNS):
@@ -493,13 +544,17 @@ def serve(app, timeline, args, out, T):
                 inp = B.turn_input(text, world(), steps, history if args.brain == 'gpt' else [])
                 ims = cams() if args.brain == 'gpt' else ()
                 st['caption'] = '생각하는 중'
+                tw0, ts0 = time.monotonic(), T.timeline.get_current_time()
                 try:
                     a, info = think(lambda: agent(inp, ims))
                 except Exception as e:
                     traceback.print_exc()
                     a, info = BA.RuleAgent()(inp)
                     info = dict(info, by=f'규칙(대체: {type(e).__name__})')
-                T.dlog('chat_turn', text=text, turn=turn, action=a, info=info)
+                think_s = time.monotonic() - tw0
+                tm['think_s'] += think_s
+                tm['n_think'] += 1
+                T.dlog('chat_turn', text=text, turn=turn, action=a, info=info, think_wall_s=round(think_s, 2))
                 if a['thought']:
                     srv.say('think', a['thought'], ref=mid, by=info.get('by'), latency_s=info.get('latency_s'))
                 if a['do'] in ('answer', 'ask'):
@@ -515,10 +570,18 @@ def serve(app, timeline, args, out, T):
                 used.append(a['do'])
                 srv.say('act', a['do'] + (f"({','.join(a['kinds'])})" if a['kinds'] else '') + (f" bin={a['bin']}" if a['do'] == 'place' else '')
                         + (f" place={a['place']}" if a['do'] == 'goto' else ''), ref=mid)
+                tw0, ts0 = time.monotonic(), T.timeline.get_current_time()
+                c0, e0 = st['collisions'], st['estops']
                 r = SKILLS[a['do']](a)
+                if st['collisions'] > c0 or st['estops'] > e0:
+                    r['summary'] = r['summary'] + ' ' + B.s_nav_events(st['collisions'] - c0, st['estops'] - e0)
+                exec_s, exec_sim = time.monotonic() - tw0, T.timeline.get_current_time() - ts0
+                tm['exec_s'] += exec_s
+                tm['exec_sim_s'] += exec_sim
+                tm['skills'].append((a['do'], round(exec_s, 1), round(exec_sim, 1)))
                 steps.append(B.step_record(a, r))
-                T.dlog('chat_step', text=text, action=a, result=r)
-                srv.say('result', r['summary'], ref=mid, ok=r['ok'])
+                T.dlog('chat_step', text=text, action=a, result=r, exec_wall_s=round(exec_s, 2), exec_sim_s=round(exec_sim, 2))
+                srv.say('result', r['summary'], ref=mid, ok=r['ok'], exec_s=round(exec_s, 1), exec_sim_s=round(exec_sim, 1))
             else:
                 srv.say('robot', '할 일이 길어져 여기서 멈출게요. 이어서 시켜 주세요.', ref=mid)
                 history.append(dict(user=text, robot='(턴 한도)'))
@@ -541,6 +604,11 @@ def serve(app, timeline, args, out, T):
         finally:
             if d is not None:
                 end_task(d, used)
+            total = time.monotonic() - tm['t0']
+            T.dlog('chat_timing', text=text, total_wall_s=round(total, 2), think_wall_s=round(tm['think_s'], 2), n_think=tm['n_think'],
+                   exec_wall_s=round(tm['exec_s'], 2), exec_sim_s=round(tm['exec_sim_s'], 2), skills=tm['skills'])
+            srv.say('timing', '', ref=mid, total_s=round(total, 1), think_s=round(tm['think_s'], 1), n_think=tm['n_think'],
+                    exec_s=round(tm['exec_s'], 1), exec_sim_s=round(tm['exec_sim_s'], 1))
         st['caption'] = '명령을 기다리는 중'
         srv.say('done', '', ref=mid)
 

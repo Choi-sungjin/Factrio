@@ -15,8 +15,18 @@ class Client:
         env = os.environ.copy()
         env['HF_HUB_OFFLINE'] = '1'
         env.pop('PYTHONPATH', None)
-        self.p = subprocess.Popen([str(PY), str(HERE / 'qwen_planner_worker.py'), str(ckpt) if ckpt else 'base',
-                                   str(brain_ckpt) if brain_ckpt else 'none'],
+        cmd = [str(PY), str(HERE / 'qwen_planner_worker.py'), str(ckpt) if ckpt else 'base', str(brain_ckpt) if brain_ckpt else 'none']
+        host = os.environ.get('QWEN_REMOTE')        # 예: pasp1@pasp1.local → 작업자(GPU)를 SSH로 원격 PC에서 돌린다
+        if host:
+            rd = os.environ.get('QWEN_REMOTE_DIR', '~/factrio_brain')
+            rp = os.environ.get('QWEN_REMOTE_PLANNER', 'base' if not ckpt else '')
+            rb = os.environ.get('QWEN_REMOTE_BRAIN', 'none' if not brain_ckpt else '')
+            if not rp or not rb:
+                raise RuntimeError('QWEN_REMOTE에는 QWEN_REMOTE_PLANNER·QWEN_REMOTE_BRAIN(원격 어댑터 경로)이 필요합니다')
+            cmd = ['ssh', '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=15', host,
+                   f'cd {rd}/code && HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True '
+                   f'{rd}/.venv/bin/python -u qwen_planner_worker.py {rp} {rb}']
+        self.p = subprocess.Popen(cmd,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(HERE / '.qwen_worker.log', 'w'),
                                   text=True, bufsize=1, env=env)
         self.lock = threading.Lock()
