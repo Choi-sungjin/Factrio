@@ -17,7 +17,7 @@
 ### B. 미션 소품 (`sim/models/props/` & `sim/config/mission_props.json`)
 | 소품 | 치수 / 특징 | AprilTag (`tag36h11`, 외곽 60 mm / 흑색 48 mm) |
 |---|---|---|
-| **분리수거함 3개** (`recycle_bin.usda`) | **전부 화이트 PLA** (`246(W) × 196(D) × 160(H) mm`, 북쪽 벽 `x = 0..1128 mm` 구역에 앞 턱이 남쪽 `-Y`를 향하도록 배치) | 안쪽 뒷벽(`z = 100 mm`): **`30`(캔) · `31`(페트) · `32`(종이)** |
+| **분리수거함 3개** (`recycle_bin.usda`) | **전부 화이트 PLA** (`246(W) × 196(D) × 160(H) mm`, 북쪽 벽을 따라 입구는 남쪽 `−Y`를 향함. [설치도](project3_closed_layout.png)를 반시계 방향으로 90° 돌려 맞춘 중심 좌표는 세트 남서쪽 기둥 기준으로 서쪽부터 종이팩 `(445, 2083)` · 페트병 `(933, 2083)` · 캔 `(1419, 2083)` mm) | 안쪽 뒷벽(`z = 100 mm`): **`30`(캔) · `31`(페트) · `32`(종이)** |
 | **바닥 쓰레기 3종** (받침대 없음) | `can_slim` (`Ø53×134 mm`, 11g) / `pet_bottle` (`Ø65·목Ø28×210 mm`, 15g) / `paper_pack` (`55×55×95 mm`, 10g) — **바닥(`z = 0`)에 불규칙 산재 배치** (`--item-pose upright|fallen|mixed`, `--seed N`) | — |
 | **장애물 상자** (`obstacle_box.usda`) | `300 × 200 × 200 mm`, 0.3 kg (`--obstacle bypass|blocking` 또는 `/sim/obstacle` 토픽 실시간 이동) | — |
 

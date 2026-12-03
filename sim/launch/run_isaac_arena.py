@@ -616,7 +616,7 @@ def render_snapshots(stage: Usd.Stage, layout_data: dict, out_dir: Path, set_key
     if mode == 'quad':
         views = [
             ('mission_quad_north_bins.png', (-1.35, -3.55, 2.05), (-0.50, -0.80, 0.10), 15.0),
-            ('mission_north_bins_front.png', (ox + 0.56, oy + 1.32, 0.36), (ox + 0.56, oy + 2.12, 0.10), 14.0),
+            ('mission_north_bins_front.png', (ox + 0.933, oy + 1.00, 0.48), (ox + 0.933, oy + 2.083, 0.10), 14.0),
         ]
     else:
         views = [
