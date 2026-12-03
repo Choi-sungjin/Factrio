@@ -35,7 +35,7 @@ sub("    return p.parse_args()\n",
     "    p.add_argument('--size-var', type=float, default=1., help='쓰레기 크기·형상 변화 세기(0 = 원래 크기)')\n"
     "    p.add_argument('--real-sizes', action='store_true', help='계획기 인식 입력에 실제(변화된) 크기를 넣음(새 계획기용)')\n"
     "    p.add_argument('--size-fixed', choices=['min', 'max'], default=None, help='시험용: 모든 쓰레기를 범위 끝 크기로')\n"
-    "    p.add_argument('--lying-p', type=float, default=.3, help='쓰레기가 누워 있을 확률')\n"
+    "    p.add_argument('--lying-p', type=float, default=.5, help='쓰레기가 누워 있을 확률')\n"
     "    p.add_argument('--lying-fixed', default=None, help='시험용: all 또는 can,carton처럼 누울 종류 지정')\n"
     "    p.add_argument('--chat-port', type=int, default=47615)\n"
     "    p.add_argument('--brain', choices=['qwen', 'gpt', 'rule'], default='gpt', help='명령 해석기(생각하는 두뇌)')\n"
@@ -54,7 +54,7 @@ sub("    timeline = omni.timeline.get_timeline_interface()\n    timeline.play()\
     "        except Exception:\n"
     "            import traceback; traceback.print_exc(); _sys.stdout.flush(); _sys.stderr.flush(); raise\n"
     "    timeline = omni.timeline.get_timeline_interface()\n    timeline.play()\n")
-sub("    bridge = None\n    if not args.no_robot",
+sub("    bridge = None\n",
     "    if args.mission_out is not None and primary_root_path is not None:\n"
     "        try:\n"
     "            AM.run(app, timeline, primary_root_path, args, Articulation, RigidPrim)\n"
@@ -62,6 +62,6 @@ sub("    bridge = None\n    if not args.no_robot",
     "            import traceback, sys as _s2; traceback.print_exc(); _s2.stdout.flush(); _s2.stderr.flush(); raise\n"
     "        timeline.stop()\n"
     "        return\n\n"
-    "    bridge = None\n    if not args.no_robot")
+    "    bridge = None\n")
 dst.write_text(s)
 print('작성', dst)

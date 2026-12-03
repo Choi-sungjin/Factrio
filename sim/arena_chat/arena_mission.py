@@ -48,7 +48,7 @@ GRASP_P3 = {'can': dict(z=.075, pitch=.55, stand=.23, carry=(.19, .21), place=(.
             'carton': dict(z=.065, pitch=.55, stand=.23, carry=(.19, .20), place=(.26, .125))}
 HOME_P3, HOME_PITCH_P3 = np.array([.16, 0., .34]), -.1
 # 물체 크기·형상 변화: 높이·굵기 배율 범위(굵기는 그리퍼 최대 간격 60 mm 안). 종이팩은 가로·세로를 따로(직사각 단면).
-NOMINAL = {'can': (.134, .053, .053), 'bottle': (.210, .065, .065), 'carton': (.095, .055, .055)}   # 높이, x폭, y폭(m)
+NOMINAL = {'can': (.133, .0525, .0525), 'bottle': (.170, .0528, .0528), 'carton': (.118, .037, .050)}   # 높이, x폭, y폭(m)
 SCALE_RANGE = {'can': ((.80, 1.20), (.92, 1.08)), 'bottle': ((.80, 1.12), (.90, 1.05)), 'carton': ((.80, 1.25), (.90, .98))}
 # 프로젝트 3 한계에서 높이(z)별로 IK가 닿는 집기 자세(집기 거리 ±2 cm·옆 ±2 cm·+9 cm 들기, 운반·놓기 경로까지 계산으로 확인)
 # z: (집기 거리, 기울기, 운반 x, 놓기 x). 운반 높이 = z + DZ_CARRY, 놓기 높이 = z + DZ_PLACE
@@ -160,7 +160,7 @@ def random_layout(seed, ox, oy, start, walls, bins, kinds, n_obst=2, lying=None)
         return min(d, min(float(rect_dist(px, py, b['x'], b['y'], 0., .125, .10)) for b in bins.values()))
 
     def in_bin_zone(px, py):
-        return (px - ox) < 1.20 and (py - oy) > 1.40
+        return (py - oy) > 1.40 and any(abs(px - b['x']) < .32 for b in bins.values())
 
     for attempt in range(400):
         obst = []
@@ -338,7 +338,7 @@ def prepare(stage, layout_data, set_key, base_path, urdf_path, props_cfg_path, l
     if getattr(args, 'random_layout', False):
         walls = [b for b in S['boxes'] if ox - .1 < b[0] < ox + 1.97 and oy - .1 < b[1] < oy + 2.31]
         lrng = np.random.default_rng((args.seed or 0) + 999)
-        lying = {it['kind']: bool(lrng.random() < getattr(args, 'lying_p', 0.)) for it in items}
+        lying = {it['kind']: bool(lrng.random() < getattr(args, 'lying_p', .5)) for it in items}
         if getattr(args, 'lying_fixed', None):
             lying = {it['kind']: (args.lying_fixed == 'all' or it['kind'] in args.lying_fixed.split(',')) for it in items}
         lay = random_layout(args.seed or 0, ox, oy, S['start'], walls, S['bins'], [it['kind'] for it in items],

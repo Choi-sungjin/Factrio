@@ -336,8 +336,8 @@ def generate_topology(mode: str) -> dict:
 
             sid, label = ('set_1', 'SINGLE') if mode == 'single' else set_names_quad[(col, row)]
             c_sim = to_sim(ox + ARENA_W_MM / 2.0, oy + ARENA_H_MM / 2.0)
-            # Clean default robot spawn poses (start = SW start zone facing +X, south/center/north)
-            sp_start = (*to_sim(ox + 420.0, oy + 380.0), 0.0)
+            # Clean default robot spawn poses (start = project3_closed_layout.png start arrow facing +Y, south/center/north)
+            sp_start = (*to_sim(ox + 1370.0, oy + 462.0), 90.0)
             sp_south = (*to_sim(ox + 931.0, oy + 380.0), 90.0)
             sp_center = (*c_sim, 90.0)
             sp_north = (*to_sim(ox + 931.0, oy + 1822.0), -90.0)

@@ -3,10 +3,10 @@
 # Auto-detects Isaac Sim Python across team machines so other teams can run directly.
 #
 # Examples:
-#   ./sim/launch/run_isaac_arena.sh                           # 4-set quad map, Robot in Set 1 (SW) + ROS bridge
-#   ./sim/launch/run_isaac_arena.sh --set 2                   # Spawn in Set 2 (SE)
-#   ./sim/launch/run_isaac_arena.sh --all-sets --no-ros       # Preview 4 robots in all 4 sets (GUI only)
-#   ./sim/launch/run_isaac_arena.sh --layout single           # 1-set isolated arena + ROS bridge
+#   ./sim/launch/run_isaac_arena.sh                           # 1-set single arena (default) + ROS bridge
+#   ./sim/launch/run_isaac_arena.sh --layout quad             # 4-set quad map, Robot in Set 1 (SW)
+#   ./sim/launch/run_isaac_arena.sh --layout quad --set 2     # Spawn in Set 2 (SE) of 4-set map
+#   ./sim/launch/run_isaac_arena.sh --layout quad --all-sets --no-ros  # Preview 4 robots in all 4 sets
 #   ./sim/launch/run_isaac_arena.sh --direct-cmd-vel          # Drive directly via /cmd_vel without ros2_control
 set -eo pipefail
 
@@ -54,7 +54,7 @@ if [ -z "${ISAAC_PYTHON:-}" ] || [ ! -x "$ISAAC_PYTHON" ]; then
 fi
 
 # Build USD worlds automatically if missing
-if [ ! -f "$SIM_DIR/worlds/project3_arena_quad.usd" ]; then
+if [ ! -f "$SIM_DIR/worlds/project3_arena_single.usd" ]; then
   "$ISAAC_PYTHON" "$SIM_DIR/tools/build_arena_map.py"
 fi
 
