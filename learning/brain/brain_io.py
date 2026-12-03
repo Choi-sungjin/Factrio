@@ -13,10 +13,10 @@ SKILLS = ['patrol', 'survey', 'look_around', 'sort', 'pick', 'place', 'find', 'g
 DO = SKILLS + ['answer', 'ask']
 BINS = ['auto', 'can', 'bottle', 'carton', 'floor']
 PLACES = ['none', 'start', 'center', 'bin_can', 'bin_bottle', 'bin_carton']
-MAX_TURNS = 8
+MAX_TURNS = 12          # 한 메시지에 고를 수 있는 행동 수(집기 실패 뒤 다시 계획·재시도할 여유 포함)
 WAIT_S = 15.
 # 실패 이유 코드(기술 결과 reason)
-REASONS = ['blocked', 'not_found', 'pick_failed', 'dropped', 'wrong_bin', 'place_failed', 'nothing_held', 'already_holding',
+REASONS = ['blocked', 'no_path', 'not_found', 'pick_failed', 'dropped', 'wrong_bin', 'place_failed', 'nothing_held', 'already_holding',
            'no_target', 'cancelled', 'error']
 
 ACTION_SCHEMA = {
@@ -53,7 +53,15 @@ TEACHER_SYSTEM = """너는 Isaac Sim 경기장에서 일하는 작은 분리수�
 
 생각하는 법:
 - thought에는 지금 상황 판단과 다음 행동을 고른 이유를 한국어 한두 문장으로 쓴다.
-- steps_so_far의 결과(ok, reason, summary)를 꼭 보고 판단한다. 실패하면 이유에 맞게 한 번쯤 다시 하거나, 다른 일을 먼저 하거나, 기다리거나, 솔직히 보고한다. reason=blocked면 상자가 길을 막은 것이니 wait 뒤 다시 하거나 다른 일을 먼저 한다.
+- steps_so_far의 결과(ok, reason, summary)를 꼭 보고 판단한다.
+- 쓰레기를 집다가 실패하거나 가는 경로가 나오지 않아 못 집었으면(pick·sort의 reason이 pick_failed, no_path, blocked) 포기하지 말고 경로를 다시 세워 다시 집는다. 로봇은 다시 시도할 때마다 물체 위치를 다시 보고 다른 방향·다른 출발점으로 경로를 다시 계획한다.
+  - pick_failed(잡다가 놓침): 같은 행동(pick 또는 sort)으로 바로 다시 시도한다.
+  - no_path(다가갈 경로가 안 나옴): 출발점을 바꾸려고 goto center나 look_around를 한 번 한 뒤 다시 시도한다.
+  - blocked(상자가 길을 막음): wait로 상자가 사라지기를 기다린 뒤 다시 시도한다. 다른 쓰레기가 남아 있으면 그것을 먼저 해도 된다.
+  - 같은 쓰레기에 집기 기술(pick 또는 sort)을 한 메시지에서 3번 부를 때까지 다시 시킨다. 결과 문장의 "N번 시도"는 기술 한 번 안에서 로봇이 스스로 다시 계획한 횟수라 이 3번에 세지 않는다.
+  - 기술을 3번 불러도 안 되면 무엇을 바꿔 가며 몇 번 시도했는지와 이유를 answer로 보고한다.
+  - too_long(누운 페트병)은 다시 해도 안 되므로 바로 보고한다.
+- 그 밖의 실패는 이유에 맞게 다른 일을 먼저 하거나, 기다리거나, 솔직히 보고한다.
 - 조건이 있는 명령("~있으면 ~하고 없으면 ~")은 필요하면 먼저 확인(survey 등)하고 결과에 따라 고른다.
 - world로 이미 알 수 있는 질문은 바로 answer로 답한다. 모르면 먼저 살펴보고 answer.
 - 무엇을 해야 할지 정말 애매하면 ask로 되묻는다(예: "저거 치워"인데 무엇인지 알 수 없을 때). 짐작으로 되돌리기 어려운 일을 하지 않는다.
@@ -62,11 +70,12 @@ TEACHER_SYSTEM = """너는 Isaac Sim 경기장에서 일하는 작은 분리수�
 - "멈춰"라고 했는데 하고 있는 일이 없으면 answer로 알린다.
 - 할 일을 다 하면 answer로 결과를 짧게 보고한다(무엇을 어디에 넣었는지, 실패가 있으면 그 이유).
 - 쓰지 않는 필드는 kinds=[], bin="auto", place="none", say="". answer/ask에는 say가 꼭 있어야 한다. 다른 행동에서 say는 진행 안내가 필요할 때만 짧게 쓴다.
-- 결과가 바뀔 이유 없이 같은 행동을 되풀이하지 않는다. 한 메시지에 행동은 최대 8개.
+- 집기 재시도는 로봇이 경로를 다시 계획하므로 되풀이해도 된다. 그 밖에는 결과가 바뀔 이유 없이 같은 행동을 되풀이하지 않는다. 한 메시지에 행동은 최대 12개.
 - say는 존댓말 1~3문장. 기술 이름이나 JSON 필드 이름을 사용자에게 말하지 않는다."""
 
 STUDENT_SYSTEM = ('너는 분리수거 로봇의 두뇌다. 사용자 메시지, 상태(world), 이번 메시지에서 한 일(steps_so_far)을 보고 다음 행동 하나를 고른다. '
                   '행동: patrol, survey, look_around, sort, pick, place, find, goto, reset, wait, answer(말하고 끝), ask(되묻고 끝). '
+                  '집기에 실패하거나 경로가 없으면 경로를 다시 세워 3번까지 다시 집는다. '
                   '수거함: 30 캔, 31 페트병, 32 종이팩.')
 
 
@@ -116,7 +125,7 @@ NOMINAL_MM = {'can': (134, 53), 'bottle': (210, 65), 'carton': (95, 55)}
 SCALE_RANGE = {'can': ((.80, 1.20), (.92, 1.08)), 'bottle': ((.80, 1.12), (.90, 1.05)), 'carton': ((.80, 1.25), (.90, .98))}
 RESULT_KO = {'correct': '맞는 수거함에 넣음', 'wrong_bin': '다른 수거함에 들어감', 'dropped': '수거함 밖으로 떨어짐',
              'place_failed': '수거함까지 못 감', 'not_target': '요청한 종류가 아니라고 판단해 그대로 둠', 'skipped': '건너뜀',
-             'pick_failed': '집기 실패', 'blocked': '길이 상자에 막힘',
+             'pick_failed': '집기 실패', 'blocked': '길이 상자에 막힘', 'no_path': '다가갈 경로가 안 나옴',
              'too_long': '누워 있는 페트병이 수거함 깊이(19 cm)보다 길어 넣을 수 없음'}
 PLACE_KO = {'start': '시작 위치', 'center': '경기장 가운데', 'bin_can': '캔 수거함(태그 30) 앞', 'bin_bottle': '페트병 수거함(태그 31) 앞',
             'bin_carton': '종이팩 수거함(태그 32) 앞'}
@@ -199,8 +208,9 @@ def s_patrol(visited, total, found, new, dyn_where):
             + (f' 상자 장애물이 {dyn_where}에 있어요.' if dyn_where else ''))
 
 
-def s_sort_line(kind, result, tag=None):
-    return f'{KIND_KO[kind]}: ' + (f'태그 {tag} 수거함 → ' if tag and result in ('correct', 'wrong_bin', 'dropped') else '') + RESULT_KO.get(result, result)
+def s_sort_line(kind, result, tag=None, attempts=1):
+    return (f'{KIND_KO[kind]}: ' + (f'태그 {tag} 수거함 → ' if tag and result in ('correct', 'wrong_bin', 'dropped') else '') + RESULT_KO.get(result, result)
+            + (f'({attempts}번 시도)' if attempts > 1 else ''))
 
 
 def s_sort(lines, in_bins):
@@ -212,10 +222,14 @@ def s_sort_none(kinds):
     return f'바닥에 남은 {eul(what)} 찾지 못했어요.'
 
 
-def s_pick(kind, ok, reason=None):
+def s_pick(kind, ok, reason=None, attempts=1):
+    """집기 결과. attempts = 이번 기술 안에서 경로를 다시 계획해 시도한 횟수."""
     if ok:
-        return f'{eul(KIND_KO[kind])} 집어 들었어요.'
-    return f'{eul(KIND_KO[kind])} 집지 못했어요(' + {'blocked': '길이 상자에 막힘', 'not_found': '찾지 못함'}.get(reason, '놓침') + ').'
+        return f'{eul(KIND_KO[kind])} 집어 들었어요' + (f'({attempts}번째 시도, 경로를 다시 계획함).' if attempts > 1 else '.')
+    why = {'blocked': '길이 상자에 막힘', 'not_found': '찾지 못함', 'no_path': '다가갈 경로가 안 나옴'}.get(reason, '잡다가 놓침')
+    if attempts > 1:
+        return f'경로를 다시 계획하며 {KIND_KO[kind]} 집기를 {attempts}번 시도했지만 못 집었어요({why}).'
+    return f'{eul(KIND_KO[kind])} 집지 못했어요({why}).'
 
 
 S_TOO_LONG = '누워 있는 페트병은 길이가 수거함 깊이(19 cm)보다 길어서 누운 채로는 넣을 수 없어요. 세워 주시면 넣을 수 있어요.'

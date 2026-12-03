@@ -1,6 +1,6 @@
 """생각하는 두뇌 증류용 한국어 명령 말뭉치. 범주·슬롯(정답 의미)은 여기서 정하고, 표현은 GPT-6.2 Sol(low)이 다양하게 바꿔 말한다.
 
-출력 data/commands.jsonl: {id, group, category, slots, text, split(train|test), gold}
+출력 brain_data/commands.jsonl: {id, group, category, slots, text, split(train|test), gold}
 - 나누기: 같은 (범주, 슬롯, 생성 호출) 묶음은 같은 쪽으로(바꿔 말한 문장이 학습·시험에 섞이지 않게). 시험 15%.
 - gold: 시험 쪽에서 범주별로 고른 정답 세트(총 약 120개, 사람이 훑어봄).
 비용은 증류 장부(brain_agents.Ledger)에 쌓인다.
@@ -106,29 +106,34 @@ def main():
     ap.add_argument('--test-frac', type=float, default=.15)
     ap.add_argument('--gold', type=int, default=120)
     ap.add_argument('--only', nargs='*', default=None, help='이 범주만 만들어 기존 파일에 덧붙임')
+    ap.add_argument('--style', choices=['normal', 'short'], default='normal', help='short = 1~3단어 짧은 명령(조합마다 한 번)')
     args = ap.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     old = [json.loads(l) for l in open(args.out)] if args.out.exists() else []
-    if old and not args.only:
-        raise SystemExit(f'이미 있음: {args.out} (새 범주만 덧붙이려면 --only)')
-    ledger = BA.Ledger(run='make_commands')
+    if old and not args.only and args.style != 'short':
+        raise SystemExit(f'이미 있음: {args.out} (새 범주만 덧붙이려면 --only, 짧은 명령은 --style short)')
+    ledger = BA.Ledger(run='make_commands', budget=44.92)
     agent = BA.GptAgent('gpt-6.2-sol', 'low', ledger, usage_path=args.out.parent / 'gen_usage.jsonl')
     jobs = []
     for cat, sl, mean, n in combos():
         if args.only and cat not in args.only:
             continue
-        for c in range(n):
+        for c in range(1 if args.style == 'short' else n):
             jobs.append((cat, sl, mean, c))
 
     def gen(j):
         cat, sl, mean, c = j
-        out, rec = agent.raw(GEN_SYSTEM, f'의미: {mean}\n이 의미의 서로 다른 문장 {args.per_call}개 (호출 {c + 1}, 앞 호출과 겹치지 않게 다른 말투 위주).',
+        req = (f'의미: {mean}\n이 의미를 아주 짧게 1~3단어로 말한 명령 {args.per_call}개. 명사형·반말·조사 생략 위주'
+               f'(예: "재배치", "순찰", "캔만 분리수거", "정지", "복귀", "고마워", "저거"). 의미가 그대로 통해야 한다.'
+               if args.style == 'short' else
+               f'의미: {mean}\n이 의미의 서로 다른 문장 {args.per_call}개 (호출 {c + 1}, 앞 호출과 겹치지 않게 다른 말투 위주).')
+        out, rec = agent.raw(GEN_SYSTEM, req,
                              schema=GEN_SCHEMA, name='commands', effort='low', max_tokens=3000)
         return j, (out or {}).get('commands', [])
     rows, seen = [], {norm(r['text']) for r in old}
     with cf.ThreadPoolExecutor(args.workers) as ex:
         for (cat, sl, mean, c), cmds in ex.map(gen, jobs):
-            group = f'{cat}|{json.dumps(sl, ensure_ascii=False, sort_keys=True)}|{c}'
+            group = f'{cat}|{json.dumps(sl, ensure_ascii=False, sort_keys=True)}|{c}' + ('|short' if args.style == 'short' else '')
             for t in cmds:
                 t = t.strip()
                 if not t or norm(t) in seen:

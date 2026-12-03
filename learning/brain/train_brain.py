@@ -31,7 +31,8 @@ import planner_prompt as PP  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument('out', type=Path)
-ap.add_argument('runs', nargs='+', type=Path)
+ap.add_argument('runs', nargs='+', help='교사·on-policy 묶음 폴더. 폴더:비율(예: runs/teacher-sol-1800:0.4)이면 학습 회차를 그 비율만 씀(검증 회차는 그대로)')
+ap.add_argument('--init', type=Path, default=None, help='이 LoRA 어댑터에서 이어 학습(없으면 기반 모델에서 새로)')
 ap.add_argument('--epochs', type=int, default=2)
 ap.add_argument('--lr', type=float, default=2e-4)
 ap.add_argument('--r', type=int, default=16)
@@ -56,14 +57,29 @@ def fix_pose(inp):
     return inp
 
 
+def run_frac(r):
+    head, _, tail = r.rpartition(':')
+    try:
+        return Path(head), float(tail)
+    except ValueError:
+        return Path(r), 1.
+
+
+def is_val(ep):
+    return int(hashlib.md5(ep.encode()).hexdigest(), 16) % 1000 < args.val_frac * 1000
+
+
 def examples():
     out = []
-    for run in args.runs:
+    for r in args.runs:
+        run, frac = run_frac(r)
         for line in open(run / 'episodes.jsonl'):
             e = json.loads(line)
             if 'turns' not in e:
                 continue
             ep = f"{run.name}/{e['seed']}"
+            if frac < 1 and not is_val(ep) and int(hashlib.md5(('keep' + ep).encode()).hexdigest(), 16) % 1000 >= frac * 1000:
+                continue
             for t in e['turns']:
                 if t.get('teacher'):
                     lab = t['teacher']
@@ -77,7 +93,7 @@ def examples():
 
 data = examples()
 eps = sorted({d['ep'] for d in data})
-val_eps = {e for e in eps if int(hashlib.md5(e.encode()).hexdigest(), 16) % 1000 < args.val_frac * 1000}
+val_eps = {e for e in eps if is_val(e)}
 train = [d for d in data if d['ep'] not in val_eps]
 val = [d for d in data if d['ep'] in val_eps]
 print(f'턴 {len(data)}개(회차 {len(eps)}) → 학습 {len(train)} / 검증 {len(val)}', flush=True)
@@ -87,8 +103,13 @@ from peft import LoraConfig, get_peft_model  # noqa: E402
 tok, model = PP.load(None, 'cuda')
 model.gradient_checkpointing_enable()
 model.enable_input_require_grads()
-model = get_peft_model(model, LoraConfig(r=args.r, lora_alpha=2 * args.r, lora_dropout=.05, task_type='CAUSAL_LM',
-                                         target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj']))
+if args.init:
+    from peft import PeftModel  # noqa: E402
+    model = PeftModel.from_pretrained(model, str(args.init), is_trainable=True)
+    print('이어 학습:', args.init, flush=True)
+else:
+    model = get_peft_model(model, LoraConfig(r=args.r, lora_alpha=2 * args.r, lora_dropout=.05, task_type='CAUSAL_LM',
+                                             target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj']))
 model.print_trainable_parameters()
 eos = tok.eos_token_id
 

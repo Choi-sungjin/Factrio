@@ -57,15 +57,28 @@ def first_kind(text, kinds):
     return min(pos, key=pos.get) if pos else None
 
 
-def bin_zone(x, y):
-    return x < 1.20 and y > 1.40
+def bin_zone(x, y, bin_xy=None):
+    return y > 1.40 and any(abs(x - b[0]) < .32 for b in (bin_xy or B.BIN_XY).values())
+
+
+def random_bins(rng):
+    """12시 방향 벽 앞에서 순서는 두고 좌우 위치·간격만 무작위(Isaac arena_mission --bin-random과 같은 규칙)."""
+    W, GAP, LO, HI = .243, .03, .20 - .1215, 1.25 + .1215
+    slack = (HI - LO) - 3 * W - 2 * GAP
+    parts = rng.dirichlet(np.ones(4)) * slack
+    x, out = LO + parts[0], {}
+    for k, tag in enumerate((30, 31, 32)):
+        out[tag] = (x + W / 2, 2.095)
+        x += W + GAP + parts[k + 1]
+    return out
 
 
 class SimWorld:
     def __init__(self, rng, prior):
         self.rng, self.t = rng, 0.
-        self.p_block = prior.get('p_block', .35)
-        self.lying_p = prior.get('lying_p', .3)
+        self.p_block = prior.get('p_block', .45)
+        self.lying_p = prior.get('lying_p', .8)
+        self.bin_xy = random_bins(rng) if prior.get('bin_random', True) else dict(B.BIN_XY)
         self._layout(prior.get('absent'))
         self.robot, self.th = list(B.START_XY), 0.
         self.explored, self.patrol_n = False, 0
@@ -89,12 +102,18 @@ class SimWorld:
             self.th = float(rng.uniform(-math.pi, math.pi))
         if prior.get('dyn'):
             self._dyn_appear(known=True)
+        for k in prior.get('grip_hard', []):
+            if k in self.items:
+                self.items[k]['grip_hard'] = True
+        for k in prior.get('walled', []):
+            if k in self.items:
+                self.items[k]['walled'] = True
 
     # ------------------------------------------------------------ 배치
     def _free_xy(self, avoid=()):
         for _ in range(500):
             x, y = self.rng.uniform(.2, 1.66), self.rng.uniform(.2, 2.0)
-            if bin_zone(x, y) or math.hypot(x - B.START_XY[0], y - B.START_XY[1]) < .5:
+            if bin_zone(x, y, getattr(self, 'bin_xy', None)) or math.hypot(x - B.START_XY[0], y - B.START_XY[1]) < .5:
                 continue
             if any(math.hypot(x - a[0], y - a[1]) < .45 for a in avoid):
                 continue
@@ -112,7 +131,10 @@ class SimWorld:
             hm, wm = B.NOMINAL_MM[k]
             size = (hm * self.rng.uniform(h0, h1), wm * self.rng.uniform(w0, w1))
             meas = (size[0] + self.rng.normal(0, 3.), size[1] + self.rng.normal(0, 2.))    # 인식이 잰 크기(잡음)
-            self.items[k] = dict(kind=k, xy=xy, state='floor', tag=None, result=None, known=False, hard=bool(self.rng.random() < .3),
+            self.items[k] = dict(kind=k, xy=xy, state='floor', tag=None, result=None, known=False,
+                                 grip_hard=bool(self.rng.random() < .2),     # 지금 보이는 방향에서는 잡기 어려움(다시 보고 다른 방향이면 풀릴 수 있음)
+                                 walled=bool(self.rng.random() < .1),        # 벽·다른 물체 사이라 지금 출발점에서 다가갈 경로가 안 나옴
+                                 fail_calls=0, last_fail=None,
                                  size=size, meas=meas, lying=bool(self.rng.random() < self.lying_p))
 
     # ------------------------------------------------------------ 상태
@@ -132,7 +154,8 @@ class SimWorld:
                             self.dyn['xy'] if self.dyn['known'] else None)
 
     def snapshot(self):
-        return dict(items={k: dict(state=it['state'], tag=it['tag'], known=it['known']) for k, it in self.items.items()},
+        return dict(items={k: dict(state=it['state'], tag=it['tag'], known=it['known'], grip_hard=it['grip_hard'], walled=it['walled'],
+                                   fail_calls=it['fail_calls']) for k, it in self.items.items()},
                     holding=self.holding(), explored=self.explored, robot=list(self.robot), dyn=bool(self.dyn['present']))
 
     # ------------------------------------------------------------ 시간·동적 상자
@@ -146,7 +169,7 @@ class SimWorld:
             self.t += step
             if self.dyn['present'] and self.t >= self.dyn['t_vanish']:
                 self.dyn['present'] = False
-            elif not self.dyn['present'] and self.rng.random() < .25 * step / 10.:
+            elif not self.dyn['present'] and self.rng.random() < .5 * step / 8.:
                 self._dyn_appear(known=bool(self.rng.random() < .6))
 
     def _see_dyn(self):
@@ -218,6 +241,7 @@ class SimWorld:
 
     def sk_look_around(self, a):
         self.advance(DUR['look_around'])
+        self._new_start()
         self._discover(.9, .3)
         self._see_dyn()
         if len(self.known_items()) == len(self.items):
@@ -239,7 +263,7 @@ class SimWorld:
         it = self.items[k]
         if it['lying'] and k == 'bottle':          # 병목을 잡으면 몸통이 앞으로 15~21 cm 뻗어 수거함(깊이 19 cm)에 안 들어감
             return 'too_long'
-        b = B.BIN_XY[tag]
+        b = self.bin_xy[tag]
         if not self._move((b[0], b[1] - .0965 - .16)):
             return 'blocked'
         self.advance(DUR['place'])
@@ -251,14 +275,39 @@ class SimWorld:
         return it['result']
 
     def _pick(self, k):
+        """집기 한 번(Isaac pick과 같음): 안에서 물체를 다시 보고 경로를 다시 계획해 3번까지 시도한다. → (결과, 시도 수)"""
         it = self.items[k]
-        if not self._move(self._near(it['xy'], .23)):
-            return 'blocked'
-        self.advance(DUR['pick'])
-        if self.rng.random() < (P_PICK_LYING if it['lying'] else P_PICK)[k]:
-            it['state'] = 'held'
-            return 'ok'
-        return 'pick_failed'
+        last = 'pick_failed'
+        for att in range(1, 4):
+            if att > 1:
+                self.advance(4.)                                  # 물러나 다시 보고 다시 계획
+            if it['walled'] and self.rng.random() > .2:
+                last = 'no_path'
+                continue
+            if not self._move(self._near(it['xy'], .23)):
+                last = 'blocked'
+                continue
+            self.advance(DUR['pick'])
+            if self.rng.random() < (P_PICK_LYING if it['lying'] else P_PICK)[k] * (.2 if it['grip_hard'] else 1.):
+                it.update(state='held', last_fail=None)
+                return 'ok', att
+            last = 'pick_failed'
+        # 다음에 다시 시키면 다른 방향·출발점으로 계획하므로 어려움이 풀릴 수 있다
+        if it['grip_hard'] and self.rng.random() < .5:
+            it['grip_hard'] = False
+        if it['walled'] and self.rng.random() < .3:
+            it['walled'] = False
+        return last, 3
+
+    def _pick_failed(self, k, why):
+        self.items[k]['fail_calls'] += 1
+        self.items[k]['last_fail'] = why
+
+    def _new_start(self):
+        """출발점이 바뀌면(이동·둘러보기) 경로가 안 나오던 물체도 다시 계획하면 길이 나올 수 있다."""
+        for it in self.items.values():
+            if it['walled'] and self.rng.random() < .7:
+                it['walled'] = False
 
     def sk_sort(self, a):
         kinds = set(a['kinds'])
@@ -280,13 +329,15 @@ class SimWorld:
             if kinds and judged not in kinds:
                 lines.append(B.s_sort_line(k, 'not_target'))
                 continue
-            got = 'pick_failed'
-            for _ in range(2):                 # 계획기가 한 번은 다시 집게 한다
-                got = self._pick(k)
-                if got in ('ok', 'blocked'):
+            got, n_att = 'pick_failed', 0
+            for _ in range(2):                 # 계획기가 다른 물체를 먼저 한 뒤 한 번 더 집게 한다(각각 안에서 3번 재계획)
+                got, n = self._pick(k)
+                n_att += n
+                if got == 'ok':
                     break
             if got != 'ok':
-                lines.append(B.s_sort_line(k, got))
+                self._pick_failed(k, got)
+                lines.append(B.s_sort_line(k, got, None, n_att))
                 fails.append(got)
                 continue
             if k == 'bottle' and self.items[k]['lying'] and judged == 'bottle':
@@ -298,7 +349,7 @@ class SimWorld:
                 lines.append(B.s_sort_line(k, 'blocked'))
                 fails.append('blocked')
                 continue
-            lines.append(B.s_sort_line(k, r, B.TAG_OF[judged]))
+            lines.append(B.s_sort_line(k, r, B.TAG_OF[judged], n_att))
             if r != 'correct':
                 fails.append(r)
         in_bins = [k for k, it in self.items.items() if it['state'] == 'bin']
@@ -319,8 +370,10 @@ class SimWorld:
         self._ensure_found({k})
         if k not in self.items or not self.items[k]['known'] or self.items[k]['state'] != 'floor':
             return B.res(False, f'바닥에 있는 {B.eul(B.KIND_KO[k])} 찾지 못했어요.', 'not_found')
-        r = self._pick(k)
-        return B.res(r == 'ok', B.s_pick(k, r == 'ok', r), None if r == 'ok' else r)
+        r, n = self._pick(k)
+        if r != 'ok':
+            self._pick_failed(k, r)
+        return B.res(r == 'ok', B.s_pick(k, r == 'ok', r, n), None if r == 'ok' else r)
 
     def sk_place(self, a):
         h = self.holding()
@@ -365,10 +418,11 @@ class SimWorld:
         elif p == 'center':
             tgt = B.CENTER_XY
         else:
-            b = B.BIN_XY[B.TAG_OF[p[4:]]]
+            b = self.bin_xy[B.TAG_OF[p[4:]]]
             tgt = (b[0], b[1] - .0965 - .45)
         if not self._move(tgt):
             return B.res(False, B.s_blocked(B.PLACE_KO[p]), 'blocked')
+        self._new_start()
         if p == 'start':
             self.th = 0.
         self.at = p
@@ -391,12 +445,16 @@ class SimWorld:
 
 
 # ---------------------------------------------------------------- 범주별 초기 상태와 성공 검사
+PICKY = ('sort_all', 'sort_kinds', 'pick', 'place_bin', 'sort_pose', 'sort_by_size', 'conditional', 'sequence')
+RETRYABLE = ('pick_failed', 'no_path', 'blocked')
+
+
 def prior_for(entry, rng):
     cat, sl = entry['category'], entry.get('slots', {})
     pr = dict(known=[k for k in B.KINDS if rng.random() < .35], explored=bool(rng.random() < .2),
               absent=(B.KINDS[int(rng.integers(3))] if rng.random() < .12 else None),
               in_bin=[k for k in B.KINDS if rng.random() < .08], robot_random=bool(rng.random() < .6),
-              dyn=bool(rng.random() < .25), p_block=.35)
+              dyn=bool(rng.random() < .4), p_block=.45, lying_p=(.8 if rng.random() < .7 else .3))
     if rng.random() < .1:
         pr['holding'] = B.KINDS[int(rng.integers(3))]
     if cat in ('put_down', 'place_auto') or (cat == 'place_bin' and rng.random() < .5):
@@ -411,9 +469,13 @@ def prior_for(entry, rng):
     if cat == 'conditional':
         pr['absent'] = sl['cond_kind'] if rng.random() < .45 else (None if pr['absent'] == sl['cond_kind'] else pr['absent'])
     if cat in ('pose_q', 'sort_pose'):
-        pr['lying_p'] = .5
+        pr['lying_p'] = .5 if rng.random() < .5 else .8
     if cat in ('goto', 'find', 'sort_all', 'sort_kinds') and rng.random() < .25:
         pr.update(dyn=True, p_block=.8)
+    if cat in PICKY and rng.random() < .4:     # 집기 실패·경로 없음 뒤 다시 계획해 다시 집는 연습
+        tgt = [sl['cond_kind']] if cat == 'conditional' else (list(sl.get('kinds') or []) or list(B.KINDS))
+        k = tgt[int(rng.integers(len(tgt)))]
+        pr['grip_hard' if rng.random() < .6 else 'walled'] = [k]
     return pr
 
 
@@ -443,6 +505,10 @@ def check(entry, turns, s0, sim):
     say = fin['say']
     if 'reset' in dos and cat != 'reset':
         return False, 'unwanted_reset'
+    if len(turns) < B.MAX_TURNS:
+        quit_ = [k for k, it in sim.items.items() if it['state'] == 'floor' and it['last_fail'] in RETRYABLE and 0 < it['fail_calls'] < 3]
+        if quit_:
+            return False, 'gave_up_' + ','.join(quit_)
     end = {k: it['state'] for k, it in sim.items.items()}
     tags = {k: it['tag'] for k, it in sim.items.items()}
     exist = set(sim.items)
