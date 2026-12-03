@@ -349,7 +349,7 @@ def serve(app, timeline, args, out, T):
             return B.res(False, B.s_sort_none(sorted(kinds or [])), 'not_found')
         res = T.sort_items(kinds=kinds)
         for r in res:
-            lines.append(B.s_sort_line(r['kind'], r['result'], r.get('target_tag')))
+            lines.append(B.s_sort_line(r['kind'], r['result'], r.get('target_tag'), r.get('attempts', 1)))
             if r['result'] not in ('correct', 'not_target'):
                 fails.append(r['result'])
         T.arm_go(T.HP, T.HPI, AM.OPEN, 4)
@@ -375,13 +375,15 @@ def serve(app, timeline, args, out, T):
             return B.res(False, f'바닥에 있는 {B.eul(KIND_KO[k])} 찾지 못했어요.', 'not_found')
         it = its[0]
         it['tries'] = it.get('tries', 0) + 1
-        r = T.pick(it)
-        T.dlog('pick', item=it['kind'], tries=it['tries'], by='chat', **r)
+        r = T.pick(it)                               # 안에서 경로를 다시 계획해 3번까지 시도
+        T.dlog('pick', item=it['kind'], tries=it['tries'], by='chat', **{x: v for x, v in r.items() if x != 'dir'})
+        n = r.get('attempts', 1)
         if r['ok']:
-            return B.res(True, B.s_pick(k, True))
-        T.backoff(.2)
-        why = 'blocked' if r.get('why') == 'blocked' else 'pick_failed'
-        return B.res(False, B.s_pick(k, False, why), why)
+            return B.res(True, B.s_pick(k, True, attempts=n))
+        if r.get('why') == 'pick_failed':
+            T.backoff(.2)
+        why = r.get('why') if r.get('why') in ('blocked', 'no_path') else 'pick_failed'
+        return B.res(False, B.s_pick(k, False, why, n), why)
 
     def sk_find(a):
         if not a['kinds']:
