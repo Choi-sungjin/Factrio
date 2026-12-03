@@ -1,0 +1,1063 @@
+#usda 1.0
+(
+    defaultPrim = "factrio"
+    doc = """Factrio link hierarchy: one Xform per URDF link (link frame = prim frame), visuals and collision shapes (purpose guide) at their URDF origins"""
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    subLayers = [
+        @./robot.usda@,
+        @./sensors.usda@,
+        @./materials.usda@
+    ]
+    upAxis = "Z"
+)
+
+def Xform "factrio" (
+    assetInfo = {
+        string name = "factrio"
+    }
+    kind = "component"
+)
+{
+    def Scope "Geometry"
+    {
+        def Xform "base_link"
+        {
+            double3 xformOp:translate = (0, 0, 0.01)
+            quatd xformOp:orient = (1, 0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+            def Mesh "visual_base" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/base>
+            )
+            {
+                double3 xformOp:translate = (-0.064, 0, 0)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/dark>
+            }
+
+            def Mesh "visual_waffle_plate" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.16, -0.064, 0.0045)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_1" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.16, 0.064, 0.0045)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_2" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.096, -0.064, 0.0045)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_3" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.096, 0.064, 0.0045)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_4" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.032, -0.064, 0.0045)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_5" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.032, 0.064, 0.0045)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_6" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (0.032, -0.064, 0.0045)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_7" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (0.032, 0.064, 0.0045)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_8" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.16, -0.064, 0.042)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_9" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.16, 0.064, 0.042)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_10" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.096, -0.064, 0.042)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_11" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.096, 0.064, 0.042)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_12" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.032, -0.064, 0.042)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_13" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.032, 0.064, 0.042)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_14" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (0.032, -0.064, 0.042)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_15" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (0.032, 0.064, 0.042)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_16" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.16, 0, 0.087)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_17" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.096, 0, 0.087)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_18" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.032, 0, 0.087)
+                quatd xformOp:orient = (6.123234e-17, 0, 0, 1)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_19" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (0.032, 0, 0.087)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_20" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.128, 0.096, 0.087)
+                quatd xformOp:orient = (0.707106781, 0, 0, 0.707106781)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_21" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (0, 0.096, 0.087)
+                quatd xformOp:orient = (0.707106781, 0, 0, 0.707106781)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_22" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (-0.128, -0.096, 0.087)
+                quatd xformOp:orient = (0.707106781, 0, 0, -0.707106781)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Mesh "visual_waffle_plate_23" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./geometries.usd@</Meshes/waffle_plate>
+            )
+            {
+                double3 xformOp:translate = (0, -0.096, 0.087)
+                quatd xformOp:orient = (0.707106781, 0, 0, -0.707106781)
+                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                rel material:binding = </factrio/Looks/light_black>
+            }
+
+            def Cube "collision_box"
+            {
+                uniform token purpose = "guide"
+                double size = 1
+                float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                double3 xformOp:translate = (-0.064, 0, 0.047)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.266, 0.266, 0.094)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+
+            def Xform "base_footprint"
+            {
+                double3 xformOp:translate = (0, 0, -0.01)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+            }
+
+            def Xform "wheel_left_link"
+            {
+                double3 xformOp:translate = (0, 0.144, 0.023)
+                quatd xformOp:orient = (0.707106781, -0.707106781, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                def Mesh "visual_left_tire" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @./geometries.usd@</Meshes/left_tire>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (0.707106781, 0.707106781, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    rel material:binding = </factrio/Looks/dark>
+                }
+
+                def Cylinder "collision_cylinder"
+                {
+                    uniform token purpose = "guide"
+                    uniform token axis = "Z"
+                    double height = 0.018
+                    double radius = 0.033
+                    float3[] extent = [(-0.033, -0.033, -0.009), (0.033, 0.033, 0.009)]
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                }
+            }
+
+            def Xform "wheel_right_link"
+            {
+                double3 xformOp:translate = (0, -0.144, 0.023)
+                quatd xformOp:orient = (0.707106781, -0.707106781, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                def Mesh "visual_right_tire" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @./geometries.usd@</Meshes/right_tire>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (0.707106781, 0.707106781, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    rel material:binding = </factrio/Looks/dark>
+                }
+
+                def Cylinder "collision_cylinder"
+                {
+                    uniform token purpose = "guide"
+                    uniform token axis = "Z"
+                    double height = 0.018
+                    double radius = 0.033
+                    float3[] extent = [(-0.033, -0.033, -0.009), (0.033, 0.033, 0.009)]
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                }
+            }
+
+            def Xform "caster_back_right_link"
+            {
+                double3 xformOp:translate = (-0.177, -0.064, -0.004)
+                quatd xformOp:orient = (0.707106781, -0.707106781, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                def Sphere "visual_sphere" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    double radius = 0.0048
+                    float3[] extent = [(-0.0048, -0.0048, -0.0048), (0.0048, 0.0048, 0.0048)]
+                    double3 xformOp:translate = (0, 0.0012, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    rel material:binding = </factrio/Looks/caster_steel>
+                }
+
+                def Sphere "collision_sphere"
+                {
+                    uniform token purpose = "guide"
+                    double radius = 0.0048
+                    float3[] extent = [(-0.0048, -0.0048, -0.0048), (0.0048, 0.0048, 0.0048)]
+                    double3 xformOp:translate = (0, 0.0012, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                }
+            }
+
+            def Xform "caster_back_left_link"
+            {
+                double3 xformOp:translate = (-0.177, 0.064, -0.004)
+                quatd xformOp:orient = (0.707106781, -0.707106781, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                def Sphere "visual_sphere" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    double radius = 0.0048
+                    float3[] extent = [(-0.0048, -0.0048, -0.0048), (0.0048, 0.0048, 0.0048)]
+                    double3 xformOp:translate = (0, 0.0012, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    rel material:binding = </factrio/Looks/caster_steel>
+                }
+
+                def Sphere "collision_sphere"
+                {
+                    uniform token purpose = "guide"
+                    double radius = 0.0048
+                    float3[] extent = [(-0.0048, -0.0048, -0.0048), (0.0048, 0.0048, 0.0048)]
+                    double3 xformOp:translate = (0, 0.0012, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                }
+            }
+
+            def Xform "imu_link"
+            {
+                double3 xformOp:translate = (0, 0, 0.068)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+            }
+
+            def Xform "base_scan"
+            {
+                double3 xformOp:translate = (-0.036, 0, 0.132)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                def Mesh "visual_lds_03_base" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @./geometries.usd@</Meshes/lds_03_base>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    rel material:binding = </factrio/Looks/lds_housing>
+                }
+
+                def Mesh "visual_lds_03_turret" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @./geometries.usd@</Meshes/lds_03_turret>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    rel material:binding = </factrio/Looks/lds_window>
+                }
+
+                def Mesh "visual_lds_03_brackets" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @./geometries.usd@</Meshes/lds_03_brackets>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    rel material:binding = </factrio/Looks/lds_housing>
+                }
+
+                def Mesh "visual_lds_03_spacers" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @./geometries.usd@</Meshes/lds_03_spacers>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    rel material:binding = </factrio/Looks/white>
+                }
+
+                def Mesh "visual_lds_03_screws" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @./geometries.usd@</Meshes/lds_03_screws>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    rel material:binding = </factrio/Looks/caster_steel>
+                }
+
+                def Cube "collision_box"
+                {
+                    uniform token purpose = "guide"
+                    double size = 1
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                    double3 xformOp:translate = (0.003, 0, -0.0135)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.0452, 0.0526, 0.034)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                }
+            }
+
+            def Xform "link1"
+            {
+                double3 xformOp:translate = (-0.092, 0, 0.091)
+                quatd xformOp:orient = (1, 0, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                def Mesh "visual_link1" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @./geometries.usd@</Meshes/link1>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    rel material:binding = </factrio/Looks/omx_black>
+                }
+
+                def Mesh "collision_link1" (
+                    prepend references = @./geometries.usd@</Meshes/link1>
+                )
+                {
+                    uniform token purpose = "guide"
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                }
+
+                def Xform "link2"
+                {
+                    double3 xformOp:translate = (0.012, 0, 0.017)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                    def Mesh "visual_link2" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                        prepend references = @./geometries.usd@</Meshes/link2>
+                    )
+                    {
+                        double3 xformOp:translate = (0, 0, 0.019)
+                        quatd xformOp:orient = (1, 0, 0, 0)
+                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                        rel material:binding = </factrio/Looks/omx_black>
+                    }
+
+                    def Mesh "collision_link2" (
+                        prepend references = @./geometries.usd@</Meshes/link2>
+                    )
+                    {
+                        uniform token purpose = "guide"
+                        double3 xformOp:translate = (0, 0, 0.019)
+                        quatd xformOp:orient = (1, 0, 0, 0)
+                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    }
+
+                    def Xform "link3"
+                    {
+                        double3 xformOp:translate = (0, 0, 0.0595)
+                        quatd xformOp:orient = (1, 0, 0, 0)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                        def Mesh "visual_link3" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                            prepend references = @./geometries.usd@</Meshes/link3>
+                        )
+                        {
+                            double3 xformOp:translate = (0, 0, 0)
+                            quatd xformOp:orient = (1, 0, 0, 0)
+                            double3 xformOp:scale = (0.001, 0.001, 0.001)
+                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                            rel material:binding = </factrio/Looks/omx_black>
+                        }
+
+                        def Mesh "collision_link3" (
+                            prepend references = @./geometries.usd@</Meshes/link3>
+                        )
+                        {
+                            uniform token purpose = "guide"
+                            double3 xformOp:translate = (0, 0, 0)
+                            quatd xformOp:orient = (1, 0, 0, 0)
+                            double3 xformOp:scale = (0.001, 0.001, 0.001)
+                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                        }
+
+                        def Xform "link4"
+                        {
+                            double3 xformOp:translate = (0.024, 0, 0.128)
+                            quatd xformOp:orient = (1, 0, 0, 0)
+                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                            def Mesh "visual_link4" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                                prepend references = @./geometries.usd@</Meshes/link4>
+                            )
+                            {
+                                double3 xformOp:translate = (0, 0, 0)
+                                quatd xformOp:orient = (1, 0, 0, 0)
+                                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                rel material:binding = </factrio/Looks/omx_black>
+                            }
+
+                            def Mesh "collision_link4" (
+                                prepend references = @./geometries.usd@</Meshes/link4>
+                            )
+                            {
+                                uniform token purpose = "guide"
+                                double3 xformOp:translate = (0, 0, 0)
+                                quatd xformOp:orient = (1, 0, 0, 0)
+                                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                            }
+
+                            def Xform "link5"
+                            {
+                                double3 xformOp:translate = (0.124, 0, 0)
+                                quatd xformOp:orient = (1, 0, 0, 0)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                def Mesh "visual_link5" (
+                                    prepend apiSchemas = ["MaterialBindingAPI"]
+                                    prepend references = @./geometries.usd@</Meshes/link5>
+                                )
+                                {
+                                    double3 xformOp:translate = (0, 0, 0)
+                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    rel material:binding = </factrio/Looks/omx_black>
+                                }
+
+                                def Mesh "collision_link5" (
+                                    prepend references = @./geometries.usd@</Meshes/link5>
+                                )
+                                {
+                                    uniform token purpose = "guide"
+                                    double3 xformOp:translate = (0, 0, 0)
+                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                }
+
+                                def Xform "gripper_left_link"
+                                {
+                                    double3 xformOp:translate = (0.0817, 0.021, 0)
+                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                    def Mesh "visual_gripper_left_palm" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                        prepend references = @./geometries.usd@</Meshes/gripper_left_palm>
+                                    )
+                                    {
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                        rel material:binding = </factrio/Looks/omx_black>
+                                    }
+
+                                    def Mesh "collision_gripper_left_palm" (
+                                        prepend references = @./geometries.usd@</Meshes/gripper_left_palm>
+                                    )
+                                    {
+                                        uniform token purpose = "guide"
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    }
+                                }
+
+                                def Xform "gripper_right_link"
+                                {
+                                    double3 xformOp:translate = (0.0817, -0.021, 0)
+                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                    def Mesh "visual_gripper_right_palm" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                        prepend references = @./geometries.usd@</Meshes/gripper_right_palm>
+                                    )
+                                    {
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                        rel material:binding = </factrio/Looks/omx_black>
+                                    }
+
+                                    def Mesh "collision_gripper_right_palm" (
+                                        prepend references = @./geometries.usd@</Meshes/gripper_right_palm>
+                                    )
+                                    {
+                                        uniform token purpose = "guide"
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    }
+                                }
+
+                                def Xform "end_effector_link"
+                                {
+                                    double3 xformOp:translate = (0.126, 0, 0)
+                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                    def Cube "visual_box" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                    )
+                                    {
+                                        double size = 1
+                                        float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.01, 0.01, 0.01)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                        rel material:binding = </factrio/Looks/red>
+                                    }
+                                }
+
+                                def Xform "wrist_bracket"
+                                {
+                                    double3 xformOp:translate = (0, 0, 0)
+                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                    def Mesh "visual_wrist_bracket_visual" (
+                                        prepend references = @./geometries.usd@</Meshes/wrist_bracket_visual>
+                                    )
+                                    {
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                        over "wrist_white_pla" (
+                                            prepend apiSchemas = ["MaterialBindingAPI"]
+                                        )
+                                        {
+                                            rel material:binding = </factrio/Looks/wrist_white_pla>
+                                        }
+
+                                        over "wrist_bolt_steel" (
+                                            prepend apiSchemas = ["MaterialBindingAPI"]
+                                        )
+                                        {
+                                            rel material:binding = </factrio/Looks/wrist_bolt_steel>
+                                        }
+                                    }
+
+                                    def Mesh "collision_project3_wrist" (
+                                        prepend references = @./geometries.usd@</Meshes/project3_wrist>
+                                    )
+                                    {
+                                        uniform token purpose = "guide"
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    }
+
+                                    def Mesh "collision_project3_hardware" (
+                                        prepend references = @./geometries.usd@</Meshes/project3_hardware>
+                                    )
+                                    {
+                                        uniform token purpose = "guide"
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    }
+
+                                    def Xform "camera_bottom_screw_frame"
+                                    {
+                                        double3 xformOp:translate = (0.03254423, 0, 0.05809733)
+                                        quatd xformOp:orient = (0.965925826, 0, 0.258819045, 0)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                        def Xform "camera_link"
+                                        {
+                                            double3 xformOp:translate = (0.0106, 0.0175, 0.0125)
+                                            quatd xformOp:orient = (1, 0, 0, 0)
+                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                            def Mesh "visual_D435_body" (
+                                                prepend apiSchemas = ["MaterialBindingAPI"]
+                                                prepend references = @./geometries.usd@</Meshes/D435_body>
+                                            )
+                                            {
+                                                double3 xformOp:translate = (-0.0106, -0.0175, -0.0125)
+                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                double3 xformOp:scale = (0.001, 0.001, 0.001)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                rel material:binding = </factrio/Looks/aluminum>
+                                            }
+
+                                            def Cube "collision_box"
+                                            {
+                                                uniform token purpose = "guide"
+                                                double size = 1
+                                                float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                                                double3 xformOp:translate = (-0.008225, -0.0175, 0)
+                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                double3 xformOp:scale = (0.02505, 0.09, 0.025)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                            }
+
+                                            def Xform "camera_depth_frame"
+                                            {
+                                                double3 xformOp:translate = (0, 0, 0)
+                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                                def Xform "camera_depth_optical_frame"
+                                                {
+                                                    double3 xformOp:translate = (0, 0, 0)
+                                                    quatd xformOp:orient = (0.5, -0.5, 0.5, -0.5)
+                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                                                }
+                                            }
+
+                                            def Xform "camera_infra1_frame"
+                                            {
+                                                double3 xformOp:translate = (0, 0, 0)
+                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                                def Xform "camera_infra1_optical_frame"
+                                                {
+                                                    double3 xformOp:translate = (0, 0, 0)
+                                                    quatd xformOp:orient = (0.5, -0.5, 0.5, -0.5)
+                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                                                }
+                                            }
+
+                                            def Xform "camera_infra2_frame"
+                                            {
+                                                double3 xformOp:translate = (0, -0.05, 0)
+                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                                def Xform "camera_infra2_optical_frame"
+                                                {
+                                                    double3 xformOp:translate = (0, 0, 0)
+                                                    quatd xformOp:orient = (0.5, -0.5, 0.5, -0.5)
+                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                                                }
+                                            }
+
+                                            def Xform "camera_color_frame"
+                                            {
+                                                double3 xformOp:translate = (0, 0.015, 0)
+                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                                                def Xform "camera_color_optical_frame"
+                                                {
+                                                    double3 xformOp:translate = (0, 0, 0)
+                                                    quatd xformOp:orient = (0.5, -0.5, 0.5, -0.5)
+                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            def Xform "pi_camera_link"
+            {
+                double3 xformOp:translate = (0.073, 0.011, 0.0798)
+                quatd xformOp:orient = (6.123234e-17, 1, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+                def Mesh "visual_pi_camera_visual" (
+                    prepend references = @./geometries.usd@</Meshes/pi_camera_visual>
+                )
+                {
+                    double3 xformOp:translate = (0, 0, 0)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001, 0.001, 0.001)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                    over "pi_bracket_black" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_bracket_black>
+                    }
+
+                    over "pi_spacer_rubber" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_spacer_rubber>
+                    }
+
+                    over "pi_pcb_green" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_pcb_green>
+                    }
+
+                    over "pi_gold_pads" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_gold_pads>
+                    }
+
+                    over "pi_sensor_charcoal" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_sensor_charcoal>
+                    }
+
+                    over "pi_lens_bezel" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_lens_bezel>
+                    }
+
+                    over "pi_black_details" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_black_details>
+                    }
+
+                    over "pi_lens_pinhole" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_lens_pinhole>
+                    }
+
+                    over "pi_flex_neck" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_flex_neck>
+                    }
+
+                    over "pi_csi_ivory" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_csi_ivory>
+                    }
+
+                    over "pi_ffc_white" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_ffc_white>
+                    }
+
+                    over "pi_ffc_blue" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_ffc_blue>
+                    }
+
+                    over "pi_screws_gunmetal" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_screws_gunmetal>
+                    }
+
+                    over "pi_nuts_steel" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </factrio/Looks/pi_nuts_steel>
+                    }
+                }
+
+                def Cube "collision_box"
+                {
+                    uniform token purpose = "guide"
+                    double size = 1
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                    double3 xformOp:translate = (-0.0115, 0.011, 0.01105)
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.033, 0.028, 0.0275)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                }
+
+                def Xform "pi_camera_optical_frame"
+                {
+                    double3 xformOp:translate = (0.0034, 0.011, 0.0092)
+                    quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                }
+            }
+        }
+    }
+}

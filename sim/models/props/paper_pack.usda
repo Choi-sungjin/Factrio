@@ -8,11 +8,16 @@
 
 def Xform "PaperPack" (
     prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
-    doc = "Empty 200 mL paper carton: 55 x 55 x 95 mm (~35 g sim-stabilized). Origin: bottom centre."
+    doc = "Real 190 mL Tetra Brik paper carton (Choco/Matcha Emong): 37 (X) x 50 (Y) x 118 (Z) mm (~35 g sim-stabilized). Origin: bottom centre. Variants: packType = choco_emong (default) | matcha_emong; deform = clean (default) | dented_squeeze | crushed_axial | crushed_kink | crushed_side."
     kind = "component"
+    variants = {
+        string deform = "clean"
+        string packType = "choco_emong"
+    }
+    prepend variantSets = ["packType", "deform"]
 )
 {
-    point3f physics:centerOfMass = (0, 0, 0.0475)
+    point3f physics:centerOfMass = (0, 0, 0.059)
     float physics:mass = 0.035
     custom float physxRigidBody:angularDamping = 1.5
     custom bool physxRigidBody:enableCCD = 1
@@ -31,59 +36,154 @@ def Xform "PaperPack" (
             float physics:restitution = 0
             float physics:staticFriction = 1
         }
-
-        def Material "Paper"
-        {
-            token outputs:surface.connect = </PaperPack/Looks/Paper/Surface.outputs:surface>
-
-            def Shader "Surface"
+    }
+    variantSet "packType" = {
+        "choco_emong" {
+            over "Looks"
             {
-                uniform token info:id = "UsdPreviewSurface"
-                color3f inputs:diffuseColor = (0.96, 0.96, 0.93)
-                float inputs:metallic = 0
-                float inputs:roughness = 0.8
-                token outputs:surface
+                def Material "Paper"
+                {
+                    token outputs:surface.connect = </PaperPack/Looks/Paper/Surface.outputs:surface>
+
+                    def Shader "St"
+                    {
+                        uniform token info:id = "UsdPrimvarReader_float2"
+                        token inputs:varname = "st"
+                        float2 outputs:result
+                    }
+
+                    def Shader "Tex"
+                    {
+                        uniform token info:id = "UsdUVTexture"
+                        asset inputs:file = @./textures/paper_choco_emong.jpg@
+                        token inputs:sourceColorSpace = "sRGB"
+                        float2 inputs:st.connect = </PaperPack/Looks/Paper/St.outputs:result>
+                        token inputs:wrapS = "repeat"
+                        token inputs:wrapT = "clamp"
+                        float3 outputs:rgb
+                    }
+
+                    def Shader "Surface"
+                    {
+                        uniform token info:id = "UsdPreviewSurface"
+                        color3f inputs:diffuseColor.connect = </PaperPack/Looks/Paper/Tex.outputs:rgb>
+                        float inputs:metallic = 0
+                        float inputs:roughness = 0.62
+                        token outputs:surface
+                    }
+                }
             }
+
         }
-
-        def Material "Band"
-        {
-            token outputs:surface.connect = </PaperPack/Looks/Band/Surface.outputs:surface>
-
-            def Shader "Surface"
+        "matcha_emong" {
+            over "Looks"
             {
-                uniform token info:id = "UsdPreviewSurface"
-                color3f inputs:diffuseColor = (0.2, 0.55, 0.3)
-                float inputs:metallic = 0
-                float inputs:roughness = 0.75
-                token outputs:surface
+                def Material "Paper"
+                {
+                    token outputs:surface.connect = </PaperPack/Looks/Paper/Surface.outputs:surface>
+
+                    def Shader "St"
+                    {
+                        uniform token info:id = "UsdPrimvarReader_float2"
+                        token inputs:varname = "st"
+                        float2 outputs:result
+                    }
+
+                    def Shader "Tex"
+                    {
+                        uniform token info:id = "UsdUVTexture"
+                        asset inputs:file = @./textures/paper_matcha_emong.jpg@
+                        token inputs:sourceColorSpace = "sRGB"
+                        float2 inputs:st.connect = </PaperPack/Looks/Paper/St.outputs:result>
+                        token inputs:wrapS = "repeat"
+                        token inputs:wrapT = "clamp"
+                        float3 outputs:rgb
+                    }
+
+                    def Shader "Surface"
+                    {
+                        uniform token info:id = "UsdPreviewSurface"
+                        color3f inputs:diffuseColor.connect = </PaperPack/Looks/Paper/Tex.outputs:rgb>
+                        float inputs:metallic = 0
+                        float inputs:roughness = 0.62
+                        token outputs:surface
+                    }
+                }
             }
+
         }
     }
+    variantSet "deform" = {
+        "clean" {
+            def Mesh "Body" (
+                prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+                prepend references = @./meshes/paper_pack_geom.usdc@</Geom/clean>
+            )
+            {
+                rel material:binding = </PaperPack/Looks/Paper>
+                rel material:binding:physics = </PaperPack/Looks/PaperPhysics> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token physics:approximation = "convexHull"
+            }
 
-    def Cube "Body" (
-        prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI"]
-    )
-    {
-        rel material:binding = </PaperPack/Looks/Paper>
-        rel material:binding:physics = </PaperPack/Looks/PaperPhysics> (
-            bindMaterialAs = "weakerThanDescendants"
-        )
-        double size = 1
-        float3 xformOp:scale = (0.055, 0.055, 0.095)
-        double3 xformOp:translate = (0, 0, 0.0475)
-        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
-    }
+        }
+        "crushed_axial" {
+            def Mesh "Body" (
+                prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+                prepend references = @./meshes/paper_pack_geom.usdc@</Geom/crushed_axial>
+            )
+            {
+                rel material:binding = </PaperPack/Looks/Paper>
+                rel material:binding:physics = </PaperPack/Looks/PaperPhysics> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token physics:approximation = "convexHull"
+            }
 
-    def Cube "Band" (
-        prepend apiSchemas = ["MaterialBindingAPI"]
-    )
-    {
-        rel material:binding = </PaperPack/Looks/Band>
-        double size = 1
-        float3 xformOp:scale = (0.0556, 0.0556, 0.02)
-        double3 xformOp:translate = (0, 0, 0.06)
-        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        "crushed_kink" {
+            def Mesh "Body" (
+                prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+                prepend references = @./meshes/paper_pack_geom.usdc@</Geom/crushed_kink>
+            )
+            {
+                rel material:binding = </PaperPack/Looks/Paper>
+                rel material:binding:physics = </PaperPack/Looks/PaperPhysics> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token physics:approximation = "convexHull"
+            }
+
+        }
+        "crushed_side" {
+            def Mesh "Body" (
+                prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+                prepend references = @./meshes/paper_pack_geom.usdc@</Geom/crushed_side>
+            )
+            {
+                rel material:binding = </PaperPack/Looks/Paper>
+                rel material:binding:physics = </PaperPack/Looks/PaperPhysics> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token physics:approximation = "convexHull"
+            }
+
+        }
+        "dented_squeeze" {
+            def Mesh "Body" (
+                prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+                prepend references = @./meshes/paper_pack_geom.usdc@</Geom/dented_squeeze>
+            )
+            {
+                rel material:binding = </PaperPack/Looks/Paper>
+                rel material:binding:physics = </PaperPack/Looks/PaperPhysics> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token physics:approximation = "convexHull"
+            }
+
+        }
     }
 }
 
