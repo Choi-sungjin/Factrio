@@ -38,6 +38,7 @@ def combos():
         add('pick', {'kinds': [k]}, f'{KO_VAR[k]}를 집어(들어) 달라', 2)
         add('find', {'kinds': [k]}, f'{KO_VAR[k]}를 찾아서 보여 달라(그 앞으로 가 달라)', 2)
         add('bins_q', {'kinds': [k]}, f'{KO_VAR[k]}는 어느 수거함(몇 번 태그)에 버려야 하는지 묻기', 1)
+        add('bins_where', {'kinds': [k]}, f'{KO[k]} 수거함이 지금 어디(동쪽 벽 어느 쪽)에 있는지 묻기', 2)
         add('size_q', {'which': 'kind', 'kinds': [k]}, f'{KO_VAR[k]}의 크기(높이)가 얼마인지 묻기', 1)
     add('sort_all', {}, '쓰레기를 전부 분리수거해 달라', 6)
     for ks in (['can'], ['bottle'], ['carton'], ['can', 'bottle'], ['can', 'carton'], ['bottle', 'carton']):
@@ -51,6 +52,7 @@ def combos():
     for p in ('start', 'center', 'bin_can', 'bin_bottle', 'bin_carton'):
         add('goto', {'place': p}, f'{PL_KO[p]}로 가 달라', 2 if p in ('start', 'center') else 1)
     add('look_around', {}, '제자리에서 주변을 둘러봐 달라', 3)
+    add('scan_bins', {}, '수거함들의 AprilTag(태그)를 찍어 읽어서 어느 통이 무슨 수거함인지 확인하고 알려 달라', 4)
     add('reset', {}, '쓰레기를 새로 배치해 달라(처음부터 다시 섞어 달라)', 3)
     add('status', {}, '로봇이 지금 무엇을 하는지, 상태가 어떤지, 손에 뭘 들었는지 묻기', 3)
     add('chitchat', {}, '로봇에게 하는 인사·감사·칭찬·잡담·자기소개 요청(작업 지시가 아님)', 4)
@@ -112,7 +114,7 @@ def main():
     old = [json.loads(l) for l in open(args.out)] if args.out.exists() else []
     if old and not args.only and args.style != 'short':
         raise SystemExit(f'이미 있음: {args.out} (새 범주만 덧붙이려면 --only, 짧은 명령은 --style short)')
-    ledger = BA.Ledger(run='make_commands', budget=44.92)
+    ledger = BA.Ledger(run='make_commands', budget=47.85)
     agent = BA.GptAgent('gpt-6.2-sol', 'low', ledger, usage_path=args.out.parent / 'gen_usage.jsonl')
     jobs = []
     for cat, sl, mean, n in combos():

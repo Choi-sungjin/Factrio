@@ -8,8 +8,8 @@
 |---|---|
 | `brain_io.py` | 턴 형식(입력 world·steps_so_far → 출력 thought·do·kinds·bin·place·say), 교사·학생 시스템 프롬프트, 상태와 기술 결과 문장(Isaac·시뮬 공용) |
 | `brain_agents.py` | `GptAgent`(Responses API, 증류 비용 장부와 상한), `RuleAgent`(낱말 규칙), `QwenAgent`(학생) |
-| `chat_sim.py` | 텍스트 경기장 시뮬. 기술 결과를 Isaac 실측에 맞춘 확률로 뽑고, 동적 상자·누운 물체를 반영. 25범주 성공 판정(`check`, 동의어·제자리 보정 `recheck`) |
-| `make_commands.py` | 명령 말뭉치. 범주·슬롯은 코드로 정하고 표현은 Sol(low)이 바꿔 말함. `data/commands.jsonl` 1,993개(v3에서 누운 쓰레기·재시도 명령 추가), 시험 15%는 묶음 단위로 분리, 정답 세트 123개 |
+| `chat_sim.py` | 텍스트 경기장 시뮬. 기술 결과를 Isaac 실측에 맞춘 확률로 뽑고, 동적 상자·누운 물체·놓침·충돌을 반영. 27범주 성공 판정(`check_category`, 동의어·제자리 보정 `recheck`)과 마지막 답의 보고 판정(`report_check`) |
+| `make_commands.py` | 명령 말뭉치. 범주·슬롯은 코드로 정하고 표현은 Sol(low)이 바꿔 말함. `data/commands.jsonl` 2,091개(v3 누운 쓰레기·재시도, v5 수거함 위치·태그 읽기 명령 추가), 시험 15%는 묶음 단위로 분리, 정답 세트 123개 |
 | `brain_prompt.py` | 학생 프롬프트·라벨, 디코딩. 생각은 탐욕 생성(한자 토큰 억제), do·kinds·bin·place는 후보 로그우도(공유 프롬프트 KV 캐시), say는 생성 |
 | `train_brain.py` | Distilling Step-by-Step 두 과제: `[THINK]` 생각+행동, `[ACT]` 행동만. LoRA r16, 묶음 2 × 누적 8. `폴더:비율`로 데이터별 표본 비율, `--init`으로 이전 어댑터에서 이어 학습 |
 | `robot_brain.py` | 이전 한 번 해석기(규칙·GPT)와 규칙 낱말 표 |
@@ -56,4 +56,49 @@ $LEROBOT_PY learning/brain/train_brain.py OUT/student-brain-v3 OUT/teacher-sol-v
   --init OUT/student-brain-v2/adapter --epochs 1 --lr 1e-4 --batch 2 --accum 8
 ```
 
-결과는 `docs/experiments/thinking-brain/RESULTS.md`(v2)와 `docs/experiments/thinking-brain-v3/RESULTS.md`(v3)에 있습니다.
+
+## v4: 수거함 태그 읽기 (`data/v4/`)
+
+수거함 순서를 무작위로 두고 AprilTag를 읽어야(`scan_bins`) 어느 통인지 알게 한 환경입니다. v3 어댑터에서 1에폭 이어 학습했습니다.
+
+| 데이터 | 회차 | 교사 성공률 |
+|---|---|---|
+| `teacher-v4` | 2,500 | 93.9% |
+| `teacher-v4-bins` | 250 | 99.2% |
+| `teacher-v4-pilot` | 40 | 92.5% |
+| `teacher-v4-binspilot` | 12 | 100% |
+
+## v5: 도면 경기장 (`data/v5/`)
+
+텍스트 시뮬을 Isaac v5 경기장(`sim/arena_chat/README.md`)과 같은 규칙으로 바꿨습니다.
+- 수거함: 도면대로 동쪽 벽 3칸 고정, 어느 칸이 어느 태그인지는 무작위 → `scan_bins`로 AprilTag를 읽어야 앎
+- 쓰레기: 도면 수거 1·2·3 자리 ±15 cm에 종류 무작위 배정, 누운 쓰레기 50%
+- 놓침 50%: 놓치면 경기장 안 0.3~0.5 m로 튕겨 나가고(누운 물체는 30%가 벽에 붙어 접근 경로가 없어짐) 다시 찾아 재시도
+- 접근 경로 없음: 후진(70%) 또는 다른 길로 돌며 손목 카메라로 다시 찾기
+- 동적 상자: 미션마다 한 번 경로 앞, 20초 보임 ↔ 60초 사라짐 반복. 라이다 코스트맵이 본 상자는 20초 기억
+- 충돌·비상 정지는 결과 문장에 붙여 두뇌에 알림
+- 분리수거 순서: 말한 순서가 없으면 로봇→쓰레기→수거함 경로 비용이 낮은 것부터
+
+보고 판정(`report_check`)은 마지막 답에서 세 가지를 실패로 잡습니다.
+- 태그를 실제로 읽었는데 "태그를 못 읽었다"는 이유를 지어냄(`fabricated_reason`)
+- 남긴 쓰레기의 실제 이유(누워서 안 들어감·상자에 막힘·놓침·경로 없음 등)를 말하지 않음(`reason_missing_*`)
+- 넣지 않은 것을 넣었다고 하거나, 넣은 수거함을 다르게 말함(`claimed_not_done_*`, `misreported_bin_*`), 충돌을 말하지 않음(`unreported_collision`)
+
+| 데이터 | 회차 | 명령 | 교사 성공률 |
+|---|---|---|---|
+| `teacher-v5` | 2,800 | `data/commands.jsonl` 전체 범주 | 94.3% |
+| `teacher-v5-bins` | 250 | `data/commands_bins.jsonl` 수거함 위치·태그 읽기 3범주 | 100% |
+| `teacher-v5-focus` | 400 | `data/commands_focus.jsonl` 넣기·누운 쓰레기·순서 9범주 | 91.0% |
+| `teacher-v5-pilot` | 40 | `data/commands.jsonl` 시범 수집 | 95% |
+
+```bash
+# 교사 수집(Sol medium, 장부 상한으로 비용 제한)
+python3 learning/brain/chat_sim.py OUT/teacher-v5-bins --agent gpt --commands learning/brain/data/commands_bins.jsonl --split train --episodes 250 --seed 385000 --workers 12 --budget 67.85
+python3 learning/brain/chat_sim.py OUT/teacher-v5-focus --agent gpt --commands learning/brain/data/commands_focus.jsonl --split train --episodes 400 --seed 387000 --workers 14 --budget 67.85
+python3 learning/brain/chat_sim.py OUT/teacher-v5 --agent gpt --split train --episodes 2800 --seed 390000 --workers 14 --budget 67.85
+# v4 어댑터에서 1에폭 이어 학습
+$LEROBOT_PY learning/brain/train_brain.py OUT/student-brain-v5 OUT/teacher-v5 OUT/teacher-v5-bins OUT/teacher-v5-focus OUT/teacher-v5-pilot \
+  --init OUT/student-brain-v4/adapter --epochs 1 --lr 1e-4 --batch 2 --accum 8
+```
+
+결과는 `docs/experiments/thinking-brain/RESULTS.md`(v2), `docs/experiments/thinking-brain-v3/RESULTS.md`(v3), `docs/experiments/thinking-brain-v5/RESULTS.md`(v5)에 있습니다.
