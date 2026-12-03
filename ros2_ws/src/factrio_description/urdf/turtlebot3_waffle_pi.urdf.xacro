@@ -2,8 +2,8 @@
 <!-- TurtleBot3 Waffle Pi -->
 <!--
 Updated against official ROBOTIS turtlebot3 / turtlebot3_manipulation / turtlebot3_simulations:
-- Exact pi/2 wheel & caster frame rotations (eliminating 0.046 deg camber error from 1.57 approximation)
-- Ball-caster sphere collision (radius 0.005 m, bottom flush at z=0.000 m matching model.sdf)
+- Drive wheel joint roll of -1.57 rad matches model/turtlebot.urdf; caster joint roll is -pi/2
+- Ball-caster sphere collision (radius 0.004763 m, bottom flush at z=0.000 m matching model.sdf)
 - DYNAMIXEL XL430-W250-T wheel effort/velocity limits and joint damping
 - Realistic base_link CoM (-0.064 0 0.047) and LDS-03 (COIN-D4) scan link
 -->
@@ -94,7 +94,7 @@ Updated against official ROBOTIS turtlebot3 / turtlebot3_manipulation / turtlebo
   <joint name="${prefix}wheel_left_joint" type="continuous">
     <parent link="${prefix}base_link"/>
     <child link="${prefix}wheel_left_link"/>
-    <origin xyz="0.0 0.144 0.023" rpy="${-pi*0.5} 0 0"/>
+    <origin xyz="0.0 0.144 0.023" rpy="-1.57 0 0"/>
     <axis xyz="0 0 1"/>
     <limit effort="1.5" velocity="24.5"/>
     <dynamics damping="0.01"/>
@@ -128,7 +128,7 @@ Updated against official ROBOTIS turtlebot3 / turtlebot3_manipulation / turtlebo
   <joint name="${prefix}wheel_right_joint" type="continuous">
     <parent link="${prefix}base_link"/>
     <child link="${prefix}wheel_right_link"/>
-    <origin xyz="0.0 -0.144 0.023" rpy="${-pi*0.5} 0 0"/>
+    <origin xyz="0.0 -0.144 0.023" rpy="-1.57 0 0"/>
     <axis xyz="0 0 1"/>
     <limit effort="1.5" velocity="24.5"/>
     <dynamics damping="0.01"/>
@@ -175,9 +175,9 @@ Updated against official ROBOTIS turtlebot3 / turtlebot3_manipulation / turtlebo
     </visual>
 
     <collision>
-      <origin xyz="0 0.0012 0" rpy="0 0 0"/>
+      <origin xyz="0 0.001237 0" rpy="0 0 0"/>
       <geometry>
-        <sphere radius="0.0048"/>
+        <sphere radius="0.004763"/>
       </geometry>
     </collision>
 
@@ -206,9 +206,9 @@ Updated against official ROBOTIS turtlebot3 / turtlebot3_manipulation / turtlebo
     </visual>
 
     <collision>
-      <origin xyz="0 0.0012 0" rpy="0 0 0"/>
+      <origin xyz="0 0.001237 0" rpy="0 0 0"/>
       <geometry>
-        <sphere radius="0.0048"/>
+        <sphere radius="0.004763"/>
       </geometry>
     </collision>
 
@@ -279,7 +279,7 @@ Updated against official ROBOTIS turtlebot3 / turtlebot3_manipulation / turtlebo
     <collision>
       <origin xyz="0.003 0 -0.0135" rpy="0 0 0"/>
       <geometry>
-        <box size="0.0452 0.0526 0.034"/>
+        <box size="0.038 0.038 0.034"/>
       </geometry>
     </collision>
 

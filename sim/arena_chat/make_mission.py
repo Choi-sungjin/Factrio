@@ -57,7 +57,7 @@ sub("    timeline = omni.timeline.get_timeline_interface()\n    timeline.play()\
     "        except Exception:\n"
     "            import traceback; traceback.print_exc(); _sys.stdout.flush(); _sys.stderr.flush(); raise\n"
     "    timeline = omni.timeline.get_timeline_interface()\n    timeline.play()\n")
-sub("    bridge = None\n    if not args.no_robot",
+sub("    bridge = None\n",
     "    if args.mission_out is not None and primary_root_path is not None:\n"
     "        try:\n"
     "            AM.run(app, timeline, primary_root_path, args, Articulation, RigidPrim)\n"
@@ -65,6 +65,6 @@ sub("    bridge = None\n    if not args.no_robot",
     "            import traceback, sys as _s2; traceback.print_exc(); _s2.stdout.flush(); _s2.stderr.flush(); raise\n"
     "        timeline.stop()\n"
     "        return\n\n"
-    "    bridge = None\n    if not args.no_robot")
+    "    bridge = None\n")
 dst.write_text(s)
 print('작성', dst)

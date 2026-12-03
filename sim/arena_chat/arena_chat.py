@@ -440,7 +440,7 @@ def serve(app, timeline, args, out, T):
         seed = int(time.time() * 1000) % 1000000
         rng = np.random.default_rng(seed)
         walls = [b for b in S['boxes'] if ox - .1 < b[0] < ox + 1.97 and oy - .1 < b[1] < oy + 2.31]
-        lying = {it['kind']: bool(rng.random() < getattr(args, 'lying_p', 0.)) for it in S['items']}
+        lying = {it['kind']: bool(rng.random() < getattr(args, 'lying_p', .5)) for it in S['items']}
         lay = AM.random_layout(seed, ox, oy, S['start'], walls, S['bins'], [it['kind'] for it in S['items']], n_obst=0, lying=lying)
         T.drive(0., 0.)
         T.arm_go(T.HP, T.HPI, AM.OPEN, 6)

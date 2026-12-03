@@ -24,9 +24,9 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
       </visual>
 
       <collision>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <origin xyz="0 0 0.0202" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="${meshes_file_direction}/link1.stl" scale="0.001 0.001 0.001"/>
+          <box size="0.0464 0.0284 0.0404"/>
         </geometry>
       </collision>
 
@@ -58,9 +58,9 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
       </visual>
 
       <collision>
-        <origin xyz="0 0 0.019" rpy="0 0 0"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="${meshes_file_direction}/link2.stl" scale="0.001 0.001 0.001"/>
+          <mesh filename="${meshes_file_direction}/rmx52_link2.stl" scale="0.001 0.001 0.001"/>
         </geometry>
       </collision>
 
@@ -95,7 +95,7 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="${meshes_file_direction}/link3.stl" scale="0.001 0.001 0.001"/>
+          <mesh filename="${meshes_file_direction}/rmx52_link3.stl" scale="0.001 0.001 0.001"/>
         </geometry>
       </collision>
 
@@ -130,7 +130,7 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="${meshes_file_direction}/link4.stl" scale="0.001 0.001 0.001"/>
+          <mesh filename="${meshes_file_direction}/rmx52_link4.stl" scale="0.001 0.001 0.001"/>
         </geometry>
       </collision>
 
@@ -165,7 +165,7 @@ from OpenMANIPULATOR-X hardware / humble URDF, avoiding the 17 mm link1-link2 in
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <geometry>
-          <mesh filename="${meshes_file_direction}/link5.stl" scale="0.001 0.001 0.001"/>
+          <mesh filename="${meshes_file_direction}/rmx52_link5.stl" scale="0.001 0.001 0.001"/>
         </geometry>
       </collision>
 

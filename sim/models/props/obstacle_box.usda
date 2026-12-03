@@ -8,12 +8,16 @@
 
 def Xform "ObstacleBox" (
     prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
-    doc = "Obstacle box 300 x 200 x 200 mm, ~0.3 kg, rigid body. Origin: bottom centre."
+    doc = "Real Bambu Lab 1kg cardboard box dynamic navigation obstacle: 70 (X) x 205 (Y) x 205 (Z) mm upright (or 205 x 205 x 70 mm flat via pose variant), ~0.18 kg rigid body. Origin: bottom centre."
     kind = "component"
+    variants = {
+        string pose = "upright"
+    }
+    prepend variantSets = "pose"
 )
 {
-    point3f physics:centerOfMass = (0, 0, 0.1)
-    float physics:mass = 0.3
+    point3f physics:centerOfMass = (0, 0, 0.1025)
+    float physics:mass = 0.18
     custom float physxRigidBody:angularDamping = 1.5
     custom bool physxRigidBody:enableCCD = 1
     custom float physxRigidBody:linearDamping = 0.4
@@ -27,38 +31,92 @@ def Xform "ObstacleBox" (
             prepend apiSchemas = ["PhysicsMaterialAPI"]
         )
         {
-            float physics:dynamicFriction = 0.55
+            float physics:dynamicFriction = 0.6
             float physics:restitution = 0
-            float physics:staticFriction = 0.65
+            float physics:staticFriction = 0.7
         }
 
         def Material "Cardboard"
         {
             token outputs:surface.connect = </ObstacleBox/Looks/Cardboard/Surface.outputs:surface>
 
+            def Shader "St"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+
+            def Shader "Tex"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/obstacle_box.jpg@
+                token inputs:sourceColorSpace = "sRGB"
+                float2 inputs:st.connect = </ObstacleBox/Looks/Cardboard/St.outputs:result>
+                token inputs:wrapS = "repeat"
+                token inputs:wrapT = "clamp"
+                float3 outputs:rgb
+            }
+
             def Shader "Surface"
             {
                 uniform token info:id = "UsdPreviewSurface"
-                color3f inputs:diffuseColor = (0.72, 0.55, 0.35)
+                color3f inputs:diffuseColor.connect = </ObstacleBox/Looks/Cardboard/Tex.outputs:rgb>
                 float inputs:metallic = 0
-                float inputs:roughness = 0.9
+                float inputs:roughness = 0.82
                 token outputs:surface
             }
         }
     }
+    variantSet "pose" = {
+        "flat" {
+            def Mesh "Visual" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./meshes/obstacle_box_geom.usdc@</Geom/flat>
+            )
+            {
+                rel material:binding = </ObstacleBox/Looks/Cardboard>
+            }
 
-    def Cube "Body" (
-        prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI"]
-    )
-    {
-        rel material:binding = </ObstacleBox/Looks/Cardboard>
-        rel material:binding:physics = </ObstacleBox/Looks/BoxPhysics> (
-            bindMaterialAs = "weakerThanDescendants"
-        )
-        double size = 1
-        float3 xformOp:scale = (0.3, 0.2, 0.2)
-        double3 xformOp:translate = (0, 0, 0.1)
-        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            def Cube "Collider" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </ObstacleBox/Looks/BoxPhysics> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 1
+                float3 xformOp:scale = (0.205, 0.205, 0.07)
+                double3 xformOp:translate = (0, 0, 0.035)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+        }
+        "upright" {
+            def Mesh "Visual" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./meshes/obstacle_box_geom.usdc@</Geom/upright>
+            )
+            {
+                rel material:binding = </ObstacleBox/Looks/Cardboard>
+            }
+
+            def Cube "Collider" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </ObstacleBox/Looks/BoxPhysics> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+                double size = 1
+                float3 xformOp:scale = (0.07, 0.205, 0.205)
+                double3 xformOp:translate = (0, 0, 0.1025)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+        }
     }
 }
 

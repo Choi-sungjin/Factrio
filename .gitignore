@@ -26,3 +26,5 @@ checkpoints/
 sim/launch/_mission_episode.py
 sim/launch/_demo_episode.py
 learning/planner/.qwen_worker.log
+
+.DS_Store

@@ -7,11 +7,11 @@
 ## 1. 맵 및 미션 소품 구성
 
 ### A. 경기장 벽체 (`Project2_Turtle_Ninja` 동일 부품)
-- **1세트(`single`) 치수**: 기둥 중심 **`1,862 × 2,202 mm`** (외곽 `1.922 × 2.262 × 0.390 m`, 180° 점대칭)
+- **1세트(`single`, 기본값) 치수**: 기둥 중심 **`1,862 × 2,202 mm`** (외곽 `1.922 × 2.262 × 0.390 m`, 180° 점대칭)
   - 가로(남·북): `734 + 394 + 734 mm` (`720 + 380 + 720 mm` 벽판)
   - 세로(동·서): `734 + 734 + 734 mm` (`720 mm` 벽판 × 3)
   - 내부 격벽 2개: 서쪽 벽 `y = 734 mm`에서 동쪽으로 `394 mm` 돌출 / 동쪽 벽 `y = 1,468 mm`에서 서쪽으로 `394 mm` 돌출 (`380 mm` 벽판 + 끝단 `3030`)
-- **4세트(`quad`, 기본값)**: 동일한 경기장 4개(`set_1` SW, `set_2` SE, `set_3` NW, `set_4` NE)가 중앙 십자(`+`) 벽을 공유하는 **2×2 블록 (`3,724 × 4,404 mm`**, 외곽 `3.784 × 4.464 × 0.390 m`)
+- **4세트(`quad`, `--layout quad` 옵션)**: 동일한 경기장 4개(`set_1` SW, `set_2` SE, `set_3` NW, `set_4` NE)가 중앙 십자(`+`) 벽을 공유하는 **2×2 블록 (`3,724 × 4,404 mm`**, 외곽 `3.784 × 4.464 × 0.390 m`)
 - **연결 파트**: `3030` 알루미늄 + `D60` 마운트(`Ø60 × 25 mm`), `R3` 분리형 연결기둥 + `R5` 마운트(`Ø60 × 73.55 mm`, M3 체결 볼트 6개 포함)
 
 ### B. 미션 소품 (`sim/models/props/` & `sim/config/mission_props.json`)
@@ -19,7 +19,7 @@
 |---|---|---|
 | **분리수거함 3개** (`recycle_bin.usda`) | **전부 화이트 PLA** (`246(W) × 196(D) × 160(H) mm`, 북쪽 벽을 따라 입구는 남쪽 `−Y`를 향함. [설치도](project3_closed_layout.png)를 반시계 방향으로 90° 돌려 맞춘 중심 좌표는 세트 남서쪽 기둥 기준으로 서쪽부터 종이팩 `(445, 2083)` · 페트병 `(933, 2083)` · 캔 `(1419, 2083)` mm) | 안쪽 뒷벽(`z = 100 mm`): **`30`(캔) · `31`(페트) · `32`(종이)** |
 | **바닥 쓰레기 3종** (받침대 없음) | `can_slim` (`Ø53×134 mm`, 11g) / `pet_bottle` (`Ø65·목Ø28×210 mm`, 15g) / `paper_pack` (`55×55×95 mm`, 10g) — **바닥(`z = 0`)에 불규칙 산재 배치** (`--item-pose upright|fallen|mixed`, `--seed N`) | — |
-| **장애물 상자** (`obstacle_box.usda`) | `300 × 200 × 200 mm`, 0.3 kg (`--obstacle bypass|blocking` 또는 `/sim/obstacle` 토픽 실시간 이동) | — |
+| **동적 장애물 상자** (`obstacle_box.usda`) | 실물 6면 종이 박스 **`205 × 205 × 70 mm`** (`70×205×205 mm` 세움 기본 / `pose=flat` 변형 지원, 0.18 kg — `--obstacle bypass|blocking|dynamic` 및 `/sim/obstacle` 실시간 출현·제거) | — |
 
 > 소품 배치 좌표는 [mission_props.json](config/mission_props.json)에 정의되어 있어, 현장 실측 좌표가 확정되면 숫자만 수정해 바로 반영할 수 있습니다.
 
@@ -55,17 +55,17 @@ sim/
 ```bash
 cd /home/jje5976/Desktop/physical_ai/projects/Factrio
 
-# 1) 기본 실행: 4세트 맵 + 1번 세트(SW)에 화이트 PLA 수거함·받침대·쓰레기 3종 + 로봇 스폰 + ROS 2 브리지
+# 1) 기본 실행: 1세트(single) 맵 + 화이트 PLA 수거함·실물 쓰레기 3종 + 로봇 스폰 + ROS 2 브리지
 ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh
 
 # 2) 회차별 물품 랜덤 배치(--seed) / VLM 단위시험 장면(--vlm-case) / 장애물 시험(--obstacle)
 ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --seed 7
 ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --vlm-case ambiguous   # normal | multi_normal | ambiguous | absent
-ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --obstacle bypass      # none | bypass | blocking
+ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --obstacle dynamic     # none | bypass | blocking | dynamic (--obstacle-period 15)
 
-# 3) 다른 세트 선택(1:SW, 2:SE, 3:NW, 4:NE), 4세트 전체 소품+로봇 배치, 또는 소품 없는 SLAM용 빈 맵
-ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --set 2
-./sim/launch/run_isaac_arena.sh --all-sets --no-ros --render pt
+# 3) 4세트(quad) 맵 실행, 다른 세트 선택(1:SW, 2:SE, 3:NW, 4:NE), 또는 소품 없는 SLAM용 빈 맵
+ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --layout quad --set 2
+./sim/launch/run_isaac_arena.sh --layout quad --all-sets --no-ros --render pt
 ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --props none
 
 # 4) 터미널 2: waffle_mpx ros2_control 컨트롤러 기동
@@ -75,10 +75,16 @@ export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ros2 launch turtlebot3_manipulation_bringup robot.launch.py mode:=isaac
 ```
 
-### 주행 중 실시간 장애물 이동 (`/sim/obstacle`)
+### 주행 중 실시간 동적 장애물 출현 · 제거 (`/sim/obstacle` / `toggle_obstacle.py`)
 ```bash
-# 월드(map) 좌표 (x, y) m에 장애물 배치 (z < 0 이면 경기장 밖으로 제거)
-ros2 topic pub --once /sim/obstacle geometry_msgs/msg/PointStamped "{point: {x: -0.93, y: -1.25, z: 0.0}}"
+# CLI 헬퍼로 프리셋 위치에 장애물 출현(길막) / 제거 / 주기적 반복(있다가 없다가)
+python3 sim/tools/toggle_obstacle.py show --preset bypass        # 통로 중앙 출현 (우회 시험)
+python3 sim/tools/toggle_obstacle.py show --preset blocking      # 북쪽 수거함 진입로 차단
+python3 sim/tools/toggle_obstacle.py hide                        # 경기장 밖으로 즉시 제거
+python3 sim/tools/toggle_obstacle.py cycle --preset bypass --on 12 --off 12
+
+# 또는 직접 토픽 발행: 월드 좌표 (x, y) m, z >= 0 이면 yaw 각도(deg), z < 0 이면 제거
+ros2 topic pub --once /sim/obstacle geometry_msgs/msg/PointStamped "{point: {x: -0.931, y: -1.252, z: 90.0}}"
 ros2 topic pub --once /sim/obstacle geometry_msgs/msg/PointStamped "{point: {x: 0.0, y: 0.0, z: -1.0}}"
 ```
 

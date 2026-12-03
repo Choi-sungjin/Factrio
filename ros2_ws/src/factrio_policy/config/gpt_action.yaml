@@ -33,6 +33,7 @@ gpt_action_node:
     arrive_tolerance_m: 0.03
     pick_arrive_tolerance_m: 0.01 # pick: object axis must stay inside the reachable x band (~0.20-0.25 m)
     camera_offset_m: 0.117        # depth origin (camera_link) x ahead of base_link
+    camera_y_m: 0.0325            # color optical origin y in base_link (URDF: mount 0 + depth 0.0175 + color 0.015)
     approach_action: /approach_point   # approach_controller_node on the robot
     confirm_with_gpt: true        # one GPT call at the end to confirm the object in front
     obstacle_margin_m: 0.08       # depth closer than (target - margin) in the corridor = obstacle
@@ -59,12 +60,13 @@ gpt_action_node:
     corridor_fraction: 0.45       # central image width checked for obstacles before driving
 
     arm_joint_names: [joint1, joint2, joint3, joint4]
-    arm_pose_names: [home, ready]
-    arm_pose_values: [0.0, -1.0, 0.3, 0.7,    # home
-                      0.0,  0.0, 0.0, 0.0]    # ready
+    arm_pose_names: [home, look, standby]
+    arm_pose_values: [0.0,    -1.05,   1.05,   0.0,     # home
+                      0.0169, -0.9173, 0.5952, 0.9403,  # look (calibrated wrist-D435 view)
+                      0.0,    -1.95,   1.45,   0.55]    # standby
     arm_move_time_s: 3.0
-    gripper_open: 0.019           # joint limit [-0.015, 0.019] m
-    gripper_close: -0.009
+    gripper_open: 0.0192          # measured max open (2026-12-02 `alimit`)
+    gripper_close: -0.0084
     gripper_move_time_s: 1.5
 
     save_dir: ""                  # saves jpg + json per request when set

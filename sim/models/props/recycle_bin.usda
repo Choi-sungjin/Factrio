@@ -7,7 +7,7 @@
 )
 
 def Xform "RecycleBin" (
-    doc = "White PLA sorting bin: outside 196 (X, depth) x 246 (Y, width) mm, walls/floor 3 mm, back/side walls 160 mm, front lip 25 mm on +X. Origin: bottom centre. Inner back-wall tag36h11 (30=can, 31=pet, 32=paper) at z = 100 mm."
+    doc = "All-White PLA sorting bin: outside 196 (X, depth) x 246 (Y, width) mm, walls/floor 3 mm, back/side walls 160 mm, front lip 25 mm on +X. Origin: bottom centre. Inner back-wall tag36h11 (30=can, 31=pet, 32=paper) at z = 100 mm."
     kind = "component"
     variants = {
         string binType = "can"
@@ -30,12 +30,30 @@ def Xform "RecycleBin" (
         {
             token outputs:surface.connect = </RecycleBin/Looks/WhitePLA/Surface.outputs:surface>
 
+            def Shader "St"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+
+            def Shader "Tex"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/pla_white_grain.png@
+                token inputs:sourceColorSpace = "sRGB"
+                float2 inputs:st.connect = </RecycleBin/Looks/WhitePLA/St.outputs:result>
+                token inputs:wrapS = "repeat"
+                token inputs:wrapT = "repeat"
+                float3 outputs:rgb
+            }
+
             def Shader "Surface"
             {
                 uniform token info:id = "UsdPreviewSurface"
-                color3f inputs:diffuseColor = (0.92, 0.92, 0.9)
+                color3f inputs:diffuseColor.connect = </RecycleBin/Looks/WhitePLA/Tex.outputs:rgb>
                 float inputs:metallic = 0
-                float inputs:roughness = 0.45
+                float inputs:roughness = 0.48
                 token outputs:surface
             }
         }
@@ -123,7 +141,7 @@ def Xform "RecycleBin" (
                     interpolation = "vertex"
                 )
                 point3f[] points = [(-0.0945, -0.03, 0.07), (-0.0945, 0.03, 0.07), (-0.0945, 0.03, 0.13), (-0.0945, -0.03, 0.13)]
-                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                texCoord2f[] primvars:st = [(1, 1), (0, 1), (0, 0), (1, 0)] (
                     interpolation = "vertex"
                 )
                 uniform token subdivisionScheme = "none"
@@ -171,7 +189,7 @@ def Xform "RecycleBin" (
                     interpolation = "vertex"
                 )
                 point3f[] points = [(-0.0945, -0.03, 0.07), (-0.0945, 0.03, 0.07), (-0.0945, 0.03, 0.13), (-0.0945, -0.03, 0.13)]
-                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                texCoord2f[] primvars:st = [(1, 1), (0, 1), (0, 0), (1, 0)] (
                     interpolation = "vertex"
                 )
                 uniform token subdivisionScheme = "none"
@@ -219,7 +237,7 @@ def Xform "RecycleBin" (
                     interpolation = "vertex"
                 )
                 point3f[] points = [(-0.0945, -0.03, 0.07), (-0.0945, 0.03, 0.07), (-0.0945, 0.03, 0.13), (-0.0945, -0.03, 0.13)]
-                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                texCoord2f[] primvars:st = [(1, 1), (0, 1), (0, 0), (1, 0)] (
                     interpolation = "vertex"
                 )
                 uniform token subdivisionScheme = "none"

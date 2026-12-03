@@ -1,0 +1,11 @@
+<launch>
+  <arg name="config_file" default="$(find-pkg-share factrio_manipulation)/config/jog.yaml"/>
+  <arg name="preset" default="home"/>
+
+  <!-- Note: ros2 launch does not forward raw stdin; use preset mode via launch,
+       and `ros2 run factrio_manipulation arm_jog_node --ros-args --params-file ...` (or `jog` shortcut) for interactive keyboard jog. -->
+  <node pkg="factrio_manipulation" exec="arm_jog_node" name="arm_jog_node" output="screen">
+    <param from="$(var config_file)"/>
+    <param name="preset" value="$(var preset)"/>
+  </node>
+</launch>

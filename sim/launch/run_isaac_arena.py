@@ -2,7 +2,7 @@
 """Launch Project 3 Arena ('quad' 4-set or 'single' 1-set) in Isaac Sim 6.1/6.2 with mission props & ROS 2 Lyrical bridge.
 
 Features:
-  - '--layout quad|single'  : 4-set 2x2 shared-wall classroom block (default) or 1-set isolated arena
+  - '--layout single|quad'  : 1-set isolated arena (default) or 4-set 2x2 shared-wall classroom block
   - '--set 1|2|3|4'         : Choose active set (1:SW, 2:SE, 3:NW, 4:NE)
   - '--props default|all-sets|none' : Spawn official Project 3 stands (tags 21-23), 3 White PLA bins (tags 30-32),
                                       and 3 trash items (can_slim, pet_bottle, paper_pack) from sim/config/mission_props.json
@@ -36,8 +36,8 @@ SET_ALIASES = {
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--layout', choices=['quad', 'single'], default='quad',
-                   help='quad = 4-set 2x2 classroom block (default), single = 1-set isolated arena')
+    p.add_argument('--layout', choices=['single', 'quad'], default='single',
+                   help='single = 1-set isolated arena (default), quad = 4-set 2x2 classroom block')
     p.add_argument('--set', dest='arena_set', default='1',
                    help='Active set in quad mode: 1(SW), 2(SE), 3(NW), 4(NE)')
     p.add_argument('--slot', choices=['start', 'south', 'center', 'north'], default='start',
@@ -52,12 +52,18 @@ def parse_args():
                    help='JSON file defining stand/bin/item/obstacle coordinates inside each set')
     p.add_argument('--seed', type=int, default=None,
                    help='Randomize scattered floor positions & yaw of the 3 trash items')
-    p.add_argument('--item-pose', choices=['upright', 'fallen', 'mixed'], default='upright',
-                   help='Floor trash orientation: upright (standing on floor), fallen (tipped on side), or mixed')
+    p.add_argument('--item-pose', choices=['random', 'mixed', 'upright', 'fallen'], default='random',
+                   help='Floor trash orientation: random (default, standing/lying sampled per item), upright, fallen, or mixed')
+    p.add_argument('--trash-pool', choices=['real', 'extra', 'mixed'], default='real',
+                   help='Trash asset pool: real = classroom real props only (default), extra = sim/models/props/extra_scans/, mixed = real + extra')
+    p.add_argument('--item-deform', choices=['random', 'clean', 'dented_squeeze', 'crushed_axial', 'crushed_kink', 'crushed_side', 'crushed'],
+                   default='random', help='Trash mesh deformation variant: random (default) or fixed mode')
     p.add_argument('--vlm-case', choices=['normal', 'multi_normal', 'ambiguous', 'absent'], default='normal',
                    help='VLM unit-test floor item arrangement preset (normal, multi_normal, ambiguous=2 cans, absent=no can)')
-    p.add_argument('--obstacle', choices=['none', 'bypass', 'blocking'], default='none',
-                   help='Static Nav2 test obstacle box placement (also movable live via /sim/obstacle)')
+    p.add_argument('--obstacle', choices=['none', 'bypass', 'blocking', 'dynamic'], default='none',
+                   help='Nav2 test obstacle box (205x205x70 mm): static preset, dynamic appear/disappear cycle, or live /sim/obstacle')
+    p.add_argument('--obstacle-period', type=float, default=15.0,
+                   help='In --obstacle dynamic mode, seconds each appear/disappear phase lasts (default: 15s on, 15s off)')
     p.add_argument('--no-robot', action='store_true',
                    help='Load arena (+ props) without spawning a robot')
     p.add_argument('--no-ros', action='store_true',
@@ -126,50 +132,73 @@ def look_at_matrix(eye: tuple[float, float, float], target: tuple[float, float, 
 def resolve_urdf_and_robot_usd() -> tuple[Path | None, Path | None]:
     cache_dir = REPO_DIR / 'logs' / 'sim_cache'
     cache_dir.mkdir(parents=True, exist_ok=True)
+    desc_dir = REPO_DIR / 'ros2_ws' / 'src' / 'factrio_description'
+    xacro_file = desc_dir / 'urdf' / 'turtlebot3_manipulation.urdf.xacro'
 
-    urdf_candidates = [
-        args.urdf,
-        Path.home() / 'waffle_mpx' / 'simulation' / 'waffle.urdf',
-        cache_dir / 'waffle.urdf',
-    ]
-    urdf_path = next((p for p in urdf_candidates if p and p.exists()), None)
-    if urdf_path is None:
-        xacro_file = REPO_DIR / 'ros2_ws' / 'src' / 'factrio_description' / 'urdf' / 'turtlebot3_manipulation.urdf.xacro'
-        if xacro_file.exists():
-            out_urdf = cache_dir / 'waffle.urdf'
+    src_mtime = 0.0
+    if desc_dir.exists():
+        src_files = (list(desc_dir.rglob('*.xacro')) + list(desc_dir.rglob('*.stl'))
+                     + list(desc_dir.rglob('*.obj')) + list(desc_dir.rglob('*.mtl')))
+        if src_files:
+            src_mtime = max(p.stat().st_mtime for p in src_files)
+
+    urdf_path = args.urdf if (args.urdf and args.urdf.exists()) else None
+    if urdf_path is None and xacro_file.exists():
+        out_urdf = cache_dir / 'waffle.urdf'
+        if not out_urdf.exists() or out_urdf.stat().st_mtime < src_mtime:
+            raw_urdf = cache_dir / 'waffle_raw.urdf'
             cmd = (
                 f'source /opt/ros/lyrical/setup.bash && '
                 f'[ -f "{REPO_DIR}/ros2_ws/install/setup.bash" ] && source "{REPO_DIR}/ros2_ws/install/setup.bash"; '
-                f'xacro "{xacro_file}" use_sim:=true > "{out_urdf}"'
+                f'xacro "{xacro_file}" use_sim:=true > "{raw_urdf}"'
             )
             r = subprocess.run(['bash', '-lc', cmd], capture_output=True, text=True)
-            if r.returncode == 0 and out_urdf.exists() and out_urdf.stat().st_size > 100:
-                urdf_path = out_urdf
+            if r.returncode == 0 and raw_urdf.exists() and raw_urdf.stat().st_size > 100:
+                root = ET.parse(raw_urdf).getroot()
+                for tag in ('ros2_control', 'mujoco'):
+                    for elem in list(root.findall(tag)):
+                        root.remove(elem)
+                for mesh in root.findall('.//mesh'):
+                    fn = mesh.get('filename', '')
+                    if fn.startswith('package://factrio_description/'):
+                        rel = fn.removeprefix('package://factrio_description/')
+                        mesh.set('filename', str((desc_dir / rel).resolve()))
+                ET.ElementTree(root).write(out_urdf, encoding='utf-8', xml_declaration=True)
+                raw_urdf.unlink(missing_ok=True)
+        if out_urdf.exists():
+            urdf_path = out_urdf
 
-    usd_candidates = [
-        args.robot_usd,
-        Path.home() / 'waffle_mpx' / 'simulation' / 'waffle.usda',
-        cache_dir / 'waffle.usda',
-    ]
-    robot_usd = next((p for p in usd_candidates if p and p.exists()), None)
+    if urdf_path is None:
+        fallback = Path.home() / 'waffle_mpx' / 'simulation' / 'waffle.urdf'
+        if fallback.exists():
+            urdf_path = fallback
+
+    robot_usd = args.robot_usd if (args.robot_usd and args.robot_usd.exists()) else None
     if robot_usd is None and urdf_path is not None:
         out_usd = cache_dir / 'waffle.usda'
-        imported = URDFImporter(URDFImporterConfig(
-            urdf_path=str(urdf_path.resolve()),
-            usd_path=str((cache_dir / 'converted').resolve()),
-            merge_fixed_joints=True,
-            fix_base=False,
-            run_asset_transformer=False,
-            joint_target_type={'wheel_.*': 'velocity', 'joint[1-4]': 'position', 'gripper_left_joint': 'position'},
-            override_joint_stiffness={'wheel_.*': 0.0, 'joint[1-4]': 20.0, 'gripper_left_joint': 150.0},
-            override_joint_damping={'wheel_.*': 1.0, 'joint[1-4]': 1.0, 'gripper_left_joint': 5.0},
-        )).import_urdf()
-        Sdf.Layer.FindOrOpen(imported).Export(str(out_usd))
-        robot_usd = out_usd
+        if not out_usd.exists() or out_usd.stat().st_mtime < urdf_path.stat().st_mtime:
+            imported = URDFImporter(URDFImporterConfig(
+                urdf_path=str(urdf_path.resolve()),
+                usd_path=str((cache_dir / 'converted').resolve()),
+                merge_fixed_joints=True,
+                fix_base=False,
+                run_asset_transformer=False,
+                joint_target_type={'wheel_.*': 'velocity', 'joint[1-4]': 'position', 'gripper_left_joint': 'position'},
+                override_joint_stiffness={'wheel_.*': 0.0, 'joint[1-4]': 20.0, 'gripper_left_joint': 150.0},
+                override_joint_damping={'wheel_.*': 1.0, 'joint[1-4]': 1.0, 'gripper_left_joint': 5.0},
+            )).import_urdf()
+            Sdf.Layer.FindOrOpen(imported).Export(str(out_usd))
+        if out_usd.exists():
+            robot_usd = out_usd
+
+    if robot_usd is None:
+        fallback_usd = Path.home() / 'waffle_mpx' / 'simulation' / 'waffle.usda'
+        if fallback_usd.exists():
+            robot_usd = fallback_usd
     return urdf_path, robot_usd
 
 
-def fixed_transform(urdf_path: Path | None, frame: str) -> Gf.Matrix4d:
+def fixed_transform(urdf_path: Path | None, frame: str, stop: str | None = None) -> Gf.Matrix4d:
     if urdf_path is None or not urdf_path.exists():
         defaults = {
             'base_scan': (0.0, 0.0, 0.0, -0.036, 0.0, 0.142),
@@ -185,7 +214,7 @@ def fixed_transform(urdf_path: Path | None, frame: str) -> Gf.Matrix4d:
     joints = {j.find('child').get('link'): j for j in ET.parse(urdf_path).findall('joint')}
     matrix = Gf.Matrix4d(1.0)
     cur = frame
-    while cur in joints:
+    while cur in joints and cur != stop:
         joint = joints[cur]
         if joint.get('type') != 'fixed':
             break
@@ -253,17 +282,19 @@ def bind_robot_contacts(stage: Usd.Stage, robot_prim: Usd.Prim):
     return base_path
 
 
-ITEM_HEIGHT_M = {'can_slim': 0.134, 'pet_bottle': 0.210, 'paper_pack': 0.095}
-ITEM_FALLEN_Z_M = {'can_slim': 0.0265, 'pet_bottle': 0.0325, 'paper_pack': 0.0275}
+ITEM_HEIGHT_M = {'can_slim': 0.133, 'pet_bottle': 0.170, 'paper_pack': 0.118}
+ITEM_FALLEN_Z_M = {'can_slim': 0.02625, 'pet_bottle': 0.0264, 'paper_pack': 0.0185}
+ASSET_TO_CLASS = {'can_slim': 'can', 'pet_bottle': 'pet_bottle', 'paper_pack': 'paper_pack'}
 
 
-def item_world_matrix(ix: float, iy: float, yaw_deg: float, asset: str, is_fallen: bool) -> Gf.Matrix4d:
+def item_world_matrix(ix: float, iy: float, yaw_deg: float, asset: str, is_fallen: bool,
+                      h_override: float | None = None, rz_override: float | None = None) -> Gf.Matrix4d:
     if not is_fallen:
         m = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.ZAxis(), float(yaw_deg)))
         m.SetTranslateOnly(Gf.Vec3d(ix, iy, 0.002))
         return m
-    h = ITEM_HEIGHT_M.get(asset, 0.10)
-    rz = ITEM_FALLEN_Z_M.get(asset, 0.03)
+    h = h_override if h_override is not None else ITEM_HEIGHT_M.get(asset, 0.10)
+    rz = rz_override if rz_override is not None else ITEM_FALLEN_Z_M.get(asset, 0.03)
     t_c = Gf.Matrix4d(1.0); t_c.SetTranslateOnly(Gf.Vec3d(0.0, 0.0, -0.5 * h))
     r_tip = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.YAxis(), 90.0))
     r_yaw = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.ZAxis(), float(yaw_deg)))
@@ -333,24 +364,113 @@ def spawn_mission_props(stage: Usd.Stage, layout_data: dict, props_cfg: dict, ta
                 iy = oy_m + it['xy_mm'][1] / 1000.0
                 placements.append((it['name'], it['asset'], ix, iy, float(it.get('yaw_deg', 0.0))))
 
+        pool_rng = (random.Random(args.seed + int(sid.split('_')[-1]) * 313)
+                    if args.seed is not None else random.Random())
+        extra_catalog = None
+        if args.trash_pool in ('extra', 'mixed'):
+            cat_p = props_dir / 'extra_scans' / 'catalog.json'
+            if cat_p.exists():
+                extra_catalog = json.loads(cat_p.read_text(encoding='utf-8'))
+            else:
+                print(f'[WARN] {cat_p} not found; run build_props_usd.py --extra-scans first. Falling back to real pool.', flush=True)
+
+        bbox_cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
+        spawned_labels = []
         for idx, (iname, asset, ix, iy, iyaw) in enumerate(placements):
-            is_fallen = (args.item_pose == 'fallen') or (args.item_pose == 'mixed' and idx % 2 == 1)
+            if args.item_pose == 'fallen':
+                is_fallen = True
+            elif args.item_pose == 'upright':
+                is_fallen = False
+            else:
+                is_fallen = pool_rng.random() < 0.55
+
+            cls_key = ASSET_TO_CLASS.get(asset, asset)
+            use_extra = False
+            if extra_catalog and extra_catalog.get(cls_key):
+                use_extra = (args.trash_pool == 'extra') or (args.trash_pool == 'mixed' and pool_rng.random() < 0.5)
+
             ip = stage.DefinePrim(f'{prefix}/Items/{iname}', 'Xform')
-            ip.GetReferences().AddReference(str((props_dir / f'{asset}.usda').resolve()))
+            if use_extra:
+                chosen = pool_rng.choice(extra_catalog[cls_key])
+                usd_file = (props_dir / chosen['usda']).resolve()
+                ip.GetReferences().AddReference(str(usd_file))
+                label_tag = chosen['name']
+            else:
+                usd_file = (props_dir / f'{asset}.usda').resolve()
+                ip.GetReferences().AddReference(str(usd_file))
+                label_tag = asset
+                vsets = ip.GetVariantSets()
+                if vsets.HasVariantSet('packType'):
+                    pt = pool_rng.choice(['choco_emong', 'matcha_emong'])
+                    vsets.GetVariantSet('packType').SetVariantSelection(pt)
+                    label_tag = f'{asset}({pt})'
+                elif vsets.HasVariantSet('bottleType'):
+                    bt = pool_rng.choice(['pokemon_labeled', 'pokemon_clear'])
+                    vsets.GetVariantSet('bottleType').SetVariantSelection(bt)
+                    label_tag = f'{asset}({bt})'
+
+            pick_d = 'clean'
+            vsets = ip.GetVariantSets()
+            if vsets.HasVariantSet('deform'):
+                ds = vsets.GetVariantSet('deform')
+                avail = ds.GetVariantNames()
+                if args.item_deform == 'random':
+                    # Upright items choose from flat-bottom-stable modes; fallen items can take any crumple mode
+                    upright_ok = [m for m in avail if m in ('clean', 'dented_squeeze', 'crushed_axial')]
+                    cands = avail if is_fallen or not upright_ok else upright_ok
+                    pick_d = pool_rng.choice(cands)
+                elif args.item_deform in avail:
+                    pick_d = args.item_deform
+                elif 'crushed' in avail and args.item_deform.startswith('crushed'):
+                    pick_d = 'crushed'
+                else:
+                    pick_d = 'clean'
+                ds.SetVariantSelection(pick_d)
+
+            # Compute exact mesh-aligned floor transform so deformed/fallen/upright meshes sit 2 mm above floor
+            bbox_cache.Clear()
+            rng_box = bbox_cache.ComputeLocalBound(ip).ComputeAlignedRange()
+            bmin, bmax = rng_box.GetMin(), rng_box.GetMax()
+            if not is_fallen:
+                yaw_r = iyaw if args.seed is not None else pool_rng.uniform(-180.0, 180.0)
+                m = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.ZAxis(), float(yaw_r)))
+                m.SetTranslateOnly(Gf.Vec3d(ix, iy, max(0.0, -float(bmin[2])) + 0.002))
+            else:
+                yaw_r = iyaw if args.seed is not None else pool_rng.uniform(-180.0, 180.0)
+                roll_deg = (pool_rng.choice([0.0, 90.0, 180.0, 270.0]) if cls_key == 'paper_pack'
+                            else pool_rng.uniform(0.0, 360.0))
+                cz = 0.5 * float(bmin[2] + bmax[2])
+                t_c = Gf.Matrix4d(1.0); t_c.SetTranslateOnly(Gf.Vec3d(0.0, 0.0, -cz))
+                r_roll = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.ZAxis(), float(roll_deg)))
+                r_tip = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.YAxis(), 90.0))
+                r_yaw = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.ZAxis(), float(yaw_r)))
+                rot_m = t_c * r_roll * r_tip * r_yaw
+                min_z = min(
+                    rot_m.Transform(Gf.Vec3d(cx, cy, cz_c))[2]
+                    for cx in (bmin[0], bmax[0])
+                    for cy in (bmin[1], bmax[1])
+                    for cz_c in (bmin[2], bmax[2])
+                )
+                t_w = Gf.Matrix4d(1.0); t_w.SetTranslateOnly(Gf.Vec3d(ix, iy, -float(min_z) + 0.002))
+                m = rot_m * t_w
+
             xf = UsdGeom.Xformable(ip)
-            xf.AddTransformOp().Set(item_world_matrix(ix, iy, iyaw, asset, is_fallen))
+            xf.AddTransformOp().Set(m)
+            pose_str = 'lying' if is_fallen else 'up'
+            spawned_labels.append((iname, f'{label_tag}[{pose_str},{pick_d}]', ix, iy))
 
         if sid == target_sets[0]:
-            summary = ', '.join(f'{n}:{a}@({x:.2f},{y:.2f})' for n, a, x, y, _ in placements)
-            print(f'[props] {sid} floor items ({args.vlm_case}, pose={args.item_pose}, seed={args.seed}): {summary}', flush=True)
+            summary = ', '.join(f'{n}:{a}@({x:.2f},{y:.2f})' for n, a, x, y in spawned_labels)
+            print(f'[props] {sid} floor items (pool={args.trash_pool}, deform={args.item_deform}, {args.vlm_case}, pose={args.item_pose}, seed={args.seed}): {summary}', flush=True)
 
         # Spawn obstacle box (parked outside at (9.0, 9.0) when 'none', movable live via /sim/obstacle)
         obs_path = f'{prefix}/ObstacleBox'
         op = stage.DefinePrim(obs_path, 'Xform')
         op.GetReferences().AddReference(str((props_dir / 'obstacle_box.usda').resolve()))
         oxf = UsdGeom.Xformable(op)
-        if args.obstacle in props_cfg['obstacles']:
-            ocfg = props_cfg['obstacles'][args.obstacle]
+        obs_preset = 'bypass' if args.obstacle == 'dynamic' else args.obstacle
+        if obs_preset in props_cfg['obstacles']:
+            ocfg = props_cfg['obstacles'][obs_preset]
             obs_xy = (ox_m + ocfg['xy_mm'][0] / 1000.0, oy_m + ocfg['xy_mm'][1] / 1000.0, 0.0005)
             obs_yaw = float(ocfg['yaw_deg'])
         else:
@@ -364,17 +484,27 @@ def spawn_mission_props(stage: Usd.Stage, layout_data: dict, props_cfg: dict, ta
     return active_obs_path
 
 
-def attach_d435_cameras(stage: Usd.Stage, base_path: str, urdf_path: Path | None) -> dict:
+def attach_d435_cameras(stage: Usd.Stage, robot_prim: Usd.Prim, base_path: str, urdf_path: Path | None) -> dict:
     cameras = {}
     flip = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.XAxis(), 180.0))
-    for stream in ('color', 'depth'):
-        frame = f'camera_{stream}_optical_frame'
-        cam = UsdGeom.Camera.Define(stage, f'{base_path}/sensor_{stream}')
-        cam.AddTransformOp().Set(flip * fixed_transform(urdf_path, frame))
+    dual = (urdf_path is not None and urdf_path.exists()
+            and ET.parse(urdf_path).find("link[@name='pi_camera_optical_frame']") is not None)
+    wrist_prim = next((p for p in Usd.PrimRange(robot_prim)
+                       if p.GetName() == 'link5' and p.HasAPI(UsdPhysics.RigidBodyAPI)), None)
+    d435_parent = str(wrist_prim.GetPath()) if (dual and wrist_prim is not None) else base_path
+    d435_stop = 'link5' if (dual and wrist_prim is not None) else None
+
+    streams = ['color', 'depth', 'pi'] if dual else ['color', 'depth']
+    for stream in streams:
+        frame = 'pi_camera_optical_frame' if stream == 'pi' else f'camera_{stream}_optical_frame'
+        parent = base_path if stream == 'pi' else d435_parent
+        stop = None if stream == 'pi' else d435_stop
+        cam = UsdGeom.Camera.Define(stage, f'{parent}/sensor_{stream}')
+        cam.AddTransformOp().Set(flip * fixed_transform(urdf_path, frame, stop))
         cam.CreateClippingRangeAttr(Gf.Vec2f(0.01, 50.0))
         cam.CreateHorizontalApertureAttr(20.0)
         cam.CreateVerticalApertureAttr(15.0)
-        cam.CreateFocalLengthAttr(14.3 if stream == 'color' else 10.5)
+        cam.CreateFocalLengthAttr(14.3 if stream in ('color', 'pi') else 10.5)
         prod = rep.create.render_product(str(cam.GetPath()), (640, 480))
         ann = rep.AnnotatorRegistry.get_annotator('distance_to_image_plane' if stream == 'depth' else 'rgb')
         ann.attach(prod)
@@ -395,7 +525,8 @@ class ArenaRosBridge:
 
     def __init__(self, body: Articulation, cameras: dict, scan_tf: Gf.Matrix4d,
                  robot_path: str = '/World/Robot', direct_cmd_vel: bool = False,
-                 obstacle_prim: RigidPrim | None = None):
+                 obstacle_prim: RigidPrim | None = None,
+                 dynamic_obs_cfg: tuple[float, float, float, float] | None = None):
         import rclpy
         from builtin_interfaces.msg import Time
         from geometry_msgs.msg import PointStamped, TransformStamped, Twist, TwistStamped
@@ -422,6 +553,8 @@ class ArenaRosBridge:
         self.robot_prefix = robot_path.rstrip('/') + '/'
         self.direct_cmd_vel = direct_cmd_vel
         self.obstacle_prim = obstacle_prim
+        self._dynamic_obs_cfg = dynamic_obs_cfg
+        self._dynamic_obs_visible: bool | None = None
 
         rclpy.init()
         self.node = rclpy.create_node('factrio_isaac_arena')
@@ -432,8 +565,8 @@ class ArenaRosBridge:
 
         self.pub_images, self.pub_infos = {}, {}
         for stream in cameras:
-            prefix = f'/camera/{stream}/'
-            topic = 'image_raw' if stream in ('color', 'aligned_depth_to_color') else 'image_rect_raw'
+            prefix = '/pi_camera/' if stream == 'pi' else f'/camera/{stream}/'
+            topic = 'image_raw' if stream in ('color', 'pi', 'aligned_depth_to_color') else 'image_rect_raw'
             self.pub_images[stream] = self.node.create_publisher(Image, prefix + topic, 5)
             self.pub_infos[stream] = self.node.create_publisher(CameraInfo, prefix + 'camera_info', 5)
 
@@ -457,12 +590,26 @@ class ArenaRosBridge:
         self.last_drive = -1.0
         self.now = 0.0
 
+    def _set_obstacle_pose(self, ox: float, oy: float, yaw_deg: float = 90.0):
+        if self.obstacle_prim is None:
+            return
+        half_rad = 0.5 * math.radians(yaw_deg)
+        quat_wxyz = [[math.cos(half_rad), 0.0, 0.0, math.sin(half_rad)]]
+        self.obstacle_prim.set_world_poses(positions=[[ox, oy, 0.001]], orientations=quat_wxyz)
+        if hasattr(self.obstacle_prim, 'set_velocities'):
+            self.obstacle_prim.set_velocities([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+
     def _on_obstacle(self, msg):
         if self.obstacle_prim is None:
             return
-        ox, oy = (9.0, 9.0) if msg.point.z < 0.0 else (float(msg.point.x), float(msg.point.y))
-        self.obstacle_prim.set_world_poses(positions=[[ox, oy, 0.001]])
-        print(f'[arena] /sim/obstacle -> ({ox:.3f}, {oy:.3f}) m', flush=True)
+        self._dynamic_obs_cfg = None  # Manual /sim/obstacle command takes over from auto-cycling
+        if msg.point.z < 0.0:
+            self._set_obstacle_pose(9.0, 9.0, 0.0)
+            print('[arena] /sim/obstacle -> hidden outside arena (9.0, 9.0) m', flush=True)
+        else:
+            ox, oy, yaw_deg = float(msg.point.x), float(msg.point.y), float(msg.point.z)
+            self._set_obstacle_pose(ox, oy, yaw_deg)
+            print(f'[arena] /sim/obstacle -> ({ox:.3f}, {oy:.3f}) m, yaw={yaw_deg:.1f} deg', flush=True)
 
     def _on_arm(self, msg):
         if msg.name and len(msg.position) == len(msg.name) and np.isfinite(msg.position).all():
@@ -526,7 +673,7 @@ class ArenaRosBridge:
         data = annotator.get_data()
         if data is None or not data.size:
             return
-        if stream == 'color':
+        if stream in ('color', 'pi'):
             pixels, enc = np.ascontiguousarray(data[:, :, :3], dtype=np.uint8), 'rgb8'
         elif stream == 'aligned_depth_to_color':
             valid = np.isfinite(data) & (data > 0) & (data < 65.535)
@@ -535,8 +682,11 @@ class ArenaRosBridge:
             pixels, enc = np.ascontiguousarray(data, dtype='<f4'), '32FC1'
         h, w = pixels.shape[:2]
         img = self._Image(height=h, width=w, encoding=enc, step=pixels.strides[0], data=pixels.tobytes())
-        frame_stream = 'color' if stream == 'aligned_depth_to_color' else stream
-        img.header.stamp, img.header.frame_id = stamp, f'camera_{frame_stream}_optical_frame'
+        if stream == 'pi':
+            img.header.stamp, img.header.frame_id = stamp, 'pi_camera_optical_frame'
+        else:
+            frame_stream = 'color' if stream == 'aligned_depth_to_color' else stream
+            img.header.stamp, img.header.frame_id = stamp, f'camera_{frame_stream}_optical_frame'
         info = self._CameraInfo(
             header=img.header, width=w, height=h, distortion_model='plumb_bob',
             d=[0.0] * 5, k=[f, 0.0, w / 2.0, 0.0, f, h / 2.0, 0.0, 0.0, 1.0],
@@ -553,6 +703,18 @@ class ArenaRosBridge:
         self.pub_clock.publish(self._Clock(clock=stamp))
         for _ in range(2):
             self._rclpy.spin_once(self.node, timeout_sec=0.0)
+
+        if self._dynamic_obs_cfg is not None and self.obstacle_prim is not None:
+            dx, dy, dyaw, period_s = self._dynamic_obs_cfg
+            vis = (int(now / period_s) % 2) == 0
+            if vis != self._dynamic_obs_visible:
+                self._dynamic_obs_visible = vis
+                if vis:
+                    self._set_obstacle_pose(dx, dy, dyaw)
+                    print(f'[arena] dynamic obstacle APPEARED at ({dx:.3f}, {dy:.3f}) m, yaw={dyaw:.1f} deg', flush=True)
+                else:
+                    self._set_obstacle_pose(9.0, 9.0, 0.0)
+                    print('[arena] dynamic obstacle DISAPPEARED -> parked outside (9.0, 9.0) m', flush=True)
 
         if now - self.last_drive > 0.5:
             self.body.set_dof_velocity_targets([0.0, 0.0], dof_indices=self.wheels)
@@ -681,6 +843,7 @@ def main():
 
     # Spawn mission props (stands + 3 White PLA bins + 3 trash items + obstacle)
     obs_prim_path = None
+    dyn_obs_cfg = None
     if args.props != 'none':
         props_cfg = json.loads(args.props_config.read_text())
         if args.props == 'all-sets' or args.all_sets:
@@ -688,6 +851,15 @@ def main():
         else:
             prop_sets = [set_key]
         obs_prim_path = spawn_mission_props(stage, layout_data, props_cfg, prop_sets)
+        if args.obstacle == 'dynamic' and 'bypass' in props_cfg.get('obstacles', {}):
+            ox_m, oy_m = layout_data['sets'][set_key]['origin_sim_m']
+            ocfg = props_cfg['obstacles']['bypass']
+            dyn_obs_cfg = (
+                ox_m + ocfg['xy_mm'][0] / 1000.0,
+                oy_m + ocfg['xy_mm'][1] / 1000.0,
+                float(ocfg['yaw_deg']),
+                max(1.0, float(args.obstacle_period)),
+            )
 
     # Determine robot spawn pose(s)
     if args.pose:
@@ -701,6 +873,24 @@ def main():
             spawn_list.append((rpath, sx, sy, syaw))
     else:
         sx, sy, syaw = layout_data['sets'][set_key]['spawn_poses_sim_m_deg'][args.slot]
+        zone = props_cfg.get('robot_start_zone_mm_deg') if args.props else None
+        if args.slot == 'start' and args.seed is not None and zone:
+            srng = random.Random(args.seed + 7919)
+            ox_m, oy_m = layout_data['sets'][set_key]['origin_sim_m']
+            (ax0, ax1), (ay0, ay1) = zone['area_mm']['x'], zone['area_mm']['y']
+            (fx0, fy0), (fx1, fy1) = zone['footprint_m']
+            corners = [(fx0, fy0), (fx0, fy1), (fx1, fy0), (fx1, fy1)]
+            for _ in range(10000):  # rejection-sample until the whole footprint is inside the start area
+                cx, cy = srng.uniform(ax0, ax1), srng.uniform(ay0, ay1)
+                yaw_deg = srng.uniform(*zone['yaw_range_deg'])
+                c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+                if all(ax0 <= cx + 1000.0 * (c * u - s * v) <= ax1 and ay0 <= cy + 1000.0 * (s * u + c * v) <= ay1
+                       for u, v in corners):
+                    break
+            sx = round(ox_m + cx / 1000.0, 4)
+            sy = round(oy_m + cy / 1000.0, 4)
+            syaw = round(yaw_deg, 1)
+            print(f'[arena] start jitter (seed={args.seed}): ({sx:.3f}, {sy:.3f}) yaw={syaw}', flush=True)
         spawn_list = [('/World/Robot', sx, sy, syaw)]
 
     urdf_path, robot_usd = (None, None) if args.no_robot else resolve_urdf_and_robot_usd()
@@ -721,7 +911,7 @@ def main():
                 art_root = next(p for p in Usd.PrimRange(rprim) if p.HasAPI(UsdPhysics.ArticulationRootAPI))
                 primary_root_path = str(art_root.GetPath())
                 if not args.no_ros and args.snapshot is None and base_path is not None:
-                    cameras = attach_d435_cameras(stage, base_path, urdf_path)
+                    cameras = attach_d435_cameras(stage, rprim, base_path, urdf_path)
         print(
             f"[arena] layout={args.layout} ({layout_data['num_sets']} set), active={set_key} "
             f"({layout_data['sets'][set_key]['label']}), props={args.props}, obstacle={args.obstacle}, robots={len(spawn_list)}",
@@ -755,22 +945,35 @@ def main():
         return
 
     bridge = None
+    obs_rp = RigidPrim(obs_prim_path) if obs_prim_path is not None else None
     if not args.no_robot and not args.no_ros and primary_root_path is not None:
         body = Articulation(primary_root_path)
-        obs_rp = RigidPrim(obs_prim_path) if obs_prim_path is not None else None
         bridge = ArenaRosBridge(
             body, cameras, fixed_transform(urdf_path, 'base_scan'),
             robot_path='/World/Robot', direct_cmd_vel=args.direct_cmd_vel,
-            obstacle_prim=obs_rp,
+            obstacle_prim=obs_rp, dynamic_obs_cfg=dyn_obs_cfg,
         )
         print('[arena] ROS 2 Lyrical bridge active (/clock, /scan, /camera/*, /isaac/joint_states, /sim/obstacle)', flush=True)
 
     tick = 0
+    no_ros_vis: bool | None = None
     try:
         while app.is_running() and (args.steps == 0 or tick < args.steps):
             app.update()
+            now_t = timeline.get_current_time()
             if bridge is not None:
-                bridge.step(timeline.get_current_time(), tick)
+                bridge.step(now_t, tick)
+            elif dyn_obs_cfg is not None and obs_rp is not None:
+                dx, dy, dyaw, period_s = dyn_obs_cfg
+                vis = (int(now_t / period_s) % 2) == 0
+                if vis != no_ros_vis:
+                    no_ros_vis = vis
+                    half_rad = 0.5 * math.radians(dyaw if vis else 0.0)
+                    quat = [[math.cos(half_rad), 0.0, 0.0, math.sin(half_rad)]]
+                    obs_rp.set_world_poses(
+                        positions=[[dx, dy, 0.001]] if vis else [[9.0, 9.0, 0.001]],
+                        orientations=quat,
+                    )
             tick += 1
     finally:
         if bridge is not None:

@@ -29,6 +29,7 @@
 #include <trajectory_msgs/msg/joint_trajectory.hpp>
 
 #include "factrio_interfaces/action/pick_object.hpp"
+#include "factrio_manipulation/arm_fk.hpp"
 #include "factrio_manipulation/arm_ik.hpp"
 
 using PickObject = factrio_interfaces::action::PickObject;
@@ -52,6 +53,7 @@ double deg(double rad) {return rad * 180.0 / M_PI;}
 struct GraspPlan
 {
   double pitch{0.0}, yaw{0.0};
+  double sag_comp_z_m{0.0};
   Point tcp{}, pre{};
   Joints grasp{}, pregrasp{};
 };
@@ -75,6 +77,14 @@ public:
     gripper_s_ = p("gripper_s", 2.0);
     velocity_scaling_ = p("velocity_scaling", 0.3);
     floor_z_ = p("floor_z_m", -0.010);                   // floor in base_link (base_footprint is 1 cm below)
+    hold_at_grasp_s_ = p("hold_at_grasp_s", 0.0);        // debug: wait open at the grasp pose (measure by hand)
+    auto_gravity_sag_comp_ = get_parameter_or("auto_gravity_sag_comp", true);
+    structural_sag_z_per_nm_ = p("structural_sag_z_per_nm", 0.0222);
+    const auto ksag = get_parameter_or(
+      "k_sag_rad_per_nm", std::vector<double>{0.0, 0.0280, 0.0478, 0.0330});
+    for (size_t i = 0; i < 4 && i < ksag.size(); ++i) {
+      k_sag_rad_per_nm_[i] = ksag[i];
+    }
   }
 
   void init()
@@ -93,6 +103,9 @@ public:
       [this](sensor_msgs::msg::JointState::ConstSharedPtr msg) {
         std::lock_guard<std::mutex> lock(js_mutex_);
         for (size_t i = 0; i < msg->name.size() && i < msg->position.size(); ++i) {
+          for (size_t j = 0; j < 4; ++j) {
+            if (msg->name[i] == kArmJoints[j]) {arm_q_[j] = msg->position[i]; arm_seen_ |= 1u << j;}
+          }
           if (msg->name[i] == "gripper_left_joint") {
             grip_log_.emplace_back(std::chrono::steady_clock::now(), msg->position[i]);
             if (grip_log_.size() > 200) {grip_log_.erase(grip_log_.begin());}
@@ -129,7 +142,24 @@ private:
     gp.yaw = std::atan2(target[1] - g.joint1_y, target[0] - g.joint1_x);
     for (int d = 90; d >= 10; d -= 5) {
       const double pitch = d * M_PI / 180.0;
-      const Point tcp = along(target, pitch, gp.yaw, -fingertip_offset_);
+      const Point tcp_raw = along(target, pitch, gp.yaw, -fingertip_offset_);
+      const auto grasp_raw = ik_.inverse(tcp_raw, pitch);
+      if (!grasp_raw || ik_.margin(*grasp_raw) < min_margin_) {continue;}
+
+      double sag_dz = 0.0;
+      if (auto_gravity_sag_comp_) {
+        const auto tau = computeGravityTorquesNm(*grasp_raw);
+        Joints q_droop = *grasp_raw;
+        for (size_t j = 1; j < 4; ++j) {
+          q_droop[j] += k_sag_rad_per_nm_[j] * tau[j];
+        }
+        const double servo_dz = std::max(
+          0.0, computeEndEffectorFk(*grasp_raw).z_m - computeEndEffectorFk(q_droop).z_m);
+        const double struct_dz = structural_sag_z_per_nm_ * std::max(0.0, tau[1]);
+        sag_dz = std::clamp(servo_dz + struct_dz, 0.0, 0.055);
+      }
+
+      const Point tcp = {tcp_raw[0], tcp_raw[1], tcp_raw[2] + sag_dz};
       const auto grasp = ik_.inverse(tcp, pitch);
       if (!grasp || ik_.margin(*grasp) < min_margin_) {continue;}
       const Point pre = along(tcp, pitch, gp.yaw, -backoff_);
@@ -142,10 +172,17 @@ private:
       }
       if (!ok) {continue;}
       gp.pitch = pitch;
+      gp.sag_comp_z_m = sag_dz;
       gp.tcp = tcp;
       gp.pre = pre;
       gp.grasp = *grasp;
       gp.pregrasp = *pregrasp;
+      if (sag_dz > 1e-4) {
+        RCLCPP_INFO(
+          get_logger(),
+          "[PICK] auto gravity-sag Z lift: +%.1f mm applied at x=%.0f mm (cmd z=%.3f m for real z=%.3f m)",
+          sag_dz * 1000.0, tcp_raw[0] * 1000.0, tcp[2], tcp_raw[2]);
+      }
       return gp;
     }
     return std::nullopt;
@@ -270,6 +307,30 @@ private:
     return gripper_position();
   }
 
+  // Where the gripper actually is (end_effector_link from /joint_states) compared with the plan.
+  void log_reached(const GraspPlan & gp)
+  {
+    Joints q;
+    {
+      std::lock_guard<std::mutex> lock(js_mutex_);
+      if (arm_seen_ != 0xF) {
+        RCLCPP_WARN(get_logger(), "[PICK] reached: no arm joint_states");
+        return;
+      }
+      q = arm_q_;
+    }
+    double pitch = 0.0;
+    const Point ee = ik_.forward(q, &pitch);
+    RCLCPP_INFO(
+      get_logger(), "[PICK] reached: joints [%.3f %.3f %.3f %.3f] (planned [%.3f %.3f %.3f %.3f])",
+      q[0], q[1], q[2], q[3], gp.grasp[0], gp.grasp[1], gp.grasp[2], gp.grasp[3]);
+    RCLCPP_INFO(
+      get_logger(), "[PICK] reached: ee (%.3f, %.3f, %.3f) pitch %.0f deg | planned (%.3f, %.3f, %.3f) "
+      "pitch %.0f deg | error dx %+.1f dy %+.1f dz %+.1f mm", ee[0], ee[1], ee[2], deg(pitch),
+      gp.tcp[0], gp.tcp[1], gp.tcp[2], deg(gp.pitch), (ee[0] - gp.tcp[0]) * 1000,
+      (ee[1] - gp.tcp[1]) * 1000, (ee[2] - gp.tcp[2]) * 1000);
+  }
+
   // ---------------------------------------------------------------- action
   void stage(const std::shared_ptr<GoalHandle> & gh, const std::string & s)
   {
@@ -362,6 +423,14 @@ private:
       return;
     }
 
+    // measured grasp pose (joint_states -> FK) vs the planned one
+    std::this_thread::sleep_for(500ms);
+    log_reached(*gp);
+    if (hold_at_grasp_s_ > 0) {
+      RCLCPP_WARN(get_logger(), "[PICK] holding open at the grasp pose for %.0f s (measure now)", hold_at_grasp_s_);
+      std::this_thread::sleep_for(std::chrono::duration<double>(hold_at_grasp_s_));
+    }
+
     // 5. close
     stage(gh, "close gripper");
     result->gripper_position_m = move_gripper(gripper_closed_);
@@ -392,6 +461,13 @@ private:
   ArmIk ik_;
   double min_margin_, fingertip_offset_, backoff_, lift_, descend_s_, lift_s_;
   double gripper_open_, gripper_closed_, holding_threshold_, gripper_s_, velocity_scaling_, floor_z_;
+  double hold_at_grasp_s_;
+  bool auto_gravity_sag_comp_{true};
+  double structural_sag_z_per_nm_{0.0222};
+  std::array<double, 4> k_sag_rad_per_nm_{0.0, 0.0280, 0.0478, 0.0330};
+  static constexpr const char * kArmJoints[4] = {"joint1", "joint2", "joint3", "joint4"};
+  Joints arm_q_{};
+  unsigned arm_seen_{0};
 
   std::shared_ptr<MoveGroupInterface> arm_;
   moveit::planning_interface::PlanningSceneInterface scene_;

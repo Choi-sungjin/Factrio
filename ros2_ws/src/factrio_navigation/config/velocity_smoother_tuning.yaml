@@ -1,0 +1,17 @@
+# Nav2 velocity_smoother tuning aligned with calibrated motor_accel_tuning.yaml (0.220 m/s hardware cap at r_eff=31.41 mm).
+# Leaves steering headroom below 0.229 m/s wheel saturation so differential turning stays crisp at cruise.
+
+velocity_smoother:
+  ros__parameters:
+    smoothing_frequency: 30.0
+    scale_velocities: false
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.21, 0.0, 1.10]
+    min_velocity: [-0.18, 0.0, -1.10]
+    max_accel: [0.26, 0.0, 1.10]
+    max_decel: [-0.30, 0.0, -1.40]
+    odom_topic: "odom"
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 0.5
+    enable_stamped_cmd_vel: true
