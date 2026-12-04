@@ -15,6 +15,18 @@
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>factrio_interfaces</depend>
+  <exec_depend>rcl_interfaces</exec_depend>
+  <exec_depend>action_msgs</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+
+  <!-- Cartographer: use the source build from waffle-lyrical-slam (patched duplicate gflag,
+       rosidl ABI matching this Lyrical install); the apt binaries fail to start. -->
+  <exec_depend>cartographer_ros</exec_depend>
+  <exec_depend>cartographer_ros_msgs</exec_depend>
+  <exec_depend>nav2_bringup</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>rviz2</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
