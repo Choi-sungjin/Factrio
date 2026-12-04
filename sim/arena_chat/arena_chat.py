@@ -30,6 +30,7 @@ import robot_brain as RB
 KIND_KO = AM.KIND_KO
 RESULT_KO = {'correct': '맞는 수거함에 넣음', 'wrong_bin': '다른 수거함에 들어감', 'dropped': '수거함 밖으로 떨어짐',
              'place_failed': '수거함까지 못 감', 'not_target': '요청한 종류가 아니라고 판단해 그대로 둠', 'skipped': '건너뜀',
+             'slipped': '옮기다 손에서 빠져 바닥에 떨어짐',
              'pick_failed': '집기 실패'}
 TASK_KO = dict(patrol='순찰', survey='쓰레기 찾기', look_around='둘러보기', sort='분리수거', pick='집기', place='놓기',
                find='찾아가기', goto='이동', reset='재배치', wait='기다리기', scan_bins='수거함 태그 읽기')
@@ -343,6 +344,11 @@ def serve(app, timeline, args, out, T):
             return B.res(False, B.s_blocked('수거함 앞'), 'blocked')
         pl = T.place(it, tag)
         T.hold(1.)
+        if pl.get('why') == 'slipped':                 # 옮기는 중 손에서 빠져 바닥에 있음
+            c = T.item_center(it)
+            it['state'], it['xy0'], it['kxy'], it['result'] = 'floor', (float(c[0]), float(c[1])), (float(c[0]), float(c[1])), 'slipped'
+            T.dlog('place', item=it['kind'], target_tag=tag, landed_tag=None, result='slipped', by='chat', **pl)
+            return B.res(False, B.s_place(it['kind'], tag, 'slipped'), 'dropped')
         got = T.where(it)
         it['state'] = 'bin' if got else ('held' if not pl['ok'] else 'floor')
         it['result'] = 'place_failed' if not pl['ok'] else ('correct' if got is not None and S['bins'][got]['kind'] == it['kind']
