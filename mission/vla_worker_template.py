@@ -30,10 +30,10 @@ def load_model(ckpt):
     return None
 
 
-def predict(model, rgb, state, task):
-    """rgb: HxWx3 uint8, state: (5,) → 행동 (k, 5) 묶음 또는 (5,). 모델이 없으면 지금 관절을 그대로 돌려준다."""
+def predict(model, rgb, state, task, hold=None):
+    """rgb: HxWx3 uint8, state: (5,) → 행동 (k, 5) 묶음 또는 (5,). 모델이 없으면 동작 첫 관절(hold)을 그대로 유지한다."""
     if model is None:
-        return np.asarray(state, np.float32)[None]
+        return np.asarray(hold if hold is not None else state, np.float32)[None]
     raise NotImplementedError
 
 
@@ -44,16 +44,17 @@ def main():
     ckpt = sys.argv[1] if len(sys.argv) > 1 else None
     model = load_model(ckpt)
     proto.write(json.dumps(dict(ready=True, model='template-hold' if model is None else str(ckpt))) + '\n')
-    queue = deque()
+    queue, hold = deque(), None
     for line in sys.stdin:
         req = json.loads(line)
-        if req.get('reset'):
+        if req.get('reset') or hold is None:
             queue.clear()
+            hold = list(req['state'])                  # 틀 정책은 동작 첫 자세를 유지(지금 관절을 따라가면 팔이 처짐)
         t0 = time.monotonic()
         inferred = not queue
         if inferred:
             rgb = np.asarray(Image.open(req['rgb']).convert('RGB'), np.uint8)
-            queue.extend(np.atleast_2d(predict(model, rgb, req['state'], req['task'])))
+            queue.extend(np.atleast_2d(predict(model, rgb, req['state'], req['task'], hold)))
         act = queue.popleft()
         proto.write(json.dumps(dict(action=[float(v) for v in act], inferred=inferred, ms=(time.monotonic() - t0) * 1000)) + '\n')
 
