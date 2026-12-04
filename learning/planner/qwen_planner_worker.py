@@ -45,7 +45,7 @@ def main():
         with torch.inference_mode():
             if req.get('mode') == 'brain':
                 model.set_adapter('brain')
-                act, scores = BP.decide(tok, model, req['inp'], device, think=req.get('think', True))
+                act, scores = BP.decide(tok, model, req['inp'], device, think=req.get('think', True), allowed=req.get('allowed'))
                 out = dict(action=act, scores=scores)
             else:
                 if has_planner and brain is not None:

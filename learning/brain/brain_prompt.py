@@ -84,7 +84,8 @@ class Scorer:
         return out
 
 
-def decide(tok, model, inp, device, think=True, max_thought=64, max_say=90):
+def decide(tok, model, inp, device, think=True, max_thought=64, max_say=90, allowed=None):
+    """allowed: 고를 수 있는 do 목록(없으면 전부). 실물 로봇처럼 일부 기술만 있을 때 쓴다."""
     pre = prompt_ids(tok, inp, 'THINK' if think else 'ACT')
     thought = ''
     if think:
@@ -94,9 +95,10 @@ def decide(tok, model, inp, device, think=True, max_thought=64, max_say=90):
         pre = head + tok(thought, add_special_tokens=False)['input_ids'] + tok('\n행동: ', add_special_tokens=False)['input_ids']
     sc = Scorer(tok, model, pre, device)
     _score = lambda _t, _m, _p, conts, _d: sc(conts)        # noqa: E731
-    s = _score(tok, model, pre, [f'{{"do":"{d}"' for d in B.DO], device)
-    do = B.DO[max(range(len(B.DO)), key=lambda k: s[k])]
-    scores = dict(do=dict(zip(B.DO, [round(v, 2) for v in s])))
+    cands = [d for d in B.DO if not allowed or d in allowed] or list(B.DO)
+    s = _score(tok, model, pre, [f'{{"do":"{d}"' for d in cands], device)
+    do = cands[max(range(len(cands)), key=lambda k: s[k])]
+    scores = dict(do=dict(zip(cands, [round(v, 2) for v in s])))
     head = f'{{"do":"{do}","kinds":'
     kinds = []
     if do in NEED['kinds']:

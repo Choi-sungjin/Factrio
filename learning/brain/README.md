@@ -101,4 +101,25 @@ $LEROBOT_PY learning/brain/train_brain.py OUT/student-brain-v5 OUT/teacher-v5 OU
   --init OUT/student-brain-v4/adapter --epochs 1 --lr 1e-4 --batch 2 --accum 8
 ```
 
+## 실물 로봇 연결: 두뇌 서버 (`brain_server.py`)
+
+PC GPU에서 두뇌 v5를 HTTP JSON으로 열어, 로봇(pa18)의 분리수거 미션 노드가 명령 해석과 결과 보고를 묻게 합니다. 클라우드 API는 쓰지 않습니다.
+
+```bash
+python3 learning/brain/brain_server.py --port 47620          # BRAIN_CKPT·PLANNER 어댑터, 로컬 GPU(또는 QWEN_REMOTE)
+curl -s -X POST localhost:47620/v1/intent -d '{"instruction":"캔만 분리수거해줘"}'
+```
+
+| 경로 | 입력 → 출력 |
+|---|---|
+| `POST /v1/intent` | `{instruction}` → `{do, kinds, is_recycle, target_filter, say, thought, latency_ms}` |
+| `POST /v1/report` | `{instruction, kinds, events:[{state, reason}]}` → `{say, summary}` |
+| `GET /health` | `{ok, model}` |
+
+- 실물 미션 노드는 찾기·집기·넣기를 한 번에 하므로, 두뇌가 고를 행동을 `sort`(분리수거, 종류 지정)·`answer`·`ask`로 좁힙니다(`brain_prompt.decide`의 `allowed`).
+- 상태는 "아직 아무것도 찾지 않았고 수거함 태그도 읽지 않음"으로 줍니다.
+- 멈춤 말(멈춰·정지·그만)은 두뇌를 거치지 않고 `{"do": "stop", "cancel": true}`로 답합니다.
+- 결과 보고는 미션 노드 사건(`PICK_SUCCESS`, `PLACED_IN_BIN`, `MISSION_DONE` 등)을 결과 문장으로 바꿔 두뇌가 답을 쓰게 합니다.
+- 요청 기록은 `$RUNS/brain-server/requests.jsonl`에 남습니다.
+
 결과는 `docs/experiments/thinking-brain/RESULTS.md`(v2), `docs/experiments/thinking-brain-v3/RESULTS.md`(v3), `docs/experiments/thinking-brain-v5/RESULTS.md`(v5)에 있습니다.
