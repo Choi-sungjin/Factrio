@@ -1,0 +1,16 @@
+# viewpoint_planner_node ~/next_viewpoint: next search viewpoint over floor no capture has seen yet
+# (trash_search_node ~/coverage), reachable on the live costmap.
+geometry_msgs/Point[] exclude     # x, y (map, m), z = radius (m): blocked / failed viewpoints to skip
+float64 min_gain_m2               # <= 0: node parameter
+---
+bool found                        # false: search done (nothing worth seeing) or nothing reachable
+string message
+geometry_msgs/PoseStamped pose    # base_footprint goal in the map
+float64 gain_m2                   # weighted unseen floor the frames below see
+float64 unseen_m2                 # weighted unseen floor left in the arena before this viewpoint
+float64 path_m                    # grid path from the robot over the costmap (Nav2 plans the real one)
+float64 est_time_s
+# capture frames in execution order; per frame: arm joint1..joint4 (rad) = frame_q[4*i .. 4*i+3]
+float64[] frame_q
+float64[] frame_pitch_deg
+float64[] frame_gain_m2

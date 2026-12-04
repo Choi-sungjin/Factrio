@@ -1,24 +1,110 @@
-<!-- Nav2 on a saved Cartographer map: map_server + AMCL + planner/MPPI/behaviors/collision_monitor.
+<!-- Nav2 on a saved Cartographer map: map_server + AMCL + planner/MPPI/behaviors/bt_navigator +
+     velocity_smoother + collision_monitor, all in one component container (like nav2_bringup's default).
+     Only the nodes Factrio uses: nav2_bringup also starts route / docking / following / smoother /
+     waypoint_follower servers, which cost PC CPU and DDS discovery traffic over Wi-Fi.
+     Command chain: controller/behavior -> cmd_vel_nav -> velocity_smoother -> cmd_vel_smoothed
+                    -> collision_monitor -> cmd_vel_safe -> cmd_vel_hold_node -> /cmd_vel
+     cmd_vel_hold_node zeroes Nav2 commands while mission_node says /mission/hold true (after /mission/abort)
+     or has gone silent for hold_timeout_s; before mission_node ever publishes it, commands pass (Nav2-only tests).
      /navigate_to_pose is what factrio_mission sends goals to (frame "map").
-     Example: ros2 launch factrio_navigation navigation.launch.xml map:=$PWD/ros2_ws/src/factrio_navigation/maps/arena.yaml -->
+     amcl_settle_node re-seeds AMCL's start pose with spread (AMCL initial_pose has zero covariance) and
+     runs nomotion scan updates while the robot stands, so the V1 in-place scan uses a corrected pose.
+     Example: ros2 launch factrio_navigation navigation.launch.xml map:=$PWD/ros2_ws/src/factrio_navigation/maps/project3_arena_real.yaml -->
 <launch>
   <arg name="map" description="Absolute path to the map .yaml saved by save_map.sh"/>
   <arg name="use_sim_time" default="false"/>
   <arg name="params_file" default="$(find-pkg-share factrio_navigation)/config/nav2_params.yaml"/>
   <arg name="autostart" default="true"/>
   <arg name="rviz" default="false"/>
+  <arg name="amcl_settle" default="true" description="re-seed the start pose with spread + nomotion updates while standing"/>
+  <!-- Must match amcl.initial_pose in params_file (the taped start mark) -->
+  <arg name="init_x" default="0.0"/>
+  <arg name="init_y" default="0.0"/>
+  <arg name="init_yaw_deg" default="0.0"/>
+  <!-- Default 4 s: a node busy at startup (costmaps, map load while the PC also runs perception) misses the
+       bond and the manager aborts the whole bringup ("unable to be reached after 4.00s by bond") -->
+  <arg name="bond_timeout" default="15.0"/>
+  <arg name="startup_watchdog" default="true" description="RESET + STARTUP the navigation manager if its bringup aborted (max 3)"/>
+  <arg name="hold_timeout_s" default="2.5" description="mission_node silent this long -> Nav2 commands zeroed (0 = never)"/>
 
-  <include file="$(find-pkg-share nav2_bringup)/launch/bringup_launch.py">
-    <arg name="map" value="$(var map)"/>
-    <arg name="use_sim_time" value="$(var use_sim_time)"/>
-    <arg name="params_file" value="$(var params_file)"/>
-    <arg name="autostart" value="$(var autostart)"/>
-    <arg name="use_keepout_zones" value="False"/>
-    <arg name="use_speed_zones" value="False"/>
-  </include>
+  <set_parameter name="use_sim_time" value="$(var use_sim_time)"/>
+
+  <node_container pkg="rclcpp_components" exec="component_container" name="nav2_container" namespace=""
+                  args="--isolated --executor-type single-threaded" output="screen">
+    <!-- Process-wide params file, like nav2_bringup: the costmaps are sub-nodes (/local_costmap/local_costmap)
+         that the per-component params below do not reach -->
+    <param from="$(var params_file)" allow_substs="true"/>
+    <composable_node pkg="nav2_map_server" plugin="nav2_map_server::MapServer" name="map_server">
+      <param from="$(var params_file)" allow_substs="true"/>
+      <param name="yaml_filename" value="$(var map)"/>
+    </composable_node>
+    <composable_node pkg="nav2_amcl" plugin="nav2_amcl::AmclNode" name="amcl">
+      <param from="$(var params_file)" allow_substs="true"/>
+    </composable_node>
+    <composable_node pkg="nav2_lifecycle_manager" plugin="nav2_lifecycle_manager::LifecycleManager"
+                     name="lifecycle_manager_localization">
+      <param name="autostart" value="$(var autostart)"/>
+      <param name="bond_timeout" value="$(var bond_timeout)"/>
+      <param name="node_names" value="['map_server', 'amcl']"/>
+    </composable_node>
+
+    <composable_node pkg="nav2_planner" plugin="nav2_planner::PlannerServer" name="planner_server">
+      <param from="$(var params_file)" allow_substs="true"/>
+    </composable_node>
+    <composable_node pkg="nav2_controller" plugin="nav2_controller::ControllerServer" name="controller_server">
+      <param from="$(var params_file)" allow_substs="true"/>
+      <remap from="cmd_vel" to="cmd_vel_nav"/>
+    </composable_node>
+    <composable_node pkg="nav2_behaviors" plugin="behavior_server::BehaviorServer" name="behavior_server">
+      <param from="$(var params_file)" allow_substs="true"/>
+      <remap from="cmd_vel" to="cmd_vel_nav"/>
+    </composable_node>
+    <composable_node pkg="nav2_bt_navigator" plugin="nav2_bt_navigator::BtNavigator" name="bt_navigator">
+      <param from="$(var params_file)" allow_substs="true"/>
+    </composable_node>
+    <composable_node pkg="nav2_velocity_smoother" plugin="nav2_velocity_smoother::VelocitySmoother"
+                     name="velocity_smoother">
+      <param from="$(var params_file)" allow_substs="true"/>
+      <remap from="cmd_vel" to="cmd_vel_nav"/>
+    </composable_node>
+    <composable_node pkg="nav2_collision_monitor" plugin="nav2_collision_monitor::CollisionMonitor"
+                     name="collision_monitor">
+      <param from="$(var params_file)" allow_substs="true"/>
+    </composable_node>
+    <composable_node pkg="nav2_lifecycle_manager" plugin="nav2_lifecycle_manager::LifecycleManager"
+                     name="lifecycle_manager_navigation">
+      <param name="autostart" value="$(var autostart)"/>
+      <param name="bond_timeout" value="$(var bond_timeout)"/>
+      <param name="node_names" value="['planner_server', 'controller_server', 'behavior_server', 'bt_navigator', 'velocity_smoother', 'collision_monitor']"/>
+    </composable_node>
+  </node_container>
+
+  <node pkg="factrio_navigation" exec="amcl_settle_node" name="amcl_settle" output="screen" if="$(var amcl_settle)">
+    <param name="init_x" value="$(var init_x)"/>
+    <param name="init_y" value="$(var init_y)"/>
+    <param name="init_yaw_deg" value="$(var init_yaw_deg)"/>
+  </node>
+
+  <!-- Retries the navigation bringup when it aborted (e.g. no base_link -> map TF within the costmaps' 60 s:
+       robot bringup / AMCL late). Localization is not retried: RESET would restart AMCL at initial_pose. -->
+  <node pkg="factrio_navigation" exec="nav_startup_watchdog_node" name="nav_startup_watchdog" output="screen"
+        if="$(var startup_watchdog)">
+    <param name="managers" value="['lifecycle_manager_navigation']"/>
+  </node>
+
+  <!-- collision_monitor reads /scan_cm: /scan without the robot's own body (returns < 0.12 m) -->
+  <node pkg="factrio_navigation" exec="scan_range_filter_node" name="scan_range_filter" output="screen">
+    <param name="in" value="/scan"/>
+    <param name="out" value="/scan_cm"/>
+    <param name="min_range" value="0.12"/>
+  </node>
+
+  <node pkg="factrio_navigation" exec="cmd_vel_hold_node" name="cmd_vel_hold" output="screen">
+    <param name="cmd_vel_in" value="cmd_vel_safe"/>
+    <param name="cmd_vel_out" value="/cmd_vel"/>
+    <param name="hold_timeout_s" value="$(var hold_timeout_s)"/>
+  </node>
 
   <node pkg="rviz2" exec="rviz2" name="rviz2" output="screen" if="$(var rviz)"
-        args="-d $(find-pkg-share nav2_bringup)/rviz/nav2_default_view.rviz">
-    <param name="use_sim_time" value="$(var use_sim_time)"/>
-  </node>
+        args="-d $(find-pkg-share nav2_bringup)/rviz/nav2_default_view.rviz"/>
 </launch>

@@ -2,7 +2,8 @@
 // Prints one time-stamped line per event (and appends to `log_path`):
 //   GOAL      RViz /goal_pose + navigate_to_pose status changes (ACCEPTED / SUCCEEDED / ABORTED ...)
 //   LOG       /rosout lines from Nav2 nodes (bt_navigator, controller_server, behavior_server, ...)
-//   ctrl / smoothed / final   cmd_vel_nav -> cmd_vel_smoothed -> cmd_vel (only when the value changes)
+//   ctrl / smoothed / safe / final   cmd_vel_nav -> cmd_vel_smoothed -> cmd_vel_safe (collision_monitor)
+//             -> cmd_vel (cmd_vel_hold) (only when the value changes)
 //   COLLISION collision_monitor action changes (APPROACH / STOP / SLOWDOWN ...)
 //   POSE      map -> base_footprint at `pose_hz`
 //   ODOM      odom -> base_footprint at `pose_hz` (wheel/gyro odometry; compare with POSE for slip)
@@ -70,7 +71,8 @@ public:
       });
 
     for (const auto & [topic, tag] : std::vector<std::pair<std::string, std::string>>{
-        {"/cmd_vel_nav", "ctrl"}, {"/cmd_vel_smoothed", "smoothed"}, {"/cmd_vel", "final"}})
+        {"/cmd_vel_nav", "ctrl"}, {"/cmd_vel_smoothed", "smoothed"}, {"/cmd_vel_safe", "safe"},
+        {"/cmd_vel", "final"}})
     {
       cmd_subs_.push_back(create_subscription<geometry_msgs::msg::TwistStamped>(
         topic, 10, [this, tag](const geometry_msgs::msg::TwistStamped & m) {
