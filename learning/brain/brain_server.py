@@ -49,18 +49,53 @@ def real_world():
 
 
 def summarize(events, kinds):
-    """미션 노드 사건 목록 → 한국어 결과 문장(두뇌가 보고에 쓰는 사실)"""
-    picks = sum(e.get('state') == 'PICK_SUCCESS' for e in events)
-    missed = sum(e.get('state') == 'PICK_MISSED' for e in events)
-    placed = sum(e.get('state') == 'PLACED_IN_BIN' for e in events)
-    parts = []
+    """미션 노드 사건 목록 → 두뇌가 학습 때 본 형식의 결과 문장(종류별 결과 + 수거함에 든 것).
+    사건 문장: APPROACH_TARGET "<kind> at ...", PICK_SUCCESS "Holding <kind> ...", PICK_MISSED(종류 없음 → 직전 대상),
+    PLACED_IN_BIN "Placed <kind> into AprilTag <tag> ...", BIN_TAG_NOT_FOUND "AprilTag <tag> not visible ...".
+    다리 노드가 사건마다 붙인 target(그 차례에 시킨 종류)으로 아무것도 못 한 종류(not_found)를 안다."""
+    res, tags, tries, order, cur = {}, {}, {}, [], None
+
+    def note(k, r, tag=None):
+        if k not in B.KINDS:
+            return
+        if k not in order:
+            order.append(k)
+        if res.get(k) != 'correct':
+            res[k] = r
+        if tag:
+            tags[k] = tag
+    extra = []
     for e in events:
-        st = e.get('state', '')
-        if st in ('PICK_SUCCESS', 'PICK_MISSED', 'PLACED_IN_BIN', 'MISSION_DONE', 'IGNORED', 'SENSOR_TIMEOUT', 'ERROR', 'DRY_RUN_DONE', 'DRY_RUN_COMPLETE', 'CANCELLED'):
-            parts.append(f"{EVENT_KO.get(st, st)}: {str(e.get('reason', ''))[:120]}")
-    target = ', '.join(B.KIND_KO[k] for k in kinds) if kinds else '전부'
-    head = f'실물 분리수거(대상 {target}) 결과 — 집기 성공 {picks}번, 실패 {missed}번, 수거함에 넣음 {placed}번'
-    return head + ('. ' + '; '.join(parts[-8:]) if parts else '. 기록된 사건 없음') + '.'
+        st, why = e.get('state', ''), str(e.get('reason', ''))
+        m = re.match(r'\s*(?:Holding|Placed)?\s*(can|bottle|carton)\b', why)
+        if st == 'APPROACH_TARGET' and m:
+            cur = m.group(1)
+            tries[cur] = tries.get(cur, 0) + 1
+        elif st == 'PICK_SUCCESS' and m:
+            cur = m.group(1)
+            note(cur, 'place_failed')               # 넣기 사건이 오면 바뀜
+        elif st == 'PICK_MISSED' and cur:
+            note(cur, 'pick_failed')
+        elif st == 'PLACED_IN_BIN' and m:
+            t = re.search(r'AprilTag\s+(\d+)', why)
+            tag = int(t.group(1)) if t else None
+            k = m.group(1)
+            note(k, 'correct' if tag is None or B.TAG_OF.get(k) == tag else 'wrong_bin', tag)
+        elif st == 'BIN_TAG_NOT_FOUND' and cur:
+            note(cur, 'place_failed')
+        elif st in ('SENSOR_TIMEOUT', 'ERROR', 'DRY_RUN_DONE', 'DRY_RUN_COMPLETE', 'CANCELLED'):
+            extra.append(f"{EVENT_KO.get(st, st)}({why[:80]})")
+    targets = [e.get('target') for e in events if e.get('target')]
+    for k in list(dict.fromkeys(targets)) or kinds:
+        if k in B.KINDS and k not in res:
+            order.append(k)
+            res[k] = 'not_found'
+    lines = [f'{B.KIND_KO[k]}: 경기장을 찾아봤지만 못 찾음' if res[k] == 'not_found' else
+             B.s_sort_line(k, res[k], tags.get(k) or B.TAG_OF.get(k), max(1, tries.get(k, 1))) for k in order]
+    text = B.s_sort(lines, [k for k in order if res[k] in ('correct', 'wrong_bin')])
+    if not kinds:
+        text += ' 시킨 대상은 찾은 쓰레기 전부였어요.'
+    return text + (' 참고: ' + ', '.join(extra) + '.' if extra else '')
 
 
 class Brain:
@@ -96,7 +131,7 @@ class Brain:
     def report(self, instruction, kinds, events):
         t0 = time.monotonic()
         summary = summarize(events, kinds)
-        ok = any(e.get('state') in ('PICK_SUCCESS', 'PLACED_IN_BIN') for e in events) and not any(e.get('state') in ('ERROR', 'SENSOR_TIMEOUT') for e in events)
+        ok = any(e.get('state') == 'PLACED_IN_BIN' for e in events) and not any(e.get('state') in ('ERROR', 'SENSOR_TIMEOUT') for e in events)
         step = B.step_record(dict(do='sort', kinds=kinds, bin='auto', place='none'), dict(ok=ok, reason=None if ok else 'error', summary=summary))
         a, _ = self.turn(instruction, [step], ['answer'])
         return dict(say=a['say'], thought=a['thought'], summary=summary, model=self.model, latency_ms=round((time.monotonic() - t0) * 1000, 1))
