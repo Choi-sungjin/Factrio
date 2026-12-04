@@ -98,6 +98,68 @@ def summarize(events, kinds):
     return text + (' 참고: ' + ', '.join(extra) + '.' if extra else '')
 
 
+REAL_DO = ['survey', 'look_around', 'scan_bins', 'find', 'goto', 'wait', 'sort', 'pick', 'place', 'answer', 'ask']
+PLACE_NAME = {'start': '시작 위치', 'center': '경기장 가운데', 'bin_can': '캔 수거함(태그 30) 앞', 'bin_bottle': '페트병 수거함(태그 31) 앞',
+              'bin_carton': '종이팩 수거함(태그 32) 앞'}
+
+
+def to_arena(x, y):
+    """로봇 오도메트리(출발점 원점, 처음 향한 쪽이 +x) → 두뇌가 배운 경기장 좌표(출발 구역에서 동쪽을 보고 시작)"""
+    return (B.START_XY[0] + float(x), B.START_XY[1] + float(y))
+
+
+def real_world_from(facts):
+    """미션 노드가 보낸 사실 → 두뇌 world. facts: {robot:{x,y,yaw}, items:[{kind,x,y,state,lying,size}], bins:{tag:[x,y]},
+    holding, explored_all}"""
+    r = facts.get('robot', {})
+    rxy = to_arena(r.get('x', 0.), r.get('y', 0.))
+    items = []
+    for it in facts.get('items', []):
+        if it.get('kind') in B.KINDS:
+            items.append(dict(kind=it['kind'], state=it.get('state', 'floor'), xy=to_arena(it.get('x', 0.), it.get('y', 0.)),
+                              lying=bool(it.get('lying')), size=it.get('size'), tag=it.get('tag'), result=it.get('result')))
+    bins = {int(t): to_arena(*xy) for t, xy in (facts.get('bins') or {}).items()}
+    return B.world_dict(rxy, float(r.get('yaw', 0.)), facts.get('holding'), items, bool(facts.get('explored_all')), None,
+                        bins_read=bins), rxy, items, bins
+
+
+def real_summary(step, rxy, items, bins):
+    """구조화 결과 {ok, reason, data} → 학습 때 본 형식의 결과 문장"""
+    res, d, do = step.get('result', {}), step.get('result', {}).get('data', {}) or {}, step.get('do')
+    if res.get('summary'):
+        return res['summary']
+    found = [dict(kind=f['kind'], xy=to_arena(f.get('x', 0.), f.get('y', 0.))) for f in d.get('found', []) if f.get('kind') in B.KINDS]
+    if do == 'survey':
+        txt = B.s_survey(found, [k for k in d.get('missing', []) if k in B.KINDS])
+    elif do == 'look_around':
+        txt = B.s_look(found, None)
+    elif do == 'scan_bins':
+        read = {int(t): to_arena(*xy) for t, xy in (d.get('read') or {}).items()}
+        txt = B.s_scan_bins(read, rxy, [int(t) for t in d.get('newly', [])])
+    elif do == 'find':
+        k = d.get('kind', (step.get('kinds') or ['can'])[0])
+        if res.get('ok'):
+            xy = to_arena(d.get('x', 0.), d.get('y', 0.))
+            txt = B.s_find(k, B.area_name(*xy), float(d.get('dist', 0.)))
+        elif res.get('reason') == 'not_found':
+            txt = f'{B.KIND_KO.get(k, k)}가 어디 있는지 아직 몰라요.'
+        else:
+            txt = B.s_blocked(B.KIND_KO.get(k, k) + ' 앞') if res.get('reason') == 'blocked' else B.s_goto(B.KIND_KO.get(k, k) + ' 앞', False)
+    elif do == 'goto':
+        name = PLACE_NAME.get(step.get('place'), '그곳')
+        txt = B.s_blocked(name) if res.get('reason') == 'blocked' else B.s_goto(name, bool(res.get('ok')))
+    elif do == 'wait':
+        txt = f'{int(B.WAIT_S)}초 기다렸어요.'
+    elif do in ('sort', 'pick', 'place'):
+        txt = '실물 로봇에서는 집기·넣기 기술이 아직 준비되지 않아서 하지 못했어요.'
+    else:
+        txt = '그 기술은 실물 로봇에서 아직 할 수 없어요.'
+    if d.get('dry_run'):
+        txt += ' (시험 모드라 실제로 움직이지는 않았어요.)'
+    nav = B.s_nav_events(0, int(d.get('estops', 0)))
+    return txt + (' ' + nav if nav else '')
+
+
 class Brain:
     def __init__(self, think=True):
         import qwen_planner
@@ -136,6 +198,36 @@ class Brain:
         a, _ = self.turn(instruction, [step], ['answer'])
         return dict(say=a['say'], thought=a['thought'], summary=summary, model=self.model, latency_ms=round((time.monotonic() - t0) * 1000, 1))
 
+    def real_turn(self, message, facts, steps, allowed=None):
+        """실물 미션 노드 한 턴: 상태 사실·구조화 결과 → 두뇌 다음 행동"""
+        t0 = time.monotonic()
+        world, rxy, items, bins = real_world_from(facts)
+        recs = [B.step_record(dict(do=s.get('do', 'answer'), kinds=s.get('kinds', []), bin=s.get('bin', 'auto'), place=s.get('place', 'none')),
+                              dict(ok=s.get('result', {}).get('ok'), reason=s.get('result', {}).get('reason'),
+                                   summary=real_summary(s, rxy, items, bins))) for s in steps]
+        inp = B.turn_input(message, world, recs, [])
+        out = self.client.brain(inp, think=self.think, allowed=list(allowed or REAL_DO))
+        a = B.norm_action(out['action'])
+        return dict(action=a, summaries=[r['result']['summary'] for r in recs], world=world, model=self.model,
+                    latency_ms=round((time.monotonic() - t0) * 1000, 1))
+
+    def classify(self, jpeg_b64):
+        """잘라 낸 물체 영상 → 쓰레기 종류(로컬 SmolVLM2, vision_worker.py)"""
+        if not hasattr(self, 'vision'):
+            import subprocess
+            import qwen_planner
+            env = os.environ.copy()
+            env['HF_HUB_OFFLINE'] = '1'
+            env.pop('PYTHONPATH', None)
+            self.vision = subprocess.Popen([str(qwen_planner.PY), str(Path(__file__).with_name('vision_worker.py'))],
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+            self.vision_info = json.loads(self.vision.stdout.readline())
+        self.vision.stdin.write(json.dumps(dict(jpeg_b64=jpeg_b64)) + '\n')
+        self.vision.stdin.flush()
+        out = json.loads(self.vision.stdout.readline())
+        out['device'] = self.vision_info.get('device')
+        return out
+
     def record(self, path, req, res):
         self.log.write(json.dumps(dict(t=time.strftime('%Y-%m-%d %H:%M:%S'), path=path, req=req, res=res), ensure_ascii=False) + '\n')
         self.log.flush()
@@ -170,12 +262,23 @@ def main():
                 with brain.lock:
                     if self.path == '/v1/intent':
                         res = brain.intent(str(req.get('instruction', '')))
+                    elif self.path == '/v1/turn':
+                        res = brain.real_turn(str(req.get('message', '')), req.get('facts', {}), list(req.get('steps', []))[-12:],
+                                              req.get('allowed'))
+                    elif self.path == '/v1/classify':
+                        res = brain.classify(str(req.get('jpeg_b64', '')))
                     elif self.path == '/v1/report':
                         res = brain.report(str(req.get('instruction', '')), [k for k in req.get('kinds', []) if k in B.KINDS],
                                            list(req.get('events', []))[-40:])
                     else:
                         return self._send(404, dict(error='not found'))
-                brain.record(self.path, req, res)
+                brain.record(self.path, {k: v for k, v in req.items() if k != 'jpeg_b64'}, res)
+                if self.path == '/v1/turn':
+                    a = res['action']
+                    print(f"[brain] turn {req.get('message', '')!r} steps={len(req.get('steps', []))} → {a['do']} {a['kinds']} {a['place']} "
+                          f"{a['say'][:50]!r} {res['latency_ms']} ms | {a['thought'][:60]}", flush=True)
+                elif self.path == '/v1/classify':
+                    print(f"[brain] classify → {res.get('kind')} {res.get('scores')} {res.get('ms')} ms", flush=True)
                 print(f"[brain] {self.path} {req.get('instruction', '')!r} → {res.get('do', '')} {res.get('kinds', '')} "
                       f"{res.get('say', '')[:60]!r} {res.get('latency_ms')} ms", flush=True)
                 self._send(200, res)
