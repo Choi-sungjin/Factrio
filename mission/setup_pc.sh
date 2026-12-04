@@ -36,12 +36,12 @@ if [ ! -x "$LEROBOT_PY" ] && [ -x "$ISAAC_PY" ] && command -v uv >/dev/null; the
   ISITE=$("$ISAAC_PY" -c 'import site; print(site.getsitepackages()[0])')
   uv venv "$V" --python 3.12 -q
   # torch·CUDA 라이브러리는 Isaac 환경 것을 빌려 쓴다(같은 torch 2.11+cu128, 수 GB 절약)
-  uv pip install --python "$V/bin/python" --dry-run "lerobot[smolvla]==0.7.0" "peft==0.22.0" "transformers==5.22.2" 2>&1 \
+  uv pip install --python "$V/bin/python" --dry-run "lerobot[smolvla,dataset,training,peft]==0.7.0" "peft==0.22.0" "transformers==5.22.2" 2>&1 \
     | sed -n 's/^ + //p' | grep -v -E '^(torch|torchvision|torchaudio|triton|nvidia-)' > "$V/requirements_notorch.txt"
   uv pip install --python "$V/bin/python" --no-deps -r "$V/requirements_notorch.txt"
   echo "$ISITE" > "$("$V/bin/python" -c 'import site; print(site.getsitepackages()[0])')/zz_isaac_torch.pth"
 fi
-if [ -x "$LEROBOT_PY" ] && "$LEROBOT_PY" -c "import torch, transformers, peft, lerobot" 2>/dev/null; then
+if [ -x "$LEROBOT_PY" ] && "$LEROBOT_PY" -c "import torch, transformers, peft, lerobot, datasets; from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy" 2>/dev/null; then
   ok "$("$LEROBOT_PY" -c 'import torch, transformers, peft, lerobot; print("torch", torch.__version__, "cuda", torch.cuda.is_available(), "/ transformers", transformers.__version__, "/ peft", peft.__version__, "/ lerobot", lerobot.__version__)')"
 else no "LeRobot 가상환경(uv와 Isaac 파이썬이 있으면 이 스크립트가 만듦)"; fi
 
