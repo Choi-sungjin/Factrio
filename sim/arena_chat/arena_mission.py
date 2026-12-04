@@ -34,6 +34,7 @@ KIND_KO = {'can': '캔', 'bottle': '페트병', 'carton': '종이팩'}
 KIND_BINTYPE = {'can': 'can', 'bottle': 'pet', 'carton': 'paper'}
 PLANNER_TAG = {1: 30, 2: 31, 3: 32}            # 계획기 태그(학습 때 1·2·3) → 경기장 AprilTag
 JOINTS = ['joint1', 'joint2', 'joint3', 'joint4', 'gripper_left_joint']
+VLA_NAMES = {'can': 'can', 'bottle': 'plastic bottle', 'carton': 'paper carton'}   # VLA 지시문 물체 이름(trash_compare와 같음)
 OPEN, CLOSED = .019, -.0095                    # 패드 간격 60 mm / 다 닫음
 # 쥘 높이(패드 중심, 바닥 기준), 기울기, 집을 때 물체 중심 ↔ 차체 중심, 운반 패드 (x, z), 놓을 패드 (x, z) — 차체 기준
 GRASP = {'can': dict(z=.105, pitch=.75, stand=.20, carry=(.16, .25), place=(.24, .17)),
@@ -961,6 +962,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
             if q is None:
                 ok = False
                 continue
+            rec(q, g)
             for _ in range(UPD):
                 arm_set(q, g)
                 step()
@@ -972,9 +974,61 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         q = solve(p, pitch)
         if q is None:                       # 그 자세에 IK 해가 없으면 지금 관절 그대로 쥔다(집기 실패로 이어지면 다시 계획해 재시도)
             q = joints()[:4]
-        for _ in range(n * UPD):
-            arm_set(q, g)
-            step()
+        for _ in range(n):
+            rec(q, g)
+            for _ in range(UPD):
+                arm_set(q, g)
+                step()
+
+    # ---------- 팔 동작 정책: --arm-policy vla면 집기·넣기 팔 동작을 로컬 VLA 작업 프로세스가 맡는다(주행·태그·판정은 그대로)
+    #            --record-demos면 스크립트 팔 동작(교사)을 시연으로 저장한다(learning/smolvla/to_lerobot.py 입력 형식)
+    import arm_policy as AP
+    ARM = dict(vla=None, demo=None, policy=getattr(args, 'arm_policy', 'scripted'))
+    if ARM['policy'] == 'vla':
+        vcmd = getattr(args, 'vla_cmd', None) or (AP.default_cmd(args.vla_ckpt, getattr(args, 'vla_python', None))
+                                                 if getattr(args, 'vla_ckpt', None) else None)
+        if not vcmd:
+            raise SystemExit('--arm-policy vla에는 --vla-cmd 또는 --vla-ckpt가 필요합니다')
+        ARM['vla'] = AP.VlaClient(vcmd, log=lambda *a: print(*a, flush=True))
+        print('[mission] vla', json.dumps(ARM['vla'].info, ensure_ascii=False, default=str), flush=True)
+    if getattr(args, 'record_demos', False):
+        ARM['demo'] = AP.DemoWriter(Path(args.mission_out) / 'demos', fps=60. / UPD)
+
+    def wrist_rgb():
+        """손목 D435 영상(RGB, 640x480). S['anns'] = [위에서 본 장면, 손목 D435, 차체 Pi]"""
+        return np.asarray(S['anns'][1].get_data())[..., :3]
+
+    def rec(q, g):
+        d = ARM['demo']
+        if d is not None and d.cur is not None:
+            d.step(wrist_rgb(), joints(), np.r_[q, g])
+
+    def vla_run(task, horizon):
+        """VLA가 손목 영상·관절을 보고 낸 관절 목표를 UPD 갱신(0.05 s) 동안 유지하기를 horizon번. → 이상한 행동 없이 끝났는지"""
+        V = ARM['vla']
+        tmp = Path(args.mission_out) / 'vla_tmp'
+        tmp.mkdir(parents=True, exist_ok=True)
+        st['caption'] = f'VLA: {task}'
+        reset, ok = True, True
+        g_lo, g_hi = min(OPEN, CLOSED), max(OPEN, CLOSED)
+        for n in range(horizon):
+            Image.fromarray(wrist_rgb()).save(tmp / 'wrist.png')
+            out = V(dict(rgb=str(tmp / 'wrist.png'), state=[round(float(v), 5) for v in joints()], task=task, reset=reset))
+            reset = False
+            a = np.asarray(out.get('action', []), float)
+            if a.shape != (5,) or not np.isfinite(a).all():
+                dlog('vla_bad_action', task=task, step=n, action=str(out.get('action'))[:120])
+                ok = False
+                break
+            q = np.clip(a[:4], K.LOW[:4], K.HIGH[:4])
+            if n % 4 == 0:
+                dlog('vla_step', task=task, step=n, state=np.round(joints(), 4).tolist(), action=np.round(a, 4).tolist(),
+                     inferred=out.get('inferred'), ms=out.get('ms'))
+            for _ in range(UPD):
+                arm_set(q, float(np.clip(a[4], g_lo, g_hi)))
+                step()
+        last[0] = None                      # 팔이 IK 경로 밖에 있으니 다음 arm_go는 지금 관절에서 시작한다
+        return ok
 
     # ---------- 집기
     def grasp_target(it):
@@ -1218,41 +1272,49 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         pb = to_base((c[0], c[1], G['z']))
         st['caption'] = f"{KIND_KO[kind]} 집기"
         rec = dict(base_dist=round(float(np.hypot(*to_base((c[0], c[1], 0.))[:2])), 3), lying=bool(G.get('lying')))
-        ok = arm_go((pb[0], pb[1], G['z'] + .06), G['pitch'], OPEN, 12)
-        ok &= arm_go(pb, G['pitch'], OPEN, 8)
-        arm_grip(CLOSED, 8)
-        n_fail = it.get('forced_fail', 0)
-        p_drop = getattr(args, 'pick_drop_p', 0.)
-        if n_fail < getattr(args, 'pick_fail_test', 0) or (p_drop > 0 and drop_rng.random() < p_drop):
-            # 놓침(시험 조건): 그리퍼를 열고 물체를 경기장 안 다른 곳(공중 포함)으로 튕겨 낸다 → 떨어지고 튀는 것은 물리 엔진
-            it['forced_fail'] = n_fail + 1
-            arm_grip(OPEN, 6)
-            cnow = item_center(it)
-            rx, ry, _ = pose()
-            occ_now = occupancy(skip=it['name'])
-            spot = None
-            for _ in range(80):
-                ang, dd = drop_rng.uniform(0, math.tau), drop_rng.uniform(.30, .50)
-                nx, ny = cnow[0] + dd * math.cos(ang), cnow[1] + dd * math.sin(ang)
-                if (.18 < nx - ox < 1.862 - .18 and .18 < ny - oy < 2.202 - .18 and math.hypot(nx - rx, ny - ry) > .40
-                        and not occ_now[cell((nx, ny))] and not any(abs(nx - b['x']) < .30 and ny > b['y'] - .45 for b in S['bins'].values())):
-                    spot = (nx, ny, float(drop_rng.uniform(.04, .25)))
-                    break
-            if spot is not None:
-                p_, q_ = it['rp'].get_world_poses()
-                it['rp'].set_world_poses(positions=[[spot[0], spot[1], float(p_.numpy()[0][2]) + spot[2]]],
-                                         orientations=[q_.numpy()[0].tolist()])
-                dlog('pick_drop', item=kind, n=it['forced_fail'], to_mm=[round((spot[0] - ox) * 1000), round((spot[1] - oy) * 1000)],
-                     lift_m=round(spot[2], 2))
-                st['note'] = f'(놓침 {int(p_drop * 100)}%) {KIND_KO[kind]}를 놓쳐 {math.hypot(spot[0] - cnow[0], spot[1] - cnow[1]):.2f} m 튕겨 나감'
-            else:
-                dlog('pick_drop', item=kind, n=it['forced_fail'], to_mm=None)
-                st['note'] = f'(놓침) {KIND_KO[kind]}를 놓침(제자리)'
-            hold(.8)
-        arm_go((pb[0], pb[1], G['z'] + .09), G['pitch'], CLOSED, 10)
+        task = f"pick up the {VLA_NAMES[kind]}"
+        if ARM['vla'] is not None:                       # VLA가 다가가 쥐고 들어 올린다
+            ok = vla_run(task, getattr(args, 'vla_pick_steps', 46))
+        else:
+            if ARM['demo'] is not None:
+                ARM['demo'].start('pick', kind, task)
+            ok = arm_go((pb[0], pb[1], G['z'] + .06), G['pitch'], OPEN, 12)
+            ok &= arm_go(pb, G['pitch'], OPEN, 8)
+            arm_grip(CLOSED, 8)
+            n_fail = it.get('forced_fail', 0)
+            p_drop = getattr(args, 'pick_drop_p', 0.)
+            if n_fail < getattr(args, 'pick_fail_test', 0) or (p_drop > 0 and drop_rng.random() < p_drop):
+                # 놓침(시험 조건): 그리퍼를 열고 물체를 경기장 안 다른 곳(공중 포함)으로 튕겨 낸다 → 떨어지고 튀는 것은 물리 엔진
+                it['forced_fail'] = n_fail + 1
+                arm_grip(OPEN, 6)
+                cnow = item_center(it)
+                rx, ry, _ = pose()
+                occ_now = occupancy(skip=it['name'])
+                spot = None
+                for _ in range(80):
+                    ang, dd = drop_rng.uniform(0, math.tau), drop_rng.uniform(.30, .50)
+                    nx, ny = cnow[0] + dd * math.cos(ang), cnow[1] + dd * math.sin(ang)
+                    if (.18 < nx - ox < 1.862 - .18 and .18 < ny - oy < 2.202 - .18 and math.hypot(nx - rx, ny - ry) > .40
+                            and not occ_now[cell((nx, ny))] and not any(abs(nx - b['x']) < .30 and ny > b['y'] - .45 for b in S['bins'].values())):
+                        spot = (nx, ny, float(drop_rng.uniform(.04, .25)))
+                        break
+                if spot is not None:
+                    p_, q_ = it['rp'].get_world_poses()
+                    it['rp'].set_world_poses(positions=[[spot[0], spot[1], float(p_.numpy()[0][2]) + spot[2]]],
+                                             orientations=[q_.numpy()[0].tolist()])
+                    dlog('pick_drop', item=kind, n=it['forced_fail'], to_mm=[round((spot[0] - ox) * 1000), round((spot[1] - oy) * 1000)],
+                         lift_m=round(spot[2], 2))
+                    st['note'] = f'(놓침 {int(p_drop * 100)}%) {KIND_KO[kind]}를 놓쳐 {math.hypot(spot[0] - cnow[0], spot[1] - cnow[1]):.2f} m 튕겨 나감'
+                else:
+                    dlog('pick_drop', item=kind, n=it['forced_fail'], to_mm=None)
+                    st['note'] = f'(놓침) {KIND_KO[kind]}를 놓침(제자리)'
+                hold(.8)
+            arm_go((pb[0], pb[1], G['z'] + .09), G['pitch'], CLOSED, 10)
         z = item_pos(it)[2]
         held = z > (.035 if not G.get('lying') else it['dims'][1] / 2 + .035)
-        rec.update(ik_ok=bool(ok), lift_z=round(float(z), 3), held=bool(held))
+        if ARM['demo'] is not None and ARM['vla'] is None:
+            ARM['demo'].end(held, lying=bool(G.get('lying')), attempt=attempt + 1)
+        rec.update(ik_ok=bool(ok), lift_z=round(float(z), 3), held=bool(held), arm=ARM['policy'])
         if held:
             arm_go((G['carry'][0], 0., G['carry'][1]), G['pitch'], CLOSED, 10)
             it['state'] = 'held'
@@ -1294,11 +1356,20 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
         if not in_hand(it):
             return dict(ok=False, why='slipped')
         st['caption'] = f"{b['name']}(태그 {tag})에 넣기"
-        arm_go((px - .03, 0., pz + .04), pp, CLOSED, 8)
-        arm_go((px, 0., pz), pp, CLOSED, 6)
-        arm_grip(OPEN, 8)
-        hold(1.0)
-        arm_go((px - .06, 0., pz + .06), pp, OPEN, 6)
+        task = f"put the {VLA_NAMES[kind]} in the bin"
+        if ARM['vla'] is not None:                       # VLA가 수거함 위로 옮겨 놓고 팔을 뺀다
+            vla_run(task, getattr(args, 'vla_place_steps', 36))
+            hold(1.0)
+        else:
+            if ARM['demo'] is not None:
+                ARM['demo'].start('place', kind, task)
+            arm_go((px - .03, 0., pz + .04), pp, CLOSED, 8)
+            arm_go((px, 0., pz), pp, CLOSED, 6)
+            arm_grip(OPEN, 8)
+            hold(1.0)
+            arm_go((px - .06, 0., pz + .06), pp, OPEN, 6)
+            if ARM['demo'] is not None:
+                ARM['demo'].end(where(it) == tag, target_tag=tag)
         arm_go(HP, HPI, OPEN, 10)
         hold(1.0)
         backoff(.25)
@@ -1733,6 +1804,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 # 누운 페트병을 건너뛰었으면 이유(수거함보다 길어 못 넣음)를 결과에 남긴다 — 두뇌가 이유를 지어내지 않게
                 too_long = it['kind'] == 'bottle' and S['p3'] and is_lying(it)
                 res.append(dict(kind=it['kind'], result='too_long' if too_long else 'skipped'))
+                it['result'] = 'too_long' if too_long else 'skipped'
                 continue
             if kinds and mat not in kinds:
                 remaining.discard(n)
@@ -1746,6 +1818,7 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
                 remaining.discard(n)
                 history.append(dict(event='cannot_place', item_id=n, reason='lying bottle is longer than the bin is deep'))
                 res.append(dict(kind=it['kind'], judged=mat, result='too_long'))
+                it['result'] = 'too_long'                # 회차 요약(summary.json)에도 이유가 남게
                 dlog('too_long', item=it['kind'])
                 continue
             tag = PLANNER_TAG.get(dec.get('bin_tag')) or PLANNER_TAG[{'can': 1, 'bottle': 2, 'carton': 3}.get(mat, 1)]
@@ -1923,7 +1996,10 @@ def run(app, timeline, root_path, args, Articulation, RigidPrim):
     summary = dict(seed=args.seed, command=args.command, planner=planner_name, test=test, results=res, layout=S['layout'],
                    correct=sum(r['result'] == 'correct' for r in res), planner_stats=stats,
                    sim_s=round(timeline.get_current_time(), 1), wall_s=round(time.monotonic() - t0w, 1),
-                   frames=st['nframe'], fps_sim=round(60. / args.mission_every, 1))
+                   frames=st['nframe'], fps_sim=round(60. / args.mission_every, 1),
+                   arm_policy=ARM['policy'], vla=ARM['vla'].stats() if ARM['vla'] else None)
+    if ARM['vla']:
+        ARM['vla'].close()
     (out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=lambda o: o.item() if hasattr(o, 'item') else str(o)))
     print('[mission] RESULT', json.dumps(summary, ensure_ascii=False, default=lambda o: o.item() if hasattr(o, 'item') else str(o)), flush=True)
     if client:

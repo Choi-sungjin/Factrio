@@ -13,7 +13,8 @@
 #   go stop                     경기장을 끈다
 #
 # 환경 변수: RUNS(기록 루트), DIST(어댑터 루트), BRAIN_CKPT, PLANNER, ROBOT_DIR, ISAAC_PY,
-#           GO_REMOTE_HOST(기본 pasp1@pasp1.local), GO_REMOTE_DIR(기본 /home/pasp1/factrio_brain)
+#           GO_REMOTE_HOST(기본 pasp1@pasp1.local, none이면 원격을 쓰지 않음), GO_REMOTE_DIR(기본 /home/pasp1/factrio_brain)
+#           새 PC에서는 먼저 source mission/env.sh (mission/README.md)
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RUNS=${RUNS:-$HOME/waffle_mpx/learning_runs}
@@ -76,7 +77,8 @@ if running; then
   echo "경기장이 이미 떠 있어요. 그대로 씁니다(새로 띄우려면 go stop)."
   [ ${#PASS[@]} -gt 0 ] && echo "  (이미 떠 있어서 미션 인자 ${PASS[*]} 는 적용되지 않아요)"
 else
-  # Qwen 작업자 위치 정하기
+  # Qwen 작업자 위치 정하기(GO_REMOTE_HOST=none이면 이 PC만)
+  [ "$RHOST" = none ] && [ "$WHERE" = auto ] && WHERE=local
   if [ "$WHERE" != local ]; then
     free=$(ssh -o BatchMode=yes -o ConnectTimeout=4 "$RHOST" \
       "test -f $RBRAIN/adapter_config.json && test -f $RPLANNER/adapter_config.json && nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1" \

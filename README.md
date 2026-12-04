@@ -3,6 +3,8 @@ TurtleBot3와 OpenMANIPULATOR-X로 지정된 물품을 찾아 운반하고 하�
 
 미션: 분리수거 로봇 — 지시된 재활용품(캔/페트병/종이팩)을 VLM으로 골라 해당 수거함에 배치합니다.
 
+Isaac Sim 미션 환경을 새 PC에 그대로 꾸리고 로컬 모델(VLA)을 평가하는 방법은 [mission/README.md](mission/README.md)에 있습니다.
+
 ## 구조
 ```
 ros2_ws/src/
@@ -19,6 +21,7 @@ sim/             Isaac Sim 월드·에셋·데이터 생성
 tools/           bag 재현, 지표 계산
 docs/            미션 명세, 계획, 회의록
 scripts/         환경 세팅·실행 스크립트
+mission/         새 PC 미션 환경 구성·로컬 모델(VLA) 평가
 ```
 
 ## 빌드

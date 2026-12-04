@@ -3,6 +3,7 @@
 성공한 시연만 넣는다: 집기 = 들어 올려 수거함 앞까지 들고 감, 놓기 = 지정 수거함에 안착.
 이미지는 GPT 제어기와 같은 384x288로 줄인다(정책 안에서 512x512로 다시 맞춘다).
 사용: ~/waffle_mpx/.venv-lerobot/bin/python to_lerobot.py 출력폴더 시연실행폴더 [시연실행폴더 ...]
+경기장 시연은 실행 폴더의 demos/를 넘긴다(예: <RUNS>/mission-demos-s1/demos).
 """
 import json
 import sys
@@ -25,6 +26,9 @@ def demos(run_dirs):
             by_kind = {r['kind']: r for r in res['results']}
             for d in sorted(p for p in ep.iterdir() if p.is_dir() and (p / 'steps.jsonl').exists()):
                 meta = json.loads((d / 'meta.json').read_text())
+                if 'ok' in meta:                         # 경기장 시연(sim/arena_chat/arm_policy.py): 시연마다 성공 여부를 적어 둠
+                    yield d, meta, bool(meta['ok'])
+                    continue
                 r = by_kind.get(meta['kind'], {})
                 ok = (bool(r.get('picked')) and bool(r.get('held_before_place'))) if meta['skill'] == 'pick' \
                     else bool(r.get('success'))
@@ -41,7 +45,9 @@ def main():
         'observation.state': {'dtype': 'float32', 'shape': (5,), 'names': JOINTS},
         'action': {'dtype': 'float32', 'shape': (5,), 'names': JOINTS},
     }
-    ds = LeRobotDataset.create(repo_id='local/trash_sort_4hz', root=root, fps=4, robot_type='waffle_omx_sim',
+    first = next(demos(runs), None)                # 경기장 시연은 meta.json에 fps(20)를 적어 둠, 예전 trash_compare 시연은 4
+    fps = int(round(first[1].get('fps', 4))) if first else 4
+    ds = LeRobotDataset.create(repo_id='local/trash_sort_4hz', root=root, fps=fps, robot_type='waffle_omx_sim',
                                features=features, use_videos=False, image_writer_processes=0, image_writer_threads=4)
     kept = skipped = frames = 0
     per_task = {}

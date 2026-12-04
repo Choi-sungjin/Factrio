@@ -55,6 +55,13 @@ sub("    return p.parse_args()\n",
     "    p.add_argument('--brain-model', default='gpt-6.2-sol')\n"
     "    p.add_argument('--brain-effort', default='low')\n"
     "    p.add_argument('--brain-budget', type=float, default=3.0, help='해석기 API 세션 예산(USD), 넘으면 규칙 해석기')\n"
+    "    p.add_argument('--arm-policy', choices=['scripted', 'vla'], default='scripted', help='집기·넣기 팔 동작: scripted=IK 교사, vla=로컬 VLA 작업 프로세스')\n"
+    "    p.add_argument('--vla-cmd', default=None, help='VLA 작업 프로세스 명령(한 줄 JSON 규약, arm_policy.py 참고)')\n"
+    "    p.add_argument('--vla-ckpt', type=Path, default=None, help='--vla-cmd 대신: SmolVLA 체크포인트(smolvla_worker.py로 실행)')\n"
+    "    p.add_argument('--vla-python', type=Path, default=None, help='--vla-ckpt 작업 프로세스용 파이썬(기본 LEROBOT_PY)')\n"
+    "    p.add_argument('--vla-pick-steps', type=int, default=46, help='VLA 집기 결정 횟수(한 번에 0.05 s 유지)')\n"
+    "    p.add_argument('--vla-place-steps', type=int, default=36, help='VLA 넣기 결정 횟수')\n"
+    "    p.add_argument('--record-demos', action='store_true', help='스크립트 팔 동작을 VLA 학습용 시연으로 저장(<out>/demos)')\n"
     "    return p.parse_args()\n")
 sub("    timeline = omni.timeline.get_timeline_interface()\n    timeline.play()\n",
     "    if args.mission_out is not None and primary_root_path is not None:\n"
