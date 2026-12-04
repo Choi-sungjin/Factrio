@@ -37,6 +37,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/string.hpp>
@@ -46,6 +47,9 @@
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/transform_listener.hpp>
 
+#include <trajectory_msgs/msg/joint_trajectory.hpp>
+
+#include "factrio_brain_mission/arm_ik.hpp"
 #include "factrio_interfaces/msg/rgbd_frame.hpp"
 #include "factrio_interfaces/msg/run_event.hpp"
 
@@ -91,7 +95,10 @@ struct Item
   double x{0}, y{0};      // odom
   bool lying{false};
   double height{0};
+  double axis{0};          // 누운 물체의 긴 축 방향(오도메트리 rad)
   std::string state{"floor"};
+  std::string result;      // 분리수거 결과(correct·pick_failed·…)
+  int tag{0};
 };
 
 struct Pose {double x{0}, y{0}, yaw{0};};
@@ -120,6 +127,20 @@ public:
     wait_s_ = declare_parameter<double>("wait_s", 150.0);
     tag_m_ = declare_parameter<double>("tag_size_m", 0.048);
     max_turns_ = declare_parameter<int>("max_turns", 8);
+    grasp_x_ = declare_parameter<double>("grasp_x_m", 0.22);          // 집을 때 물체 중심의 base_link x
+    approach_m_ = declare_parameter<double>("approach_m", 0.30);       // 집기 전 멈추는 거리(물체 중심에서)
+    grip_open_ = declare_parameter<double>("gripper_open_m", 0.019);
+    grip_closed_ = declare_parameter<double>("gripper_closed_m", -0.0084);
+    hold_margin_ = declare_parameter<double>("holding_margin_m", 0.003); // 닫힌 값보다 이만큼 더 열려 있으면 쥔 것
+    place_x_ = declare_parameter<double>("place_x_m", 0.24);
+    place_z_ = declare_parameter<double>("place_z_m", 0.24);
+    bin_gap_m_ = declare_parameter<double>("bin_gap_m", 0.05);        // 넣기 전 차체 앞 모서리와 수거함 사이
+    arm_vel_ = declare_parameter<double>("arm_max_vel_rad_s", 0.5);
+    {
+      factrio_brain_mission::ArmGeometry g;                           // PA18 관절 한계(arm_positions.xacro, 손목 카메라 브래킷 −1.30)
+      g.limits = {{{-3.1415, 3.14}, {-2.0755, 1.8545}, {-2.0417, 1.5708}, {-1.30, 2.1813}}};
+      ik_ = factrio_brain_mission::ArmIk(g);
+    }
     hit_t_.assign(kN * kN, -1e9);
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
@@ -135,6 +156,7 @@ public:
           std::lock_guard<std::mutex> l(mu_);
           pose_ = {m->pose.pose.position.x, m->pose.pose.position.y, y};
           have_odom_ = true;
+          odom_t_ = std::chrono::steady_clock::now();
         });
     rgbd_sub_ = create_subscription<factrio_interfaces::msg::RgbdFrame>("/rgbd/frame", sq,
         [this](factrio_interfaces::msg::RgbdFrame::SharedPtr m) {std::lock_guard<std::mutex> l(mu_); rgbd_ = m; rgbd_t_ = now_s();});
@@ -142,11 +164,22 @@ public:
         [this](sensor_msgs::msg::CompressedImage::SharedPtr m) {std::lock_guard<std::mutex> l(mu_); body_ = m; body_t_ = now_s();});
     binfo_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>("/body_cam/camera_info", sq,
         [this](sensor_msgs::msg::CameraInfo::SharedPtr m) {std::lock_guard<std::mutex> l(mu_); binfo_ = m;});
+    joint_sub_ = create_subscription<sensor_msgs::msg::JointState>("/joint_states", sq,
+        [this](sensor_msgs::msg::JointState::SharedPtr m) {
+          std::lock_guard<std::mutex> l(mu_);
+          for (size_t k = 0; k < m->name.size() && k < m->position.size(); ++k) {
+            const auto & n = m->name[k];
+            if (n.size() == 6 && n.rfind("joint", 0) == 0 && n[5] >= '1' && n[5] <= '4') {q_[n[5] - '1'] = m->position[k]; have_q_ = true;}
+            if (n == "gripper_left_joint") {grip_q_ = m->position[k];}
+          }
+        });
     instr_sub_ = create_subscription<std_msgs::msg::String>("/brain/instruction", 10,
         [this](std_msgs::msg::String::SharedPtr m) {on_instruction(m->data);});
     cancel_sub_ = create_subscription<std_msgs::msg::Empty>("/brain_mission/cancel", 10,
         [this](std_msgs::msg::Empty::SharedPtr) {cancel_ = true;});
     cmd_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
+    arm_pub_ = create_publisher<trajectory_msgs::msg::JointTrajectory>("/arm_controller/joint_trajectory", 10);
+    grip_pub_ = create_publisher<trajectory_msgs::msg::JointTrajectory>("/gripper_controller/joint_trajectory", 10);
     reply_pub_ = create_publisher<std_msgs::msg::String>("/brain/reply", 10);
     event_pub_ = create_publisher<factrio_interfaces::msg::RunEvent>("/brain_mission/events", 20);
     RCLCPP_INFO(get_logger(), "brain_mission_node ready (brain=%s, dry_run=%s)", url_.c_str(), dry_run_ ? "true" : "false");
@@ -384,6 +417,7 @@ private:
     if (dry_run_) {return true;}
     const auto t0 = std::chrono::steady_clock::now();
     while (!cancel_ && std::chrono::steady_clock::now() - t0 < 15s) {
+      if (!odom_fresh()) {event("NAV_ERROR", "odometry stale; stopping"); break;}
       const double e = wrap(yaw - pose().yaw);
       if (std::abs(e) < tol) {break;}
       twist(0, std::clamp(1.5 * e, -wmax_, wmax_));
@@ -425,6 +459,7 @@ private:
         const auto [wx, wy] = pts[k];
         const auto t_seg = std::chrono::steady_clock::now();
         while (!cancel_) {
+          if (!odom_fresh()) {stop_base(); event("NAV_ERROR", "odometry stale; stopping"); info["error"] = "odom stale"; return "blocked";}
           const Pose q = pose();
           const double dx = wx - q.x, dy = wy - q.y, d = std::hypot(dx, dy);
           if (d < 0.05) {break;}
@@ -444,7 +479,8 @@ private:
         }
       }
       stop_base();
-      if (replan) {++replans;}
+      if (!replan) {info["replans"] = replans; return "ok";}     // 계획한 경로 끝(목표 고리)까지 왔으면 도착
+      ++replans;
       if (std::chrono::steady_clock::now() - t_start > 180s) {info["replans"] = replans; return "blocked";}
     }
     stop_base();
@@ -483,7 +519,7 @@ private:
   }
 
   // 깊이로 바닥 위 물체 덩어리를 찾고, 잘라 낸 영상을 PC SmolVLM2에 물어 종류를 정한다
-  std::vector<Item> detect_trash(json & dbg)
+  std::vector<Item> detect_trash(json & dbg, bool classify = true)
   {
     std::vector<Item> out;
     auto f = fresh_rgbd(now_s() + 0.1);
@@ -540,9 +576,12 @@ private:
         }
       }
       int n = 0, u0 = 1 << 20, v0 = 1 << 20, u1 = -1, v1 = -1, i0 = 1 << 20, i1 = -(1 << 20), j0 = 1 << 20, j1 = -(1 << 20);
-      double sx2 = 0, sy2 = 0, zmax = 0;
+      double sx2 = 0, sy2 = 0, zmax = 0, cxx = 0, cyy = 0, cxy = 0, mx = 0, my = 0;
+      for (auto & k : members) {mx += k.first; my += k.second;}
+      mx /= members.size(); my /= members.size();
       for (auto & k : members) {
         const auto & c = cells[k];
+        cxx += (k.first - mx) * (k.first - mx); cyy += (k.second - my) * (k.second - my); cxy += (k.first - mx) * (k.second - my);
         n += c.n; sx2 += c.sx; sy2 += c.sy; zmax = std::max(zmax, c.zmax);
         u0 = std::min(u0, c.u0); v0 = std::min(v0, c.v0); u1 = std::max(u1, c.u1); v1 = std::max(v1, c.v1);
         i0 = std::min(i0, k.first); i1 = std::max(i1, k.first); j0 = std::min(j0, k.second); j1 = std::max(j1, k.second);
@@ -560,8 +599,8 @@ private:
       std::vector<uchar> jpg;
       cv::imencode(".jpg", color(roi), jpg, {cv::IMWRITE_JPEG_QUALITY, 90});
       json r;
-      std::string kind = "none";
-      if (http("/v1/classify", json{{"jpeg_b64", b64(jpg)}}, r, 90)) {kind = r.value("kind", std::string("none"));}
+      std::string kind = classify ? "none" : "object";
+      if (classify && http("/v1/classify", json{{"jpeg_b64", b64(jpg)}}, r, 90)) {kind = r.value("kind", std::string("none"));}
       cj["kind"] = kind;
       cj["scores"] = r.value("scores", json::object());
       cj["base"] = {bx, by};
@@ -573,6 +612,7 @@ private:
       it.y = p.y + std::sin(p.yaw) * bx + std::cos(p.yaw) * by;
       it.height = zmax;
       it.lying = zmax < 0.075;
+      it.axis = p.yaw + 0.5 * std::atan2(2 * cxy, cxx - cyy);      // 덩어리 칸 분포의 긴 축(base → 오도메트리)
       out.push_back(it);
     }
     dbg["clusters"] = clusters;
@@ -615,6 +655,193 @@ private:
     }
     dbg["tags_seen"] = seen;
     return out;
+  }
+
+  // ---------------------------------------------------------------- 팔(PA18, develop arm_ik 닫힌 형식 IK)
+  bool arm_to(const factrio_brain_mission::Joints & q, double min_s = 1.0)
+  {
+    std::array<double, 4> cur;
+    {
+      std::lock_guard<std::mutex> l(mu_);
+      cur = q_;
+    }
+    double dmax = 0;
+    for (int k = 0; k < 4; ++k) {dmax = std::max(dmax, std::abs(q[k] - cur[k]));}
+    const double dur = std::max(min_s, dmax / arm_vel_);
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "[%.3f, %.3f, %.3f, %.3f] in %.1f s", q[0], q[1], q[2], q[3], dur);
+    event("ARM", std::string(dry_run_ ? "dry_run " : "") + buf);
+    if (dry_run_) {return true;}
+    trajectory_msgs::msg::JointTrajectory t;
+    t.joint_names = {"joint1", "joint2", "joint3", "joint4"};
+    trajectory_msgs::msg::JointTrajectoryPoint pt;
+    pt.positions.assign(q.begin(), q.end());
+    pt.time_from_start = rclcpp::Duration::from_seconds(dur);
+    t.points.push_back(pt);
+    arm_pub_->publish(t);
+    std::this_thread::sleep_for(std::chrono::duration<double>(dur + 0.4));
+    std::lock_guard<std::mutex> l(mu_);
+    for (int k = 0; k < 4; ++k) {if (std::abs(q_[k] - q[k]) > 0.15) {return false;}}
+    return true;
+  }
+
+  // 손끝(end_effector_link)을 base_link 점으로. 자세(pitch)는 후보를 차례로 시도
+  std::optional<factrio_brain_mission::Joints> ik_any(double x, double y, double z, const std::vector<double> & pitches)
+  {
+    for (double pt : pitches) {
+      auto q = ik_.inverse({x, y, z}, pt);
+      if (q && ik_.margin(*q) > 0.05) {return q;}
+    }
+    return std::nullopt;
+  }
+
+  double gripper(double pos, double dur = 0.9)
+  {
+    event("GRIPPER", std::string(dry_run_ ? "dry_run " : "") + std::to_string(pos).substr(0, 7));
+    if (dry_run_) {return pos;}
+    trajectory_msgs::msg::JointTrajectory t;
+    t.joint_names = {"gripper_left_joint"};
+    trajectory_msgs::msg::JointTrajectoryPoint pt;
+    pt.positions = {pos};
+    pt.time_from_start = rclcpp::Duration::from_seconds(dur);
+    t.points.push_back(pt);
+    grip_pub_->publish(t);
+    std::this_thread::sleep_for(std::chrono::duration<double>(dur + 0.5));
+    std::lock_guard<std::mutex> l(mu_);
+    return grip_q_;
+  }
+
+  bool stow() {return arm_to({-0.002, -2.054, 1.502, 0.128}, 2.0);}           // PA18 접은 자세(arm_initial)
+  bool carry() {auto q = ik_any(0.12, 0.0, 0.26, {0.6, 0.3, 0.9}); return q && arm_to(*q, 1.2);}
+  bool look() {auto q = ik_any(0.16, 0.0, 0.26, {1.1, 0.9, 1.3}); return q && arm_to(*q, 1.2);}
+
+  // 오도메트리로 곧게 dist만큼(앞이 막히면 멈춤)
+  bool drive_straight(double dist, double v = 0.05)
+  {
+    if (dry_run_ || std::abs(dist) < 0.01) {return true;}
+    const Pose p0 = pose();
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!cancel_ && std::chrono::steady_clock::now() - t0 < 15s) {
+      const Pose q = pose();
+      const double moved = std::hypot(q.x - p0.x, q.y - p0.y);
+      if (moved >= std::abs(dist) - 0.005) {break;}
+      if (dist > 0 && front_blocked(0.02)) {break;}
+      twist(dist > 0 ? v : -v, 0);
+      std::this_thread::sleep_for(50ms);
+    }
+    stop_base();
+    return !cancel_;
+  }
+
+  // 차체 앞 ±10° 라이다 최소 거리에서 앞 모서리(0.125)를 뺀 값
+  double front_gap()
+  {
+    sensor_msgs::msg::LaserScan::SharedPtr s;
+    {
+      std::lock_guard<std::mutex> l(mu_);
+      s = scan_;
+    }
+    double best = 9;
+    if (!s) {return best;}
+    for (size_t k = 0; k < s->ranges.size(); ++k) {
+      const double r = s->ranges[k], a = s->angle_min + k * s->angle_increment;
+      if (std::isfinite(r) && r > 0.12 && std::abs(wrap(a)) < 0.18) {best = std::min(best, -0.036 + r * std::cos(a) - 0.125);}
+    }
+    return best;
+  }
+
+  // 집기: 다가가기(누운 것은 축 방향) → 가까이 보기로 위치 다시 재기 → 맞춰 서기 → IK로 쥐기 → 쥐었는지 확인. 최대 3번
+  std::string pick_item(Item & it, json & info, int & attempts, int & estops)
+  {
+    std::string last = "pick_failed";
+    for (attempts = 1; attempts <= 3 && !cancel_; ++attempts) {
+      const Pose p = pose();
+      json nav;
+      std::string r;
+      if (it.lying) {                                  // 손가락이 지름을 가로지르게: 긴 축 끝 쪽에서 다가감
+        const double ex = std::cos(it.axis), ey = std::sin(it.axis);
+        const double c1x = it.x + ex * approach_m_, c1y = it.y + ey * approach_m_, c2x = it.x - ex * approach_m_, c2y = it.y - ey * approach_m_;
+        const bool first = std::hypot(c1x - p.x, c1y - p.y) <= std::hypot(c2x - p.x, c2y - p.y);
+        r = navigate(first ? c1x : c2x, first ? c1y : c2y, 0.0, estops, nav);
+      } else {
+        r = navigate(it.x, it.y, approach_m_, estops, nav);
+      }
+      info["nav_" + std::to_string(attempts)] = nav;
+      if (r == "cancelled") {return r;}
+      if (r != "ok") {last = r; continue;}
+      Pose q = pose();
+      rotate_to(std::atan2(it.y - q.y, it.x - q.x));
+      look();
+      std::this_thread::sleep_for(800ms);
+      json d;
+      auto close = detect_trash(d, false);
+      q = pose();
+      const double ebx = std::cos(q.yaw) * (it.x - q.x) + std::sin(q.yaw) * (it.y - q.y);
+      const double eby = -std::sin(q.yaw) * (it.x - q.x) + std::cos(q.yaw) * (it.y - q.y);
+      const Item * m = nullptr;
+      double bd = 0.18;
+      double mbx = 0, mby = 0;
+      for (auto & c : close) {
+        const double bx = std::cos(q.yaw) * (c.x - q.x) + std::sin(q.yaw) * (c.y - q.y);
+        const double by = -std::sin(q.yaw) * (c.x - q.x) + std::cos(q.yaw) * (c.y - q.y);
+        const double dd = std::hypot(bx - ebx, by - eby);
+        if (dd < bd) {bd = dd; m = &c; mbx = bx; mby = by;}
+      }
+      if (!m && !dry_run_) {last = "pick_failed"; info["not_there_" + std::to_string(attempts)] = true; continue;}
+      if (!m) {mbx = ebx; mby = eby;}
+      const double height = m ? m->height : it.height;
+      // 물체가 손 앞(grasp_x, 0)에 오게 돌고 다가감
+      rotate_to(q.yaw + std::atan2(mby, mbx));
+      drive_straight(std::hypot(mbx, mby) - grasp_x_);
+      const bool lying = height < 0.075;
+      const double z = lying ? std::max(0.02, height * 0.5) : std::clamp(height * 0.55, 0.04, 0.09);
+      const std::vector<double> pitches = lying ? std::vector<double>{1.45, 1.3, 1.15, 1.0} : std::vector<double>{0.0, 0.2, -0.2, 0.4};
+      auto qg = ik_any(grasp_x_, 0.0, z, pitches);
+      auto qp = lying ? ik_any(grasp_x_, 0.0, z + 0.07, pitches) : ik_any(grasp_x_ - 0.06, 0.0, z + 0.02, pitches);
+      if (!qg || !qp) {info["ik_" + std::to_string(attempts)] = "no IK solution"; last = "pick_failed"; continue;}
+      gripper(grip_open_);
+      arm_to(*qp, 1.5);
+      arm_to(*qg, 1.5);
+      const double gq = gripper(grip_closed_, 1.2);
+      const bool holding = dry_run_ || gq > grip_closed_ + hold_margin_;
+      info["gripper_" + std::to_string(attempts)] = gq;
+      carry();
+      if (holding) {it.state = "held"; holding_ = it.kind; return "ok";}
+      gripper(grip_open_);
+      drive_straight(-0.10);
+      last = "pick_failed";
+    }
+    attempts = std::min(attempts, 3);
+    return last;
+  }
+
+  // 들고 있는 것을 태그 수거함에 넣기: 수거함 앞(0.45 m) → 마주 보고 bin_gap까지 다가감 → IK로 수거함 위 → 놓기 → 물러나기
+  std::string place_held(int tag, json & info, int & estops)
+  {
+    if (!bins_.count(tag)) {
+      json d;
+      for (auto & [t, xy] : detect_tags(d)) {bins_[t] = xy;}
+      if (!bins_.count(tag)) {return "no_bin";}
+    }
+    const auto [bx, by] = bins_[tag];
+    json nav;
+    const auto r = navigate(bx, by, 0.45, estops, nav);
+    info["nav"] = nav;
+    if (r != "ok") {return r;}
+    const Pose q = pose();
+    rotate_to(std::atan2(by - q.y, bx - q.x));
+    for (int k = 0; k < 60 && !cancel_ && !dry_run_ && front_gap() > bin_gap_m_; ++k) {twist(0.04, 0); std::this_thread::sleep_for(50ms);}
+    stop_base();
+    auto qp = ik_any(place_x_, 0.0, place_z_, {0.6, 0.3, 0.9, 0.0, 1.1});
+    if (!qp) {info["ik"] = "no IK solution"; return "place_failed";}
+    arm_to(*qp, 1.5);
+    gripper(grip_open_);
+    std::this_thread::sleep_for(500ms);
+    carry();
+    drive_straight(-0.20);
+    stow();
+    holding_.clear();
+    return "ok";
   }
 
   void merge(const Item & it)
@@ -720,17 +947,106 @@ private:
       for (int k = 0; k < 150 && !cancel_; ++k) {std::this_thread::sleep_for(100ms);}
       return done(true, "");
     }
-    return done(false, "error");                                 // sort·pick·place: 2단계
+    if (act == "pick" || act == "place" || act == "sort") {
+      static const std::map<std::string, int> tag_of{{"can", 30}, {"bottle", 31}, {"carton", 32}};
+      auto ensure_found = [&]() {
+          bool any = false;
+          for (auto & it : items_) {
+            if (it.state == "floor" && (kinds.empty() || std::find(kinds.begin(), kinds.end(), it.kind) != kinds.end())) {any = true;}
+          }
+          if (!any) {json s = skill(json{{"do", "survey"}, {"kinds", kinds}});}
+        };
+      auto next_item = [&]() -> Item * {                        // 로봇→물체 + 물체→수거함 거리가 짧은 것부터(시뮬의 코스트순)
+          Item * best = nullptr;
+          double bc = 1e9;
+          const Pose p = pose();
+          for (auto & it : items_) {
+            if (it.state != "floor" || !it.result.empty()) {continue;}
+            if (!kinds.empty() && std::find(kinds.begin(), kinds.end(), it.kind) == kinds.end()) {continue;}
+            double c = std::hypot(it.x - p.x, it.y - p.y);
+            const int tg = tag_of.at(it.kind);
+            if (bins_.count(tg)) {c += std::hypot(bins_[tg].first - it.x, bins_[tg].second - it.y);}
+            if (c < bc) {bc = c; best = &it;}
+          }
+          return best;
+        };
+      json results = json::array();
+      if (act == "place") {
+        if (holding_.empty()) {data["nothing_held"] = true; return done(false, "nothing_held");}
+        const std::string bin = a.value("bin", std::string("auto"));
+        const int tg = (bin == "auto" || !tag_of.count(bin)) ? tag_of.at(holding_) : tag_of.at(bin);
+        const std::string k = holding_;
+        json info;
+        const auto r = place_held(tg, info, estops);
+        for (auto & it : items_) {if (it.state == "held") {it.state = r == "ok" ? "bin" : "held"; it.tag = tg; it.result = r == "ok" ? "correct" : "place_failed";}}
+        data["kind"] = k; data["tag"] = tg; data["result"] = r == "ok" ? "correct" : "place_failed"; data["info"] = info;
+        return done(r == "ok", r == "ok" ? "" : (r == "no_bin" ? "not_found" : "place_failed"));
+      }
+      ensure_found();
+      // 한 번만 집기(pick) 또는 전부(sort)
+      for (int guard = 0; guard < 6 && !cancel_; ++guard) {
+        Item * it = next_item();
+        if (!it) {break;}
+        if (it->kind == "bottle" && it->lying) {                 // 누운 페트병은 수거함 깊이(19 cm)보다 길어 넣지 못함(시뮬과 같음)
+          it->result = "too_long";
+          results.push_back({{"kind", it->kind}, {"result", "too_long"}});
+          if (act == "pick") {break;}
+          continue;
+        }
+        const int tg = tag_of.at(it->kind);
+        if (act == "sort" && !bins_.count(tg)) {json s = skill(json{{"do", "scan_bins"}});}
+        int att = 0;
+        json info;
+        const auto pr = pick_item(*it, info, att, estops);
+        if (pr == "cancelled") {break;}
+        if (pr != "ok") {
+          it->result = pr == "no_path" ? "no_path" : pr == "blocked" ? "blocked" : "pick_failed";
+          results.push_back({{"kind", it->kind}, {"result", it->result}, {"attempts", att}, {"info", info}});
+          if (act == "pick") {break;}
+          continue;
+        }
+        if (act == "pick") {
+          results.push_back({{"kind", it->kind}, {"result", "held"}, {"attempts", att}, {"info", info}});
+          break;
+        }
+        json pinfo;
+        const auto r = place_held(tg, pinfo, estops);
+        it->state = r == "ok" ? "bin" : "held";
+        it->tag = tg;
+        it->result = r == "ok" ? "correct" : "place_failed";
+        results.push_back({{"kind", it->kind}, {"result", it->result}, {"tag", tg}, {"attempts", att}, {"info", info}, {"place", pinfo}});
+        if (r != "ok") {break;}                                  // 들고 있는 채로 두뇌에 알림
+      }
+      json in_bins = json::array();
+      for (auto & it : items_) {if (it.state == "bin") {in_bins.push_back(it.kind);}}
+      data["results"] = results;
+      data["in_bins"] = in_bins;
+      data["holding"] = holding_;
+      if (act == "pick") {
+        const bool ok = !results.empty() && results.back().value("result", std::string()) == "held";
+        data["kind"] = results.empty() ? (kinds.empty() ? "can" : kinds[0]) : results.back().value("kind", std::string("can"));
+        data["attempts"] = results.empty() ? 0 : results.back().value("attempts", 1);
+        return done(ok, ok ? "" : (results.empty() ? "not_found" : results.back().value("result", std::string("pick_failed"))));
+      }
+      bool all_ok = !results.empty();
+      for (auto & r : results) {if (r.value("result", std::string()) != "correct") {all_ok = false;}}
+      return done(all_ok, results.empty() ? "not_found" : (all_ok ? "" : "error"));
+    }
+    return done(false, "error");
   }
 
   json facts()
   {
     const Pose p = pose();
     json its = json::array();
-    for (auto & it : items_) {its.push_back({{"kind", it.kind}, {"x", it.x}, {"y", it.y}, {"state", it.state}, {"lying", it.lying}});}
+    for (auto & it : items_) {
+      its.push_back({{"kind", it.kind}, {"x", it.x}, {"y", it.y}, {"state", it.state}, {"lying", it.lying},
+        {"tag", it.tag ? json(it.tag) : json()}, {"result", it.result.empty() ? json() : json(it.result)}});
+    }
     json bins = json::object();
     for (auto & [t, xy] : bins_) {bins[std::to_string(t)] = {xy.first, xy.second};}
-    return {{"robot", {{"x", p.x}, {"y", p.y}, {"yaw", p.yaw}}}, {"items", its}, {"bins", bins}, {"holding", nullptr},
+    return {{"robot", {{"x", p.x}, {"y", p.y}, {"yaw", p.yaw}}}, {"items", its}, {"bins", bins},
+      {"holding", holding_.empty() ? json() : json(holding_)},
       {"explored_all", explored_}};
   }
 
@@ -788,11 +1104,24 @@ private:
   bool dry_run_{true};
   double memory_s_, inflate_m_, vmax_, wmax_, stop_m_, wait_s_, tag_m_;
   int max_turns_{8};
+  double grasp_x_, approach_m_, grip_open_, grip_closed_, hold_margin_, place_x_, place_z_, bin_gap_m_, arm_vel_;
+  factrio_brain_mission::ArmIk ik_;
+  std::array<double, 4> q_{{0, 0, 0, 0}};
+  double grip_q_{0};
+  bool have_q_{false};
+  std::string holding_;
   tf2_ros::Buffer tf_buf_;
   tf2_ros::TransformListener tf_lis_;
   std::mutex mu_, grid_mu_;
   Pose pose_;
   bool have_odom_{false};
+  std::chrono::steady_clock::time_point odom_t_{};
+
+  bool odom_fresh()
+  {
+    std::lock_guard<std::mutex> l(mu_);
+    return have_odom_ && std::chrono::steady_clock::now() - odom_t_ < 500ms;
+  }
   sensor_msgs::msg::LaserScan::SharedPtr scan_;
   factrio_interfaces::msg::RgbdFrame::SharedPtr rgbd_;
   sensor_msgs::msg::CompressedImage::SharedPtr body_;
@@ -812,6 +1141,8 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr instr_sub_;
   rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr cancel_sub_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
+  rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr arm_pub_, grip_pub_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr reply_pub_;
   rclcpp::Publisher<factrio_interfaces::msg::RunEvent>::SharedPtr event_pub_;
 };

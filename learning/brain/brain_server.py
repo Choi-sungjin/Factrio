@@ -150,8 +150,19 @@ def real_summary(step, rxy, items, bins):
         txt = B.s_blocked(name) if res.get('reason') == 'blocked' else B.s_goto(name, bool(res.get('ok')))
     elif do == 'wait':
         txt = f'{int(B.WAIT_S)}초 기다렸어요.'
-    elif do in ('sort', 'pick', 'place'):
-        txt = '실물 로봇에서는 집기·넣기 기술이 아직 준비되지 않아서 하지 못했어요.'
+    elif do == 'sort':
+        rs = [r for r in d.get('results', []) if r.get('kind') in B.KINDS]
+        if not rs:
+            txt = B.s_sort_none(step.get('kinds') or [])
+        else:
+            lines = [B.s_sort_line(r['kind'], r.get('result', 'pick_failed'), r.get('tag') or B.TAG_OF.get(r['kind']), int(r.get('attempts', 1) or 1))
+                     for r in rs]
+            txt = B.s_sort(lines, [k for k in d.get('in_bins', []) if k in B.KINDS])
+    elif do == 'pick':
+        k = d.get('kind') or (step.get('kinds') or ['can'])[0]
+        txt = B.s_pick(k, bool(res.get('ok')), res.get('reason'), int(d.get('attempts', 1) or 1)) if k in B.KINDS else '집을 물체를 찾지 못했어요.'
+    elif do == 'place':
+        txt = B.S_NOTHING_HELD if d.get('nothing_held') else B.s_place(d.get('kind', 'can'), d.get('tag') or 30, d.get('result', 'place_failed'))
     else:
         txt = '그 기술은 실물 로봇에서 아직 할 수 없어요.'
     if d.get('dry_run'):
