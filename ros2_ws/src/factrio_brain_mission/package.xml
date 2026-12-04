@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>factrio_brain_mission</name>
+  <version>0.1.0</version>
+  <description>두뇌 v5(PC 로컬 Qwen)가 기술을 고르고 PA18이 수행하는 실물 분리수거 미션 노드(라이다 코스트맵 A*, 깊이+로컬 SmolVLM2 쓰레기 찾기, AprilTag 수거함)</description>
+  <maintainer email="factrio@example.com">factrio</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2</depend>
+  <depend>tf2_ros</depend>
+  <depend>factrio_interfaces</depend>
+  <depend>libopencv-dev</depend>
+  <depend>libcurl-dev</depend>
+  <depend>nlohmann-json-dev</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
