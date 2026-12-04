@@ -1,4 +1,4 @@
-# Nav2 velocity_smoother tuning aligned with calibrated motor_accel_tuning.yaml (0.220 m/s hardware cap at r_eff=31.41 mm).
+# Nav2 velocity_smoother tuning aligned with the calibrated base limits in factrio_bringup/config/robot_controllers.yaml (0.220 m/s hardware cap at r_eff=31.41 mm).
 # Leaves steering headroom below 0.229 m/s wheel saturation so differential turning stays crisp at cruise.
 
 velocity_smoother:
