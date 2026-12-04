@@ -9,8 +9,6 @@ bool has_query
 float64 query_x
 float64 query_y
 float64 query_radius_m           # <= 0 -> 0.08
-bool query_only                  # true: answer the query only, merge nothing into the registry (the robot may
-                                 # hold an object in view: grasp re-check after a pick)
 ---
 bool success
 string message
@@ -19,6 +17,6 @@ int32 n_detections
 int32 n_targets                  # registry size after merging
 float64 floor_tilt_deg           # fitted floor plane vs map xy (pose / calibration sanity check)
 # query result (has_query): nearest detection within query radius + half its length
-int32 query_target_id            # registry id it merged into (query_only: 0), -1 = nothing detected there
+int32 query_target_id            # registry id it merged into, -1 = nothing detected there
 float64 query_distance_m         # detection centre -> query point (-1 if none)
 float64 query_seen_ratio         # free map cells within the radius seen as floor or covered by that detection, 0..1

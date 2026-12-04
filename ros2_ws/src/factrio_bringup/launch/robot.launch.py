@@ -85,6 +85,9 @@ def start(context):
     if mode == 'hardware' and arg('rgbd_relay') == 'true':
         nodes.append(Node(package='factrio_perception', executable='rgbd_relay_node',
                           parameters=[{'rate_hz': 5.0}], output='screen'))
+    if arg('pi_cam_relay') == 'true':
+        nodes.append(Node(package='factrio_perception', executable='pi_camera_relay_node',
+                          parameters=[clock, {'rate_hz': 3.0}], output='screen'))
     if arg('approach_controller') == 'true':
         nodes.append(Node(package='factrio_navigation', executable='approach_controller_node',
                           parameters=[clock, {'max_angular': 0.4}], output='screen'))
@@ -111,6 +114,9 @@ def generate_launch_description():
         DeclareLaunchArgument('approach_controller', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('rgbd_relay', default_value='true', choices=['true', 'false'],
                               description='RGB-D relay to /rgbd/frame for the PC (hardware only)'),
+        DeclareLaunchArgument('pi_cam_relay', default_value='true', choices=['true', 'false'],
+                              description='Front RPi Camera V2 + AprilTag 3D pose relay (/pi_cam/compressed, /pi_cam/bin_tag_pose); '
+                                          'the sensor streams only while a /pi_cam topic has a subscriber'),
         DeclareLaunchArgument('stereo', default_value='false'),
         DeclareLaunchArgument('opencr_port', default_value='/dev/ttyACM0'),
         DeclareLaunchArgument('lidar_port', default_value='/dev/ttyUSB0'),

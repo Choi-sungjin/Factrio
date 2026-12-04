@@ -15,6 +15,18 @@
   <depend>cv_bridge</depend>
   <depend>libopencv-dev</depend>
   <depend>factrio_interfaces</depend>
+  <!-- trash_search_node (PC side; optional in CMake so the robot build of rgbd_relay is unaffected) -->
+  <depend>eigen</depend>
+  <depend>tf2_ros</depend>
+  <depend>tf2_eigen</depend>
+  <depend>nav_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>visualization_msgs</depend>
+  <depend>nlohmann-json-dev</depend>
+  <!-- trash_search.launch.xml (PC) also starts factrio_mission/viewpoint_planner_node; not declared as
+       exec_depend so the robot (rgbd_relay only, no factrio_mission) can colcon build this package -->
+
+  <test_depend>ament_cmake_gtest</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

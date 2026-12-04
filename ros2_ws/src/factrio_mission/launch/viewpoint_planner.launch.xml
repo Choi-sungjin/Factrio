@@ -1,0 +1,13 @@
+<!-- Next-best-view planner for the mission's exploration loop (PC side, next to Nav2 + trash_search_node).
+     Needs /map, /trash_search_node/coverage, /global_costmap/costmap and TF map -> base_footprint.
+     Subscribe + service only: mission_node calls ~/next_viewpoint, it never commands the robot. -->
+<launch>
+  <arg name="templates_path" default=""/>   <!-- empty: share/factrio_mission/config/view_templates.json -->
+  <arg name="use_costmap" default="true"/>
+  <arg name="use_sim_time" default="false"/>
+  <node pkg="factrio_mission" exec="viewpoint_planner_node" name="viewpoint_planner_node" output="screen">
+    <param name="templates_path" value="$(var templates_path)"/>
+    <param name="use_costmap" value="$(var use_costmap)"/>
+    <param name="use_sim_time" value="$(var use_sim_time)"/>
+  </node>
+</launch>
