@@ -13,7 +13,7 @@ set -euo pipefail
 CONF_FILE="${HOME}/.config/factrio/robot_ssh.conf"
 
 if [[ -z "${ROS_DOMAIN_ID:-}" ]]; then
-  echo "오류: 현재 PC 터미널에 ROS_DOMAIN_ID가 설정되어 있지 않습니다. (예: export ROS_DOMAIN_ID=17)" >&2
+  echo "오류: 현재 PC 터미널에 ROS_DOMAIN_ID가 설정되어 있지 않습니다. (예: export ROS_DOMAIN_ID=58)" >&2
   exit 1
 fi
 
@@ -79,7 +79,7 @@ echo "=================================================================="
 
 exec ssh -t "${TARGET}" "ROS_DOMAIN_ID='${ROS_DOMAIN_ID}' PC_PEER='${PC_PEER}' bash -lc '
   set -e
-  launch_pat=\"^([^[:space:]]*/)?python3([.][0-9]+)?[[:space:]]+[^[:space:]]*/ros2[[:space:]]+launch[[:space:]]+turtlebot3_manipulation_bringup[[:space:]]+robot[.]launch[.]py\"
+  launch_pat=\"^([^[:space:]]*/)?python3([.][0-9]+)?[[:space:]]+[^[:space:]]*/ros2[[:space:]]+launch[[:space:]]+(turtlebot3_manipulation_bringup|factrio_bringup)[[:space:]]+robot[.]launch[.]py\"
   if pgrep -u \"\$UID\" -f \"\${launch_pat}\" >/dev/null; then
     if [[ \"${RESTART}\" == \"1\" ]]; then
       echo \"[재시작] 기존 로봇 브링업 종료 신호(SIGINT) 전송 중...\"
@@ -88,7 +88,7 @@ exec ssh -t "${TARGET}" "ROS_DOMAIN_ID='${ROS_DOMAIN_ID}' PC_PEER='${PC_PEER}' b
         pgrep -u \"\$UID\" -f \"\${launch_pat}\" >/dev/null || break
         sleep 0.5
       done
-      pkill -TERM -u \"\$UID\" -f \"^(/usr/bin/python3[[:space:]]+)?/opt/ros/lyrical/lib/(controller_manager|realsense2_camera)/|^/home/[^[:space:]]*/single_coin_d4_node\" 2>/dev/null || true
+      pkill -TERM -u \"\$UID\" -f \"^(/usr/bin/python3[[:space:]]+)?/opt/ros/lyrical/lib/(controller_manager|realsense2_camera)/|^/home/[^[:space:]]*/(single_coin_d4_node|approach_controller_node)\" 2>/dev/null || true
       sleep 1.0
     else
       echo \"[알림] 로봇에서 이미 robot.launch.py 브링업이 실행 중입니다! (PID: \$(pgrep -u \"\$UID\" -f \"\${launch_pat}\" | tr \"\\n\" \" \"))\"
@@ -148,13 +148,22 @@ PY
   export ROS_AUTOMATIC_DISCOVERY_RANGE=\"LOCALHOST\"
   export ROS_STATIC_PEERS=\"\${SSH_CLIENT%% *}\"
   [[ -n \"\${ROS_STATIC_PEERS}\" ]] || export ROS_STATIC_PEERS=\"${PC_PEER}\"
-  if [[ -f \"\$HOME/waffle_mpx/fastdds_wifi.xml\" ]]; then
-    export FASTDDS_DEFAULT_PROFILES_FILE=\"\$HOME/waffle_mpx/fastdds_wifi.xml\"
-  elif [[ -f \"\$HOME/Factrio/ros2_ws/src/factrio_bringup/config/fastdds_wifi.xml\" ]]; then
+  if [[ -f \"\$HOME/Factrio/ros2_ws/src/factrio_bringup/config/fastdds_wifi.xml\" ]]; then
     export FASTDDS_DEFAULT_PROFILES_FILE=\"\$HOME/Factrio/ros2_ws/src/factrio_bringup/config/fastdds_wifi.xml\"
   fi
   echo \"[RPi] 로봇 하드웨어 브링업 시작 (HOST=\$(hostname), ROS_DOMAIN_ID=\${ROS_DOMAIN_ID}, ROS_STATIC_PEERS=\${ROS_STATIC_PEERS}, FASTDDS=\${FASTDDS_DEFAULT_PROFILES_FILE:-none})\"
-  exec ros2 launch turtlebot3_manipulation_bringup robot.launch.py \
+  # Factrio bringup only (gyro base controller + approach_controller + rgbd relay).
+  FACTRIO_INSTALL=\"\$HOME/Factrio/ros2_ws/install\"
+  if [[ ! -f \"\${FACTRIO_INSTALL}/factrio_bringup/share/factrio_bringup/launch/robot.launch.py\" || ! -d \"\${FACTRIO_INSTALL}/factrio_base_controller\" ]]; then
+    echo \"[오류] 로봇에 factrio_bringup / factrio_base_controller 가 빌드되어 있지 않습니다.\" >&2
+    echo \"  PC: rsync -av ros2_ws/src/factrio_{base_controller,bringup,navigation,perception,interfaces} <robot>:~/Factrio/ros2_ws/src/\" >&2
+    echo \"  로봇: cd ~/Factrio/ros2_ws && colcon build --packages-select factrio_interfaces factrio_base_controller factrio_navigation factrio_perception factrio_bringup\" >&2
+    exit 1
+  fi
+  set +u
+  source \"\${FACTRIO_INSTALL}/local_setup.bash\"
+  set -u
+  exec ros2 launch factrio_bringup robot.launch.py \
     mode:=hardware opencr_port:=/dev/ttyACM0 lidar_port:=/dev/ttyUSB0 \
     color_profile:=424,240,15 depth_profile:=424,240,15 sigterm_timeout:=30 ${EXTRA_ARGS[*]:-}
 '"

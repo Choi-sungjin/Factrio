@@ -32,7 +32,7 @@ _factrio_find_root() {
 _factrio_setup_ros_env() {
     if [[ -z "${ROS_DOMAIN_ID:-}" ]]; then
         echo "오류: ROS_DOMAIN_ID가 설정되어 있지 않아. (다른 팀원 로봇과 충돌 방지)" >&2
-        echo "  예: export ROS_DOMAIN_ID=17" >&2
+        echo "  예: export ROS_DOMAIN_ID=58" >&2
         return 1
     fi
     # Do not force rmw_cyclonedds_cpp unless explicitly installed; ROS 2 Lyrical default is rmw_fastrtps_cpp.
@@ -228,7 +228,7 @@ alimit() (
         "$@"
 )
 
-# Live-apply motor_accel_tuning.yaml to running /diff_drive_controller on your ROS_DOMAIN_ID
+# Live-apply factrio_bringup/config/robot_controllers.yaml to the running base controller on your ROS_DOMAIN_ID
 mtune() (
     _factrio_setup_ros_env || return 1
     local repo_root
@@ -321,25 +321,29 @@ sl() {
 br() (
     _factrio_setup_ros_env || return 1
     local lock="${XDG_RUNTIME_DIR:-/tmp}/factrio-bringup-$UID.lock"
-    local launch='^([^[:space:]]*/)?(python3([.][0-9]+)?[[:space:]]+)?([^[:space:]]*/)?ros2[[:space:]]+launch[[:space:]]+turtlebot3_manipulation_bringup[[:space:]]+robot[.]launch[.]py([[:space:]]|$)'
+    local launch='^([^[:space:]]*/)?(python3([.][0-9]+)?[[:space:]]+)?([^[:space:]]*/)?ros2[[:space:]]+launch[[:space:]]+(turtlebot3_manipulation_bringup|factrio_bringup)[[:space:]]+robot[.]launch[.]py([[:space:]]|$)'
     exec 9>>"$lock" || return 1
     if ! flock -n 9 || pgrep -u "$UID" -f "$launch" >/dev/null; then
         echo "로봇 브링업이 이미 실행 중이야 (ROS_DOMAIN_ID=${ROS_DOMAIN_ID})."
         return 0
     fi
     source "$HOME/waffle_mpx/src/tools/lyrical_env.bash" || return 1
+    local repo_root
+    repo_root="$(_factrio_find_root)" || return 1
+    source "${repo_root}/ros2_ws/install/local_setup.bash" || return 1
     echo "로봇 브링업 시작 (ROS_DOMAIN_ID=${ROS_DOMAIN_ID}, RMW=${RMW_IMPLEMENTATION:-default(fastrtps)})"
-    exec ros2 launch turtlebot3_manipulation_bringup robot.launch.py mode:=hardware opencr_port:=/dev/ttyACM0 lidar_port:=/dev/ttyUSB0 sigterm_timeout:=30
+    exec ros2 launch factrio_bringup robot.launch.py mode:=hardware opencr_port:=/dev/ttyACM0 lidar_port:=/dev/ttyUSB0 \
+        color_profile:=424,240,15 depth_profile:=424,240,15 sigterm_timeout:=30
 )
 
-# Sync updated Wrist-D435 + Pi Camera V2 URDF onto the Raspberry Pi over SSH (`sync_rpi ubuntu@10.2.150.84`)
+# Copy + build the robot-side Factrio packages on the Raspberry Pi (`sync_rpi`, `sync_rpi factrio_bringup`)
 sync_rpi() (
     local repo_root
     repo_root="$(_factrio_find_root)" || {
         echo "Factrio 저장소 경로를 찾지 못했어." >&2
         return 1
     }
-    exec bash "${repo_root}/scripts/sync_rpi_urdf.sh" "$@"
+    exec bash "${repo_root}/scripts/sync_robot.sh" "$@"
 )
 
 # Remote SSH bringup from your PC (`sbr ubuntu@10.2.150.84` first time, then just `sbr` or `sbr --restart`)
@@ -362,7 +366,7 @@ esc() (
     _factrio_setup_ros_env || return 1
     local lock
     lock="$(_factrio_motion_lock)"
-    local launch='^([^[:space:]]*/)?(python3([.][0-9]+)?[[:space:]]+)?([^[:space:]]*/)?ros2[[:space:]]+launch[[:space:]]+turtlebot3_manipulation_bringup[[:space:]]+robot[.]launch[.]py([[:space:]]|$)'
+    local launch='^([^[:space:]]*/)?(python3([.][0-9]+)?[[:space:]]+)?([^[:space:]]*/)?ros2[[:space:]]+launch[[:space:]]+(turtlebot3_manipulation_bringup|factrio_bringup)[[:space:]]+robot[.]launch[.]py([[:space:]]|$)'
     exec 9>>"${lock}" || return 1
     if ! flock -n 9; then
         echo '팔 이동이 끝난 뒤 esc를 다시 입력해.' >&2

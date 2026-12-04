@@ -14,8 +14,8 @@
             <param name="opencr_id">200</param>
             <param name="opencr_usb_port">$(arg opencr_port)</param>
             <param name="opencr_baud_rate">1000000</param>
-            <param name="dxl_joints_profile_acceleration">100</param>
-            <param name="dxl_joints_profile_velocity">500</param>
+            <param name="dxl_joints_profile_acceleration">38</param>
+            <param name="dxl_joints_profile_velocity">145</param>
             <param name="dxl_gripper_profile_acceleration">20</param>
             <param name="dxl_gripper_profile_velocity">200</param>
             <xacro:if value="$(arg pa18_arm)">

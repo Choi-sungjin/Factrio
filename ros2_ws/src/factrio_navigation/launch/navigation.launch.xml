@@ -1,0 +1,24 @@
+<!-- Nav2 on a saved Cartographer map: map_server + AMCL + planner/MPPI/behaviors/collision_monitor.
+     /navigate_to_pose is what factrio_mission sends goals to (frame "map").
+     Example: ros2 launch factrio_navigation navigation.launch.xml map:=$PWD/ros2_ws/src/factrio_navigation/maps/arena.yaml -->
+<launch>
+  <arg name="map" description="Absolute path to the map .yaml saved by save_map.sh"/>
+  <arg name="use_sim_time" default="false"/>
+  <arg name="params_file" default="$(find-pkg-share factrio_navigation)/config/nav2_params.yaml"/>
+  <arg name="autostart" default="true"/>
+  <arg name="rviz" default="false"/>
+
+  <include file="$(find-pkg-share nav2_bringup)/launch/bringup_launch.py">
+    <arg name="map" value="$(var map)"/>
+    <arg name="use_sim_time" value="$(var use_sim_time)"/>
+    <arg name="params_file" value="$(var params_file)"/>
+    <arg name="autostart" value="$(var autostart)"/>
+    <arg name="use_keepout_zones" value="False"/>
+    <arg name="use_speed_zones" value="False"/>
+  </include>
+
+  <node pkg="rviz2" exec="rviz2" name="rviz2" output="screen" if="$(var rviz)"
+        args="-d $(find-pkg-share nav2_bringup)/rviz/nav2_default_view.rviz">
+    <param name="use_sim_time" value="$(var use_sim_time)"/>
+  </node>
+</launch>

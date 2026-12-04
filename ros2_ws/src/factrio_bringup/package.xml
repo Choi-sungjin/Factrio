@@ -11,6 +11,8 @@
 
   <exec_depend>factrio_description</exec_depend>
   <exec_depend>factrio_navigation</exec_depend>
+  <exec_depend>factrio_perception</exec_depend>
+  <exec_depend>factrio_base_controller</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
