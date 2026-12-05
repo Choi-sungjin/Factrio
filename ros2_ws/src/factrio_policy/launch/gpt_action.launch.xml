@@ -1,8 +1,14 @@
 <launch>
   <arg name="dry_run" default="true"/>
   <arg name="model" default=""/>
-  <arg name="standoff_m" default="0.10"/>
+  <arg name="standoff_m" default="0.22"/>
+  <arg name="enable_base" default="true"/>
   <arg name="enable_arm" default="false"/>
+  <arg name="enable_gripper" default="false"/>
+  <arg name="use_rag_db" default="true"/>
+  <arg name="rag_db_path" default=""/>
+  <arg name="pick_mode" default="curobo_rag_arc"/>
+  <arg name="use_hw_sag_comp" default="true"/>
   <arg name="save_dir" default=""/>
   <arg name="timing_log" default=""/>
 
@@ -11,8 +17,14 @@
     <param name="dry_run" value="$(var dry_run)"/>
     <param name="model" value="$(var model)" type="str"/>
     <param name="standoff_m" value="$(var standoff_m)"/>
+    <param name="enable_base" value="$(var enable_base)"/>
     <param name="enable_arm" value="$(var enable_arm)"/>
-    <param name="save_dir" value="$(var save_dir)"/>
-    <param name="timing_log" value="$(var timing_log)"/>
+    <param name="enable_gripper" value="$(var enable_gripper)"/>
+    <param name="use_rag_db" value="$(var use_rag_db)"/>
+    <param name="rag_db_path" value="$(var rag_db_path)" type="str"/>
+    <param name="pick_mode" value="$(var pick_mode)" type="str"/>
+    <param name="use_hw_sag_comp" value="$(var use_hw_sag_comp)"/>
+    <param name="save_dir" value="$(var save_dir)" type="str"/>
+    <param name="timing_log" value="$(var timing_log)" type="str"/>
   </node>
 </launch>

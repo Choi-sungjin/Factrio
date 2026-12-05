@@ -3,7 +3,17 @@ gpt_action_node:
     model: ""                     # empty -> OPENAI_VLM_MODEL from .env
     request_timeout_s: 30
 
-    frame_topic: /rgbd/frame      # rgbd_relay_node on the robot (color jpeg + depth png)
+    frame_topic: /rgbd/frame      # rgbd_relay_node on the robot (color jpeg + aligned depth png)
+    pi_cam_topic: /pi_cam/compressed       # Front Raspberry Pi Camera V2 (unobstructed bin view while holding!)
+    pi_bin_tag_topic: /pi_cam/bin_tag_pose # AprilTag 36h11 (30=can, 31=pet, 32=paper) 3D pose in base_link
+    use_pi_cam_for_bins: true              # Switch to Front Pi Camera + standby high carry when placing into bins
+    use_nav2_for_bins: false               # true: coarse Nav2 pre-dock to the fixed bin_*_xyyaw below (old Isaac-world
+                                           # numbers; bins are placed at random since 12/04, mission_node finds them)
+    bin_tag_standoff_m: 0.330              # 330 mm from inner back-wall tag -> puts 196mm bin center right at x=0.235 m!
+    bin_can_xyyaw: [0.488, 0.562, 1.5708]   # Pre-configured map viewpoint in front of BinCan (tag 30)
+    bin_pet_xyyaw: [0.002, 0.562, 1.5708]   # Pre-configured map viewpoint in front of BinPet (tag 31)
+    bin_paper_xyyaw: [-0.486, 0.562, 1.5708] # Pre-configured map viewpoint in front of BinPaper (tag 32)
+    joint_states_topic: /joint_states
     cancel_topic: /gpt_action/cancel
     odom_topic: /odom
     instruction_topic: /gpt_action/instruction
@@ -18,45 +28,55 @@ gpt_action_node:
     enable_arm: false
     enable_gripper: false
 
+    # Latest Project 3 URDF camera & C++ cuRobo Smooth-Arc RAG settings (2026-12-03 `1d92075`)
+    wrist_camera_mode: true       # true: live Eye-in-Hand Wrist D435 TF from /joint_states (false: legacy front mount)
+    use_rag_db: true              # true: C++ SQLite cuRobo RAG retrieval + prompt injection
+    rag_db_path: ""               # empty -> auto-discovers learning/rag_db/store/curobo_smooth_arc_rag.sqlite
+    rag_top_k: 3
+    pick_mode: curobo_rag_arc     # "curobo_rag_arc" (direct 20Hz smooth dome-arc, no MoveIt needed) | "moveit"
+    use_hw_sag_comp: true         # applies calibrated servo (k_sag) + structural (0.0222 m/Nm) Z lift
+    holding_threshold_m: -0.0034  # gripper_left_joint > -0.0034 m after close => holding object
+
     max_distance_m: 0.3
     max_angle_deg: 90.0
-    linear_speed: 0.06            # m/s
+    linear_speed: 0.08            # m/s (<= calibrated 0.220 m/s saturation cap)
     angular_speed: 0.4            # rad/s (max, slows near the goal)
     motion_timeout_s: 15.0
     max_image_age_s: 2.0
 
     # go-to loop ("go in front of the can")
     max_steps: 12
-    standoff_m: 0.10              # default stop distance (camera -> object surface) when the instruction gives none
-    standoff_min_m: 0.08          # distance from the instruction is clamped to [min, max]
+    standoff_m: 0.22              # base_link stop distance (m) when wrist_camera_mode=true
+    standoff_min_m: 0.12
     standoff_max_m: 1.0
     arrive_tolerance_m: 0.03
-    pick_arrive_tolerance_m: 0.01 # pick: object axis must stay inside the reachable x band (~0.20-0.25 m)
-    camera_offset_m: 0.117        # depth origin (camera_link) x ahead of base_link
-    camera_y_m: 0.0325            # color optical origin y in base_link (URDF: mount 0 + depth 0.0175 + color 0.015)
+    pick_arrive_tolerance_m: 0.022 # tight docking tolerance for close upright wrap & lying pinch!
+    camera_offset_m: 0.117        # used only when wrist_camera_mode=false
+    camera_y_m: 0.0325            # used only when wrist_camera_mode=false
     approach_action: /approach_point   # approach_controller_node on the robot
     confirm_with_gpt: true        # one GPT call at the end to confirm the object in front
     obstacle_margin_m: 0.08       # depth closer than (target - margin) in the corridor = obstacle
     obstacle_min_px: 30           # ignore stray depth pixels: need this many sampled obstacle pixels
     obstacle_frames: 2            # obstacle must be seen in this many consecutive frames to cancel
 
-    # pick ("캔 집어"): approach so the object axis lands at grasp_x_m, then pick_node (MoveIt)
+    # pick ("캔 집어"): approach so the object axis lands at grasp_x_m (or grasp_x_upright_m), then execute 20Hz smooth arc
     pick_action: /pick_object
-    grasp_x_m: 0.232              # object axis x in base_link; reachable 0.200-0.254 m with fingertip_offset 0
+    grasp_x_m: 0.218              # optimal dome-arc sweet-spot x in base_link for lying/crushed items
+    grasp_x_upright_m: 0.184      # closer dock x in base_link for standing PET bottles/cans -> deep horizontal wrap!
     grasp_below_top_m: 0.025      # fingertips this far below the measured object top
-    default_radius_m: 0.033       # used when depth cannot measure the width
+    default_radius_m: 0.028       # used when depth cannot measure the width
     floor_z_base_m: -0.010        # floor height in base_link
-    arrive_angle_deg: 8.0
+    arrive_angle_deg: 10.0
     turn_only_above_deg: 15.0     # larger bearing: turn only, then look again
     max_step_distance_m: 0.4
     search_angle_deg: 35.0
-    min_clearance_m: 0.25         # cancel the approach if an obstacle comes this close
+    min_clearance_m: 0.22         # cancel the approach if an obstacle comes this close
     depth_window_px: 5
     grid_cols: 6
     grid_rows: 4
     settle_s: 0.4                 # wait after motion before taking the next frame
-    camera_height_m: 0.087        # measured from floor depth; points lower than (height - margin) = floor
-    floor_margin_m: 0.03
+    camera_height_m: 0.087        # used only when wrist_camera_mode=false
+    floor_margin_m: 0.025
     corridor_fraction: 0.45       # central image width checked for obstacles before driving
 
     arm_joint_names: [joint1, joint2, joint3, joint4]
@@ -64,10 +84,10 @@ gpt_action_node:
     arm_pose_values: [0.0,    -1.05,   1.05,   0.0,     # home
                       0.0169, -0.9173, 0.5952, 0.9403,  # look (calibrated wrist-D435 view)
                       0.0,    -1.95,   1.45,   0.55]    # standby
-    arm_move_time_s: 3.0
+    arm_move_time_s: 1.5
     gripper_open: 0.0192          # measured max open (2026-12-02 `alimit`)
     gripper_close: -0.0084
-    gripper_move_time_s: 1.5
+    gripper_move_time_s: 0.70
 
     save_dir: ""                  # saves jpg + json per request when set
     timing_log: ""                # CSV of per-request timing, set by scripts/gpt_action.sh

@@ -40,6 +40,7 @@ private:
   std::string api_key_;
   long timeout_s_;
   std::chrono::steady_clock::time_point connected_at_{};
+  std::chrono::steady_clock::time_point last_used_{};   // last completed request: idle connections are renewed
 };
 
 }  // namespace factrio_policy

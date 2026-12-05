@@ -3,7 +3,11 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 #include <boost/asio/connect.hpp>
@@ -31,6 +35,11 @@ namespace
 constexpr const char * kHost = "api.openai.com";
 constexpr const char * kPath = "/v1/responses";
 constexpr auto kMaxAge = std::chrono::minutes(55);  // server closes connections at 60 min
+// A connection idle this long is renewed before the next request: an idle socket dropped on the way (NAT,
+// server) swallowed the request and nothing ever came back (Isaac 2026-12-05/06: hung after 3-4 min idle).
+constexpr auto kMaxIdle = std::chrono::seconds(60);
+// No first event within this -> the connection is treated as dead (normally < 1 s)
+constexpr double kFirstEventS = 10.0;
 
 double since(std::chrono::steady_clock::time_point t)
 {
@@ -64,8 +73,9 @@ void OpenAiWebSocket::close()
 
 double OpenAiWebSocket::ensure_connected()
 {
-  if (impl_->ws && impl_->ws->is_open() &&
-    std::chrono::steady_clock::now() - connected_at_ < kMaxAge)
+  const auto now = std::chrono::steady_clock::now();
+  if (impl_->ws && impl_->ws->is_open() && now - connected_at_ < kMaxAge &&
+    (last_used_.time_since_epoch().count() == 0 || now - last_used_ < kMaxIdle))
   {
     return 0.0;
   }
@@ -97,44 +107,88 @@ double OpenAiWebSocket::ensure_connected()
 
   impl_->ws = std::move(ws);
   connected_at_ = std::chrono::steady_clock::now();
+  last_used_ = connected_at_;
   return since(t0);
 }
 
 OpenAiWebSocket::Reply OpenAiWebSocket::request(const std::string & event)
 {
-  Reply r;
-  try {
-    r.connect_s = ensure_connected();
-    r.reused = r.connect_s == 0.0;
-    const auto t0 = std::chrono::steady_clock::now();
-    impl_->ws->write(net::buffer(event));
-    r.sent_bytes = static_cast<long>(event.size());
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    Reply r;
     bool first = true;
-    while (true) {
-      beast::flat_buffer buf;
-      impl_->ws->read(buf);
-      if (first) {
-        r.first_event_s = since(t0);
-        first = false;
+    try {
+      r.connect_s = ensure_connected();
+      r.reused = (r.connect_s == 0.0);
+      const auto t0 = std::chrono::steady_clock::now();
+      // Watchdog: Asio's blocking read polls forever and ignores SO_RCVTIMEO, so shut the socket down on a missed
+      // deadline (no first event in kFirstEventS, or no completion in timeout_s_); the read then fails and the
+      // catch below closes the stream (and reconnects once for a reused connection that sent nothing back).
+      const int fd = beast::get_lowest_layer(*impl_->ws).native_handle();
+      std::atomic<bool> got_first{false};
+      std::mutex wm;
+      std::condition_variable wcv;
+      bool done = false;
+      std::thread watchdog([&, fd]() {
+          std::unique_lock<std::mutex> lk(wm);
+          const auto first_dl = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(std::min<double>(kFirstEventS, timeout_s_)));
+          const auto total_dl = t0 + std::chrono::seconds(timeout_s_);
+          while (!done) {
+            const auto dl = got_first ? total_dl : first_dl;
+            if (wcv.wait_until(lk, dl) == std::cv_status::timeout && !done &&
+              std::chrono::steady_clock::now() >= (got_first ? total_dl : first_dl))
+            {
+              ::shutdown(fd, SHUT_RDWR);
+              return;
+            }
+          }
+        });
+      struct Stop
+      {
+        std::mutex & m; std::condition_variable & cv; bool & d; std::thread & t;
+        ~Stop()
+        {
+          {std::lock_guard<std::mutex> lk(m); d = true;}
+          cv.notify_all();
+          if (t.joinable()) {t.join();}
+        }
+      } stop{wm, wcv, done, watchdog};
+      impl_->ws->write(net::buffer(event));
+      r.sent_bytes = static_cast<long>(event.size());
+      while (true) {
+        beast::flat_buffer buf;
+        impl_->ws->read(buf);
+        if (first) {
+          r.first_event_s = since(t0);
+          first = false;
+          got_first = true;
+          wcv.notify_all();
+        }
+        r.received_bytes += static_cast<long>(buf.size());
+        const std::string msg = beast::buffers_to_string(buf.data());
+        const auto j = nlohmann::json::parse(msg, nullptr, false);
+        if (j.is_discarded()) {continue;}
+        const std::string type = j.value("type", "");
+        if (type == "response.completed") {
+          r.total_s = since(t0);
+          r.completed_json = msg;
+          last_used_ = std::chrono::steady_clock::now();
+          return r;
+        }
+        if (type == "error" || type == "response.failed" || type == "response.incomplete") {
+          throw std::runtime_error("Responses WebSocket " + type + ": " + msg.substr(0, 400));
+        }
       }
-      r.received_bytes += static_cast<long>(buf.size());
-      const std::string msg = beast::buffers_to_string(buf.data());
-      const auto j = nlohmann::json::parse(msg, nullptr, false);
-      if (j.is_discarded()) {continue;}
-      const std::string type = j.value("type", "");
-      if (type == "response.completed") {
-        r.total_s = since(t0);
-        r.completed_json = msg;
-        return r;
+    } catch (...) {
+      close();  // reset dead/idle socket
+      // If an idle reused WebSocket was closed by the server before sending any event, reconnect once transparently!
+      if (attempt == 0 && r.reused && first) {
+        continue;
       }
-      if (type == "error" || type == "response.failed" || type == "response.incomplete") {
-        throw std::runtime_error("Responses WebSocket " + type + ": " + msg.substr(0, 400));
-      }
+      throw;
     }
-  } catch (...) {
-    close();  // next request reconnects
-    throw;
   }
+  throw std::runtime_error("WebSocket request failed after reconnect");
 }
 
 }  // namespace factrio_policy

@@ -104,6 +104,9 @@ namespace
 // Pull the structured-output text, usage and tier out of a Responses API response object.
 ChatResult parse_responses(const nlohmann::json & resp, ChatResult & result, const std::string & raw)
 {
+  if (resp.contains("id") && resp["id"].is_string() && result.timing.request_id.empty()) {
+    result.timing.request_id = resp["id"].get<std::string>();
+  }
   if (resp.contains("usage") && resp["usage"].is_object()) {
     result.timing.prompt_tokens = resp["usage"].value("input_tokens", 0);
     result.timing.completion_tokens = resp["usage"].value("output_tokens", 0);
@@ -179,6 +182,8 @@ ChatResult OpenAiClient::chat_with_image(
     timing.connect_s = reply.connect_s;
     timing.ttfb_s = reply.first_event_s;
     timing.total_s = reply.total_s;
+    timing.server_s = std::max(0.0, reply.total_s - reply.first_event_s);
+    timing.network_s = reply.connect_s + reply.first_event_s;
     timing.upload_bytes = reply.sent_bytes;
     timing.download_bytes = reply.received_bytes;
     const auto done = nlohmann::json::parse(reply.completed_json);
