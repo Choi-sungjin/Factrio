@@ -448,6 +448,8 @@ class FreeRobot(Node):
                     self.bin_memory = {int(k): v for k, v in raw.items() if int(k) in TAG_KINDS}
         except Exception:
             self.bin_memory = {}
+        if self.bin_memory:
+            self._publish_bin_marks()
 
     def _set_cam(self, cam, key, msg):
         with self.lock:
@@ -572,24 +574,48 @@ class FreeRobot(Node):
         return mx, my
 
     def _publish_bin_marks(self):
-        """Publish observed + inferred recycling bins to /mission/bin_marks for Nav2 bin_layer (real 14x19.5x16 cm boxes)."""
+        """Publish observed + inferred recycling bins to /mission/bin_marks for Nav2 bin_layer (real 14x19.5x16 cm boxes).
+
+        AprilTag sits on the bin back wall, so the 19.5 cm deep bin body extends forward toward the robot
+        (opposite face_yaw). We shift the box center by 0.0975 m toward the robot and set yaw_rad = face_yaw
+        so TrashMarkLayer paints the exact 19.5 x 14.0 cm lethal rectangle inside the arena costmap.
+        """
         if self.bin_pub is None or TrashTargets is None or TrashTarget is None:
             return
         msg = TrashTargets()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'map'
         msg.label = 'bins'
+        bin_depth_m = 0.195
+        bin_width_m = 0.140
+        half_depth_m = 0.5 * bin_depth_m
         for tid, b in sorted(self.bin_memory.items()):
             if 'map_xy' not in b:
                 continue
+            bx, by = float(b['map_xy'][0]), float(b['map_xy'][1])
+            face_yaw = None
+            if isinstance(b.get('approach_map'), dict) and 'yaw' in b['approach_map']:
+                face_yaw = float(b['approach_map']['yaw'])
+            elif isinstance(b.get('robot_xy'), (list, tuple)) and len(b['robot_xy']) >= 2:
+                rx, ry = float(b['robot_xy'][0]), float(b['robot_xy'][1])
+                if math.hypot(bx - rx, by - ry) > 0.05:
+                    face_yaw = math.atan2(by - ry, bx - rx)
+            if face_yaw is not None:
+                # Shift center forward from back-wall AprilTag into the arena by half bin depth (9.75 cm)
+                cx = bx - half_depth_m * math.cos(face_yaw)
+                cy = by - half_depth_m * math.sin(face_yaw)
+            else:
+                face_yaw = 0.0
+                cx, cy = bx, by
             item = TrashTarget()
             item.id = int(tid)
             item.status = 'bin'
-            item.position.x = float(b['map_xy'][0])
-            item.position.y = float(b['map_xy'][1])
+            item.position.x = float(cx)
+            item.position.y = float(cy)
             item.position.z = 0.08
-            item.length_m = 0.195
-            item.width_m = 0.140
+            item.yaw_rad = float(face_yaw)
+            item.length_m = bin_depth_m
+            item.width_m = bin_width_m
             item.height_m = 0.160
             item.n_pts = 100
             msg.targets.append(item)
