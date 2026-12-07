@@ -838,7 +838,7 @@ class FreeRobot(Node):
             return 0
         depth = decode_depth_m(dep_msg)
         h, w = depth.shape
-        stride = 4
+        stride = 2
         roi = depth[::stride, ::stride]
         ys, xs = np.mgrid[0:h:stride, 0:w:stride]
         m = np.isfinite(roi) & (roi > 0.16) & (roi < 1.65)
@@ -865,20 +865,20 @@ class FreeRobot(Node):
         keep = (
             not_chassis
             & not_ee
-            & (pts_b[:, 2] > 0.036)
+            & (pts_b[:, 2] > 0.028)
             & (pts_b[:, 2] < 0.24)
-            & (pts_b[:, 0] > 0.20)
+            & (pts_b[:, 0] > 0.18)
             & (pts_b[:, 0] < 1.25)
             & (np.abs(pts_b[:, 1]) < 0.70)
         )
         obj = pts_b[keep]
-        if len(obj) < 20:
+        if len(obj) < 18:
             self._reconcile_visible_trash_with_depth(pts_b, set())
             return 0
 
         # 2D 4cm occupancy grid in base_footprint for fast connected-component clustering
         cell = 0.04
-        x_min, x_max = 0.18, 1.30
+        x_min, x_max = 0.16, 1.30
         y_min, y_max = -0.75, 0.75
         gw = int(math.ceil((x_max - x_min) / cell))
         gh = int(math.ceil((y_max - y_min) / cell))
@@ -893,16 +893,16 @@ class FreeRobot(Node):
         pt_labels = labels[gy, gx]
         for lbl in range(1, num_labels):
             cpts = obj[pt_labels == lbl]
-            if len(cpts) < 20:
+            if len(cpts) < 18:
                 continue
             lo = np.percentile(cpts, 5, axis=0)
             hi = np.percentile(cpts, 95, axis=0)
             dx = float(hi[0] - lo[0])
             dy = float(hi[1] - lo[1])
             dz = float(hi[2])
-            if dx > 0.35 or dy > 0.35 or dx < 0.020 or dy < 0.020 or dz < 0.042:
+            if dx > 0.35 or dy > 0.35 or dx < 0.018 or dy < 0.018 or dz < 0.032:
                 continue
-            if float(np.percentile(cpts[:, 2], 80)) < 0.040:
+            if float(np.percentile(cpts[:, 2], 80)) < 0.030:
                 continue
             cx = float(0.5 * (lo[0] + hi[0]))
             cy = float(0.5 * (lo[1] + hi[1]))
@@ -1377,8 +1377,8 @@ class FreeRobot(Node):
                     seed_near_ee = ee_xyz is not None and float(np.linalg.norm(seed - ee_xyz)) < 0.085
                     is_floor_trash_candidate = (
                         seed[0] >= 0.145
-                        and 0.012 <= seed[2] <= 0.22
-                        and height >= 0.035
+                        and 0.010 <= seed[2] <= 0.24
+                        and height >= 0.026
                         and not seed_near_ee
                     )
                     if is_floor_trash_candidate:

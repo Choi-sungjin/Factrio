@@ -136,14 +136,14 @@ controller_server:
       stateful: true
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.12  # diff drive cannot strafe: 0.06 stalled 14-19 cm beside goals; approach_controller does the fine approach
-      yaw_goal_tolerance: 0.12
+      yaw_goal_tolerance: 0.45  # 0.12 -> 0.45 (~25 deg): avoid stalling in place on carpet trying to spin to exact yaw
       path_length_tolerance: 0.5
     precise_bin_goal_checker:
       # bin look / bin staging goals only (mission_node publishes the name on /goal_checker_selector): a robot that
       # drifted 8 cm toward the bins while turning must not count as arrived (GPT review 2026-12-07)
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.05
-      yaw_goal_tolerance: 0.12
+      xy_goal_tolerance: 0.06
+      yaw_goal_tolerance: 0.25  # 0.12 -> 0.25 (~14 deg): avoid in-place spin stall; fine heading done by move_base/align_to_bin
       stateful: false
     PathHandler:
       plugin: "nav2_controller::FeasiblePathHandler"
@@ -220,8 +220,8 @@ controller_server:
       GoalAngleCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 3.0
-        threshold_to_consider: 0.15  # 0.5 stalled MPPI 19 cm beside the goal (trace 2026-12-04 10:23): align heading only once in place
+        cost_weight: 1.5
+        threshold_to_consider: 0.20  # gentle arc alignment instead of stalling in place on carpet
       PreferForwardCritic:
         enabled: true
         cost_power: 1
@@ -470,11 +470,11 @@ planner_server:
       analytic_expansion_max_length: 1.0
       analytic_expansion_max_cost: 200.0
       analytic_expansion_max_cost_override: false
-      reverse_penalty: 4.0             # 2 -> 4: back up only where forward primitives cannot get out
+      reverse_penalty: 3.0             # allow short backup arcs rather than in-place spin
       change_penalty: 0.05
       non_straight_penalty: 1.05
       cost_penalty: 2.0
-      rotation_penalty: 5.0
+      rotation_penalty: 25.0           # 5.0 -> 25.0: robot struggles to rotate in place on carpet; prefer smooth curved arcs
       retrospective_penalty: 0.015
       lookup_table_size: 20.0
       cache_obstacle_heuristic: false   # trash marks change between legs

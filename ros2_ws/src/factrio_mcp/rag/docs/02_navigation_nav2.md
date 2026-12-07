@@ -23,3 +23,10 @@
 - 실물 로봇은 Pi↔노트북 간 Wi-Fi RTSP(`4~5 Hz`)로 영상을 전송하므로 **카메라 프레임이 `/odom`·AMCL `pose_map`보다 약 `0.3~0.7 s` 지연**될 수 있다.
 - **정지 후 동기화 촬영 의무:** 주행·회전 직후에는 RTSP 버퍼에 남아 있던 이동 중 프레임이 들어올 수 있으므로, 반드시 완전 정지 후(`0.42~0.45 s` 이상 정지, `state.sync_quality.wifi_camera_synced == true`) 도착한 최신 프레임으로만 `measure_pixel`, 코스트맵 장애물 등록, AprilTag 통 좌표 기록, `align_to_bin` 정렬을 수행한다.
 - **AMCL 위치 오차 보완:** Wi-Fi 지연이나 카펫 슬립으로 맵 좌표(`pose_map`)에 `5~10 cm` 오차가 생길 수 있으므로, 최종 파지(`measure_pixel` + `grasp_at`)와 통 정면 정렬(`align_to_bin`)은 항상 정지 상태에서 실시간 카메라(`wrist`/`pi`) 측정값을 최우선 기준으로 삼는다.
+
+## 제자리 회전 불가 고려 — Nav2 Goal 설계 원칙 (Arc-First Navigation)
+- **로봇은 카펫 마찰과 차체 길이 때문에 제자리 회전(in-place spin)이 잘 안 된다.** `SmacPlannerLattice`에는 `rotation_penalty: 25.0`, `general_goal_checker.yaw_goal_tolerance: 0.45 rad`가 적용되어 곡선 주행을 우선한다.
+- **`navigate_to(x, y, yaw?)` 목표 지정 시 주의:**
+  - 도착 지점에서 90°~180° 제자리 회전이 필요한 목표(`yaw`가 진입 방향과 크게 어긋난 목표)를 주지 않는다.
+  - 일반 이동 시에는 `yaw`를 생략해 진입 방향 그대로 부드럽게 도착하게 하고, 통 정면이나 물체 측면처럼 특정 `yaw`가 필요할 때는 **목표물 앞 `0.50~0.60 m` 여유 위치**를 경유해 부드러운 곡선으로 진입하도록 목표를 잡는다.
+  - 제자리에서 각도를 틀어야 할 때도 작은 회전만 시도하지 말고, 필요 시 `move_base`로 약간 후진/전진하며 아크를 그려 방향을 바꾼다.
