@@ -61,6 +61,8 @@ public:
       node, name_ + ".skip_status",
       rclcpp::ParameterValue(std::vector<std::string>{"picked", "approaching", "gone"}));
     nav2::declare_parameter_if_not_declared(node, name_ + ".transform_tolerance_s", rclcpp::ParameterValue(0.3));
+    // box: draw each target as its length_m x width_m rectangle (long side along yaw_rad) instead of a disc
+    nav2::declare_parameter_if_not_declared(node, name_ + ".box", rclcpp::ParameterValue(false));
 
     node->get_parameter(name_ + ".enabled", enabled_);
     std::string topic;
@@ -72,6 +74,7 @@ public:
     node->get_parameter(name_ + ".cost_scaling_factor", cost_scaling_factor_);
     node->get_parameter(name_ + ".skip_status", skip_status_);
     node->get_parameter(name_ + ".transform_tolerance_s", transform_tolerance_s_);
+    node->get_parameter(name_ + ".box", box_);
     global_frame_ = layered_costmap_->getGlobalFrameID();
 
     sub_ = node->create_subscription<factrio_interfaces::msg::TrashTargets>(
@@ -82,8 +85,8 @@ public:
 
     RCLCPP_INFO(
       logger_, "TrashMarkLayer %s: %s -> %s, padding %.3f m, min radius %.3f m, clearance %.3f m, "
-      "gradient %.3f m (scaling %.1f)", name_.c_str(), topic.c_str(), global_frame_.c_str(), padding_m_,
-      min_radius_m_, clearance_m_, gradient_m_, cost_scaling_factor_);
+      "gradient %.3f m (scaling %.1f)%s", name_.c_str(), topic.c_str(), global_frame_.c_str(), padding_m_,
+      min_radius_m_, clearance_m_, gradient_m_, cost_scaling_factor_, box_ ? ", boxes" : "");
     current_ = true;
   }
 
@@ -134,23 +137,30 @@ public:
       j0 = std::max(j0, min_j);
       i1 = std::min(i1, max_i - 1);
       j1 = std::min(j1, max_j - 1);
-      // A cell is marked when its centre is inside the disc, or the disc centre is inside the cell
-      // (a 3 cm radius still marks at least one cell at 5 cm resolution).
-      const double r2 = d.r * d.r, R2 = R * R, G2 = G * G;
+      // A cell is marked when its centre is inside the disc / box, or the shape centre is inside the cell
+      // (a 3 cm radius still marks at least one cell at 5 cm resolution). e = distance from the shape edge.
+      const double c = std::cos(d.yaw), s = std::sin(d.yaw);
       for (int j = j0; j <= j1; ++j) {
         for (int i = i0; i <= i1; ++i) {
           double wx, wy;
           master.mapToWorld(i, j, wx, wy);
-          const double dx = wx - d.x, dy = wy - d.y, q = dx * dx + dy * dy;
+          const double dx = wx - d.x, dy = wy - d.y;
+          double e;
+          if (d.box) {
+            const double lx = std::abs(c * dx + s * dy) - d.hl, ly = std::abs(-s * dx + c * dy) - d.hw;
+            e = (lx <= 0.0 && ly <= 0.0) ? -1.0 : std::hypot(std::max(lx, 0.0), std::max(ly, 0.0));
+          } else {
+            e = std::hypot(dx, dy) - d.r;
+          }
           unsigned char cost = nav2_costmap_2d::FREE_SPACE;
-          if (q <= r2 || (std::abs(dx) <= 0.5 * res && std::abs(dy) <= 0.5 * res)) {
+          if (e <= 0.0 || (std::abs(dx) <= 0.5 * res && std::abs(dy) <= 0.5 * res)) {
             cost = nav2_costmap_2d::LETHAL_OBSTACLE;
-          } else if (q <= R2) {
+          } else if (e <= clearance_m_) {
             cost = nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE;
-          } else if (q <= G2) {
+          } else if (e <= clearance_m_ + gradient_m_) {
             cost = static_cast<unsigned char>(
               (nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE - 1) *
-              std::exp(-cost_scaling_factor_ * (std::sqrt(q) - R)));
+              std::exp(-cost_scaling_factor_ * (e - clearance_m_)));
           }
           const unsigned char old = master.getCost(i, j);
           if (cost != nav2_costmap_2d::FREE_SPACE &&
@@ -167,11 +177,15 @@ private:
   struct Target
   {
     std::string frame;
-    double x, y, r;
+    double x, y, r;            // r: disc radius, or the box half diagonal (bounds)
+    bool box;
+    double hl, hw, yaw;        // box half length (along yaw), half width, long-side direction
   };
   struct Disc
   {
     double x, y, r;
+    bool box;
+    double hl, hw, yaw;
   };
 
   void on_targets(factrio_interfaces::msg::TrashTargets::ConstSharedPtr msg)
@@ -181,9 +195,15 @@ private:
       if (std::find(skip_status_.begin(), skip_status_.end(), t.status) != skip_status_.end()) {
         continue;
       }
+      if (box_) {
+        const double hl = 0.5 * std::max(t.length_m, 0.0) + padding_m_, hw = 0.5 * std::max(t.width_m, 0.0) + padding_m_;
+        targets.push_back({msg->header.frame_id, t.position.x, t.position.y, std::hypot(hl, hw), true, hl, hw,
+          std::isfinite(t.yaw_rad) ? t.yaw_rad : 0.0});
+        continue;
+      }
       const double half = 0.5 * std::max(t.length_m, t.width_m);
       const double r = std::max(std::isfinite(half) ? half : 0.0, min_radius_m_) + padding_m_;
-      targets.push_back({msg->header.frame_id, t.position.x, t.position.y, r});
+      targets.push_back({msg->header.frame_id, t.position.x, t.position.y, r, false, 0.0, 0.0, 0.0});
     }
     std::lock_guard<std::mutex> lock(mutex_);
     targets_ = std::move(targets);
@@ -192,22 +212,25 @@ private:
   bool to_global(const Target & t, Disc & d)
   {
     if (t.frame.empty() || t.frame == global_frame_) {
-      d = {t.x, t.y, t.r};
+      d = {t.x, t.y, t.r, t.box, t.hl, t.hw, t.yaw};
       return true;
     }
-    geometry_msgs::msg::PointStamped in, out;
-    in.header.frame_id = t.frame;  // stamp 0 = latest: marks are static in the map
-    in.point.x = t.x;
-    in.point.y = t.y;
-    try {
-      tf_->transform(in, out, global_frame_, tf2::durationFromSec(transform_tolerance_s_));
+    geometry_msgs::msg::TransformStamped tf;
+    try {  // time 0 = latest: marks are static in the map
+      tf = tf_->lookupTransform(global_frame_, t.frame, tf2::TimePointZero,
+        tf2::durationFromSec(transform_tolerance_s_));
     } catch (const tf2::TransformException & e) {
       RCLCPP_WARN_THROTTLE(
         logger_, *clock_, 5000, "TrashMarkLayer %s: %s -> %s: %s", name_.c_str(), t.frame.c_str(),
         global_frame_.c_str(), e.what());
       return false;
     }
-    d = {out.point.x, out.point.y, t.r};
+    // box yaw turns with the frame too (local costmap = odom: map->odom yaw is the start heading + AMCL drift)
+    const auto & q = tf.transform.rotation;
+    const double fyaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    const double c = std::cos(fyaw), s = std::sin(fyaw);
+    d = {tf.transform.translation.x + c * t.x - s * t.y, tf.transform.translation.y + s * t.x + c * t.y, t.r, t.box,
+      t.hl, t.hw, t.yaw + fyaw};
     return true;
   }
 
@@ -219,6 +242,7 @@ private:
   std::vector<std::string> skip_status_;
   double padding_m_{0.02}, min_radius_m_{0.03}, clearance_m_{0.16}, transform_tolerance_s_{0.3};
   double gradient_m_{0.0}, cost_scaling_factor_{10.0};
+  bool box_{false};
 };
 
 }  // namespace factrio_navigation

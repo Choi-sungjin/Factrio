@@ -112,7 +112,7 @@ controller_server:
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 0.3
     progress_checker_plugins: ["progress_checker"]
-    goal_checker_plugins: ["general_goal_checker"] # "precise_goal_checker"
+    goal_checker_plugins: ["general_goal_checker", "precise_bin_goal_checker"]   # mission selects per goal (/goal_checker_selector)
     controller_plugins: ["FollowPath"]
     path_handler_plugins: ["PathHandler"]
     use_realtime_priority: false
@@ -120,8 +120,11 @@ controller_server:
 
     # Progress checker parameters
     progress_checker:
-      plugin: "nav2_controller::SimpleProgressChecker"
+      # Simple -> Pose (2026-12-05): Simple counts only translation, so turning in place to the goal yaw (a few
+      # cm from the goal) aborted with "Failed to make progress" after 10 s (Isaac run_1796442102 bin_look_0).
+      plugin: "nav2_controller::PoseProgressChecker"
       required_movement_radius: 0.15
+      required_movement_angle: 0.3    # rad: turning this far also counts as progress
       movement_time_allowance: 10.0
     # Goal checker parameters
     #precise_goal_checker:
@@ -135,13 +138,22 @@ controller_server:
       xy_goal_tolerance: 0.12  # diff drive cannot strafe: 0.06 stalled 14-19 cm beside goals; approach_controller does the fine approach
       yaw_goal_tolerance: 0.12
       path_length_tolerance: 0.5
+    precise_bin_goal_checker:
+      # bin look / bin staging goals only (mission_node publishes the name on /goal_checker_selector): a robot that
+      # drifted 8 cm toward the bins while turning must not count as arrived (GPT review 2026-12-07)
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.05
+      yaw_goal_tolerance: 0.12
+      stateful: false
     PathHandler:
       plugin: "nav2_controller::FeasiblePathHandler"
       prune_distance: 1.0
-      enforce_path_inversion: false
-      enforce_path_rotation: false
-      inversion_xy_tolerance: 0.2
-      inversion_yaw_tolerance: 0.4
+      # the lattice plans reverse cusps (allow_reverse_expansion): hand MPPI the path only up to the cusp, so it
+      # cannot short-cut a planned back-up (GPT review 2026-12-07; 0.2 m was too loose for 20 cm back-ups)
+      enforce_path_inversion: true
+      enforce_path_rotation: false   # true did not stop MPPI arcing into the bins (Isaac probe 2026-12-07)
+      inversion_xy_tolerance: 0.05
+      inversion_yaw_tolerance: 0.20
       minimum_rotation_angle: 0.785
       reject_unit_path: false
     FollowPath:
@@ -265,8 +277,8 @@ local_costmap:
       width: 2
       height: 2
       resolution: 0.025
-      footprint: "[[-0.205,-0.16],[0.125,-0.16],[0.125,0.16],[-0.205,0.16]]"
-      plugins: ["voxel_layer", "inflation_layer", "trash_layer"]   # trash after inflation: not inflated
+      footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
+      plugins: ["voxel_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
         # Listed AFTER inflation_layer: trash keeps only an inscribed-radius ring, not the 0.27-0.30 m inflation.
@@ -282,13 +294,30 @@ local_costmap:
         cost_scaling_factor: 5.0    # (2026-12-04): no slope = Navfn hugged the ring edge; 10 still let paths pass
                                     # 21 cm from trash (cost ~84) where the robot could not turn (Isaac run_1796385917)
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
+      bin_layer:
+        # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
+        # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
+        # 16 cm side walls, not the 25 mm front lip: plans ran between the side walls into the bin row and the
+        # robot jammed on a bin corner (Isaac run 23, 2026-12-06).
+        plugin: "factrio_navigation::TrashMarkLayer"
+        enabled: true
+        targets_topic: /mission/bin_marks
+        box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
+                                    # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
+        padding_m: 0.01
+        min_radius_m: 0.10
+        clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
+                                    # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
+        gradient_m: 0.15
+        cost_scaling_factor: 5.0
+        skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 12.0
         # 2026-12-04: 0.27 -> 0.20 -> 0.15 (paths may run closer to walls). Below the footprint's circumscribed radius
         # (0.26 m) MPPI checks the full footprint on every trajectory point instead of its shortcut: still
         # collision-safe, a bit more CPU (it logs an "inflation ... not set sufficiently" warning once).
-        inflation_radius: 0.15
+        inflation_radius: 0.10   # 0.15 -> 0.10 (2026-12-06) with the 285 x 310 footprint: the can-bin pocket (~0.48 m)
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -329,12 +358,12 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      footprint: "[[-0.205,-0.16],[0.125,-0.16],[0.125,0.16],[-0.205,0.16]]"
+      footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
       resolution: 0.05            # 0.025 -> 0.05 (2026-12-04): SmacPlannerLattice needs the primitives' grid (5 cm)
       track_unknown_space: true
       # wall_inflation_layer sees only static_layer (map walls) -> 0.17 m; inflation_layer after obstacle_layer
       # inflates LiDAR obstacles 0.15 m (InflationLayer keeps max(old, new), so walls stay at 0.17 m).
-      plugins: ["static_layer", "wall_inflation_layer", "obstacle_layer", "inflation_layer", "trash_layer"]   # trash after inflation: not inflated
+      plugins: ["static_layer", "wall_inflation_layer", "obstacle_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
         # Listed AFTER inflation_layer: trash keeps only an inscribed-radius ring, not the 0.27-0.30 m inflation.
@@ -350,6 +379,23 @@ global_costmap:
         cost_scaling_factor: 5.0    # (2026-12-04): no slope = Navfn hugged the ring edge; 10 still let paths pass
                                     # 21 cm from trash (cost ~84) where the robot could not turn (Isaac run_1796385917)
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
+      bin_layer:
+        # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
+        # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
+        # 16 cm side walls, not the 25 mm front lip: plans ran between the side walls into the bin row and the
+        # robot jammed on a bin corner (Isaac run 23, 2026-12-06).
+        plugin: "factrio_navigation::TrashMarkLayer"
+        enabled: true
+        targets_topic: /mission/bin_marks
+        box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
+                                    # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
+        padding_m: 0.01
+        min_radius_m: 0.10
+        clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
+                                    # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
+        gradient_m: 0.15
+        cost_scaling_factor: 5.0
+        skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -377,11 +423,11 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 10.0
-        inflation_radius: 0.15        # LiDAR obstacles. 0.45 filled the bin fronts, 0.30 closed the gaps beside trash; 0.20 -> 0.15 (2026-12-04)
+        inflation_radius: 0.10        # LiDAR obstacles. 0.15 -> 0.10 (2026-12-06, can-bin pocket). 0.45 filled the bin fronts, 0.30 closed the gaps beside trash; 0.20 -> 0.15 (2026-12-04)
       wall_inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 10.0
-        inflation_radius: 0.17        # map walls only (2026-12-04)
+        inflation_radius: 0.10        # map walls only; 0.17 -> 0.10 (2026-12-06): planner and MPPI check the full footprint, inflation is cost only
       always_send_full_costmap: true
       introspection_mode: "disabled"
 
@@ -510,7 +556,7 @@ collision_monitor:
       # Fixed points = the costmap footprint, instead of footprint_topic: with footprint_topic the collision
       # monitor cannot be configured a second time ("parameter 'FootprintApproach.points' is not initialized"),
       # so a lifecycle RESET + STARTUP (nav_startup_watchdog_node) always failed on it.
-      points: "[[0.125, 0.16], [0.125, -0.16], [-0.205, -0.16], [-0.205, 0.16]]"
+      points: "[[0.085, 0.155], [0.085, -0.155], [-0.200, -0.155], [-0.200, 0.155]]"
       time_before_collision: 1.2
       simulation_time_step: 0.1
       min_points: 6
@@ -518,14 +564,14 @@ collision_monitor:
       enabled: true
     # Immediate stop when scan points enter the footprint grown by 1 cm (FootprintApproach only slows by
     # prediction; a person stepping in beside the robot or a late Wi-Fi scan needs a hard stop).
-    # Footprint = [-0.205, 0.125] x [-0.16, 0.16]. Only +1 cm: walls are inflated 0.17 m from the robot centre,
+    # Footprint = [-0.200, 0.085] x [-0.155, 0.155]. Only +1 cm: walls are inflated 0.10 m from the robot centre,
     # and a stop also blocks turning in place. Replay of bags full_1807/1813 with scan min_range 0.12:
     # +3 cm in front stopped 0.4% of full_1813 scans (nose 1-3 cm from an obstacle, then it had to turn
     # away: stuck); +1 cm 0%. The remaining 5% in full_1807 = something next to the standing robot.
     PolygonStop:
       type: "polygon"
       action_type: "stop"
-      points: "[[0.135, 0.17], [0.135, -0.17], [-0.215, -0.17], [-0.215, 0.17]]"
+      points: "[[0.095, 0.165], [0.095, -0.165], [-0.210, -0.165], [-0.210, 0.165]]"
       min_points: 4
       visualize: true
       polygon_pub_topic: "polygon_stop"
