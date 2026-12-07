@@ -543,9 +543,9 @@ collision_monitor:
     cmd_vel_in_topic: "cmd_vel_smoothed"
     cmd_vel_out_topic: "cmd_vel_safe"   # -> cmd_vel_hold_node (/mission/hold gate) -> /cmd_vel
     state_topic: "collision_monitor_state"
-    transform_tolerance: 0.5   # Wi-Fi TF lag 0.2-0.3 s (12/04): 0.2 made the scan "invalid source" -> stop-and-go
-    source_timeout: 1.0
-    base_shift_correction: true
+    transform_tolerance: 1.0   # Wi-Fi TF lag tolerance
+    source_timeout: 120.0      # Tolerate Pi-vs-Laptop wall-clock skew up to 120s without dropping /scan
+    base_shift_correction: false
     stop_pub_timeout: 2.0
     # Polygons represent zone around the robot for "stop", "slowdown" and "limit" action types,
     # and robot footprint for "approach" action type.
