@@ -9,14 +9,14 @@
 - `astra_robot` MCP 도구를 최우선으로 사용하며, 필요 시 셸(`docker exec -e ROS_DOMAIN_ID=42 astrav2-experiment ...`, `ros2` CLI, 파이썬 스크립트)을 보조로 사용할 수 있습니다(절대 시뮬레이션 `ROS_DOMAIN_ID=82`로 가정하거나 접속하지 않습니다).
 
 ## `astra_robot` 도구 (10개 직교 도구)
-- `observe()`: **항상 3장의 이미지(`wrist_depth` 손목 깊이 흑백[가까움=밝음·멀음=어두움·무효=검정], `wrist` 손목 RGB, `pi` 3층 전방 RGB)**와 `map`(AMCL)·`odom` 자세, 팔·그리퍼 관절각·손끝 FK(`base_footprint`), 8방향 LiDAR 최소 거리, **Isaac ROS GPU AprilTag (`isaac_ros_apriltag`: `30=can`, `31=pet`, `32=paper` + 3D `point_base_footprint`)** 결과를 반환합니다(모든 주행·팔·그리퍼 도구 종료 후에도 동일하게 3장 반환).
+- `observe()`: **항상 4장의 이미지(`wrist_depth` 손목 깊이 흑백[가까움=밝음·멀음=어두움·무효=검정], `wrist` 손목 RGB, `pi` 3층 전방 RGB, `costmap` Nav2 로컬/전역 코스트맵 탑뷰[빨강=장애물·주황=인플레이션·하늘색=로봇·초록=통·보라=쓰레기])**와 `map`(AMCL)·`odom` 자세, 팔·그리퍼 관절각·손끝 FK(`base_footprint`), 8방향 LiDAR 최소 거리, AprilTag(`30=can`, `31=pet`, `32=paper`), `known_bins`(관측+자동추론 3개 통 좌표), `costmap` 요약을 반환합니다(`navigate_to`, `move_base` 등 주행·조작 도구 종료 후에도 동일하게 `costmap` 포함 반환).
 - `measure_pixel(u, v)`: 손목 D435 16-bit 깊이로 정규화 픽셀 `(u, v)`(0..1, 좌상단 원점)의 3D 표면 좌표(`base_footprint` 및 `map`)와 `object_cluster` (`pose_type`, `dims_m`, 정밀 중심 `center_base_footprint`, `recommended_grasp {x,y,z,pitch}`, `graspable_width_ok`, `approach_needed`, `suggested_move_base`, `pose_warning`)를 반환합니다.
 - `navigate_to(x, y, yaw?, frame?, timeout?)`: **기본 주행 도구 (Nav2 `/navigate_to_pose`)**. `frame="map"`(기본, AMCL 전역 좌표) 또는 `frame="base_footprint"`(로봇 기준 상대 목표)로 장애물 회피·경로 계획·`collision_monitor` 안전 주행을 수행합니다.
 - `move_base(angle?, distance?, speed?, rot_speed?, stop_dist?, ignore_lidar?)`: Nav2 코스트맵 인플레이션 안쪽의 **극근접 최종 정렬·짧은 후진 전용** 직접 `/cmd_vel` 보조 도구(부드러운 가감속 램프 적용, 기본 `speed=0.22 m/s`, `rot_speed=0.95 rad/s`). 일반 경기장 이동은 반드시 `navigate_to`를 우선 사용합니다.
 - `move_arm(preset?, joints?, x?, y?, z?, pitch?, duration?)`: 4-DOF IK + 자가충돌가드 + 최소 저크 궤적(기본 `0.85s`)으로 팔을 이동합니다. `preset="stow"`(접힘), `preset="carry"`(LiDAR 회피 고상 운반 `x=0.10, z=0.30, pitch=0.0`), `joints=[j1,j2,j3,j4]`, 또는 `(x, y, z, pitch?)` 중 하나를 지정합니다.
 - `grasp_at(x, y, z, pitch?, pregrasp_back?, lift_z?)`: 물체 정중앙 `(x, y, z)`에 대해 **cuRobo 20Hz 돔 아치 궤적(`approach_keyframes_sag_rad` + `lift_keyframes_rad`, 실물 중력 처짐 보정 포함)**을 직접 실행해 최대 열림(`0.0192 m`) → 돔 아치 진입 → 닫기(`-0.0084 m`) → 폭 확인(`> -0.0034 m`) → 수직 인양 → 고상 운반 자세(`carry`)까지 한 번에 수행합니다.
 - `set_gripper(position, duration?)`: 그리퍼 폭을 제어합니다(`0.0192` 최대 열림, `-0.0084` 파지 닫힘, `> -0.0034` 파지 유지 기준).
-- `scan_panorama(angles?, stow_after?)`: 베이스를 움직이지 않고 로봇 팔 손목 카메라로 주변 약 290~300° 파노라마 JPEG와 각도별 AprilTag를 촬영합니다. **파노라마만으로 멀거나 가려진 쓰레기·통을 모두 확인하지 못할 수 있으므로 보이지 않는 대상은 직접 경기장을 주행하며 둘러보고 찾습니다.**
+- `scan_panorama(angles?, stow_after?)`: 베이스를 움직이지 않고 로봇 팔 손목 카메라로 주변 약 290~300° 파노라마 JPEG와 각도별 AprilTag를 촬영합니다. **파노라마나 `observe`에서 수거통 태그(30/31/32) 중 2개가 관측되면 나머지 1개 통의 `map` 좌표와 정면 접근 자세(`approach_map`)가 자동 추론·저장되어 `state.known_bins` 및 `search_knowledge(category="bins")`에 영구 기록되므로, 이후 투입 시 저장된 `approach_map`으로 바로 `navigate_to`를 사용합니다.**
 - `stop()`: `/cmd_vel`에 0을 보내 즉시 정지합니다.
 - `search_knowledge(query, category?, xyz?, target_class?, limit?)`: 통합 하이브리드 RAG 검색. 도메인별 규칙(`category: hardware|navigation|bins|grasp|safety|all`)과 **cuRobo 3D 실물 처짐 보정 궤적 DB**(`xyz=[x,y,z]` 또는 `category="trajectory"`, `target_class: can|pet_bottle|paper_pack`)를 함께 조회합니다.
 

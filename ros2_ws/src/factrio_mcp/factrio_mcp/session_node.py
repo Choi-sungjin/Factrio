@@ -10,6 +10,7 @@ import base64
 import json
 import math
 import os
+from pathlib import Path
 import signal
 import sys
 import threading
@@ -25,7 +26,7 @@ import rclpy
 from builtin_interfaces.msg import Duration as BuiltinDuration
 from control_msgs.action import FollowJointTrajectory
 from geometry_msgs.msg import PoseStamped, TwistStamped
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry
 try:
     from nav2_msgs.action import NavigateToPose
 except ImportError:
@@ -316,6 +317,8 @@ class FreeRobot(Node):
         self.odom_wall_t = 0.0
         self.scan = None
         self.joints = {}
+        self.local_costmap = None
+        self.global_costmap = None
 
         sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         rel_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
@@ -330,6 +333,9 @@ class FreeRobot(Node):
         self.create_subscription(Odometry, '/odom', self._on_odom, rel_qos, callback_group=self.group)
         self.create_subscription(LaserScan, '/scan', self._on_scan, sensor_qos, callback_group=self.group)
         self.create_subscription(JointState, '/joint_states', self._on_joints, rel_qos, callback_group=self.group)
+        cm_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(OccupancyGrid, '/local_costmap/costmap', self._on_local_costmap, rel_qos, callback_group=self.group)
+        self.create_subscription(OccupancyGrid, '/global_costmap/costmap', self._on_global_costmap, cm_qos, callback_group=self.group)
         if AprilTagDetectionArray is not None:
             for cam in CAMERAS:
                 self.create_subscription(
@@ -347,10 +353,99 @@ class FreeRobot(Node):
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
         self._active_nav_goal = None
+        self.bin_memory_path = Path('/tmp/factrio_bin_memory.json')
+        self.bin_memory: dict[int, dict] = {}
+        try:
+            if self.bin_memory_path.is_file():
+                raw = json.loads(self.bin_memory_path.read_text(encoding='utf-8'))
+                if isinstance(raw, dict):
+                    self.bin_memory = {int(k): v for k, v in raw.items() if int(k) in TAG_KINDS}
+        except Exception:
+            self.bin_memory = {}
 
     def _set_cam(self, cam, key, msg):
         with self.lock:
             self.cams[cam][key] = msg
+
+    def _on_local_costmap(self, msg):
+        with self.lock:
+            self.local_costmap = msg
+
+    def _on_global_costmap(self, msg):
+        with self.lock:
+            self.global_costmap = msg
+
+    def _render_costmap(self):
+        with self.lock:
+            msg = self.local_costmap or self.global_costmap
+            source = 'local_costmap' if self.local_costmap is not None else ('global_costmap' if self.global_costmap is not None else None)
+        if msg is None or msg.info.width == 0 or msg.info.height == 0:
+            return None, None
+        w, h = int(msg.info.width), int(msg.info.height)
+        res = float(msg.info.resolution)
+        ox = float(msg.info.origin.position.x)
+        oy = float(msg.info.origin.position.y)
+        grid = np.asarray(msg.data, dtype=np.int16).reshape(h, w)
+        # RGB canvas: unknown(-1)=slate, free(0)=light gray, inflated(1..98)=yellow->orange, lethal(>=99)=red
+        img = np.full((h, w, 3), (225, 225, 225), dtype=np.uint8)
+        img[grid < 0] = (55, 60, 70)
+        infl = (grid > 0) & (grid < 99)
+        if np.any(infl):
+            t = np.clip(grid[infl].astype(np.float32) / 98.0, 0.0, 1.0)
+            img[infl, 0] = 255
+            img[infl, 1] = np.round(235.0 - 155.0 * t).astype(np.uint8)
+            img[infl, 2] = np.round(120.0 - 120.0 * t).astype(np.uint8)
+        lethal = grid >= 99
+        img[lethal] = (230, 40, 40)
+
+        # Flip Y so +Y is up in the top-down image
+        img = np.flipud(img)
+        scale = max(2, int(round(240.0 / max(w, h))))
+        canvas = cv2.resize(img, (w * scale, h * scale), interpolation=cv2.INTER_NEAREST)
+
+        def world_to_px(wx: float, wy: float):
+            gx = (wx - ox) / res
+            gy = (wy - oy) / res
+            px = int(round(gx * scale))
+            py = int(round((h - 1 - gy) * scale))
+            return px, py
+
+        frame = msg.header.frame_id or 'odom'
+        pose = self.lookup_pose(frame) or self.lookup_pose('map')
+        robot_cell = None
+        if pose is not None:
+            rx, ry = world_to_px(pose['x'], pose['y'])
+            robot_cell = [int(round((pose['x'] - ox) / res)), int(round((pose['y'] - oy) / res))]
+            if 0 <= rx < canvas.shape[1] and 0 <= ry < canvas.shape[0]:
+                cv2.circle(canvas, (rx, ry), max(4, scale * 2), (0, 220, 255), -1)
+                hx = int(round(rx + math.cos(pose['yaw_rad']) * max(10, scale * 5)))
+                hy = int(round(ry - math.sin(pose['yaw_rad']) * max(10, scale * 5)))
+                cv2.arrowedLine(canvas, (rx, ry), (hx, hy), (0, 120, 255), 2, tipLength=0.35)
+
+        if frame == 'map':
+            for tid, b in self.bin_memory.items():
+                if 'map_xy' in b:
+                    bx, by = world_to_px(b['map_xy'][0], b['map_xy'][1])
+                    if 0 <= bx < canvas.shape[1] and 0 <= by < canvas.shape[0]:
+                        cv2.circle(canvas, (bx, by), max(4, scale * 2), (40, 200, 60), -1)
+                        cv2.putText(canvas, str(tid), (bx + 4, by - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 110, 0), 1, cv2.LINE_AA)
+            for tr in self.trash_registry:
+                if tr.get('status') in ('candidate', 'approaching'):
+                    tx, ty = world_to_px(tr['x'], tr['y'])
+                    if 0 <= tx < canvas.shape[1] and 0 <= ty < canvas.shape[0]:
+                        cv2.circle(canvas, (tx, ty), max(3, scale * 2), (220, 40, 220), -1)
+
+        summary = {
+            'source': source,
+            'frame': frame,
+            'resolution_m': round(res, 4),
+            'size_cells': [w, h],
+            'origin_xy': [round(ox, 3), round(oy, 3)],
+            'robot_cell': robot_cell,
+            'lethal_cells': int(np.sum(lethal)),
+            'free_pct': round(100.0 * float(np.sum(grid == 0)) / float(grid.size), 1),
+        }
+        return encode_jpeg_b64(canvas, quality=80), summary
 
     def _base_xy_to_map(self, bx: float, by: float):
         cur_map = self.lookup_pose('map')
@@ -360,6 +455,138 @@ class FreeRobot(Node):
         mx = cur_map['x'] + bx * math.cos(cyaw) - by * math.sin(cyaw)
         my = cur_map['y'] + bx * math.sin(cyaw) + by * math.cos(cyaw)
         return mx, my
+
+    def _save_bin_memory(self):
+        try:
+            tmp = self.bin_memory_path.with_suffix('.json.tmp')
+            payload = {str(k): v for k, v in sorted(self.bin_memory.items())}
+            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
+            tmp.replace(self.bin_memory_path)
+        except Exception:
+            pass
+
+    def _infer_bins_and_approaches(self, robot_xy=None):
+        obs = {tid: b for tid, b in self.bin_memory.items() if b.get('source') == 'observed' and 'map_xy' in b}
+        if len(obs) >= 2:
+            # All 3 bins sit collinearly & evenly spaced along one wall: 30 (can) - 31 (pet, middle) - 32 (paper)
+            if 30 in obs and 31 in obs and 32 not in obs:
+                p30, p31 = obs[30]['map_xy'], obs[31]['map_xy']
+                d = math.hypot(p31[0] - p30[0], p31[1] - p30[1])
+                if 0.25 <= d <= 0.80:
+                    self.bin_memory[32] = {
+                        'tag_id': 32,
+                        'kind': TAG_KINDS[32],
+                        'map_xy': [round(2.0 * p31[0] - p30[0], 3), round(2.0 * p31[1] - p30[1], 3)],
+                        'source': 'inferred_from_30_31',
+                    }
+            elif 31 in obs and 32 in obs and 30 not in obs:
+                p31, p32 = obs[31]['map_xy'], obs[32]['map_xy']
+                d = math.hypot(p32[0] - p31[0], p32[1] - p31[1])
+                if 0.25 <= d <= 0.80:
+                    self.bin_memory[30] = {
+                        'tag_id': 30,
+                        'kind': TAG_KINDS[30],
+                        'map_xy': [round(2.0 * p31[0] - p32[0], 3), round(2.0 * p31[1] - p32[1], 3)],
+                        'source': 'inferred_from_31_32',
+                    }
+            elif 30 in obs and 32 in obs and 31 not in obs:
+                p30, p32 = obs[30]['map_xy'], obs[32]['map_xy']
+                d = math.hypot(p32[0] - p30[0], p32[1] - p30[1])
+                if 0.60 <= d <= 1.45:
+                    self.bin_memory[31] = {
+                        'tag_id': 31,
+                        'kind': TAG_KINDS[31],
+                        'map_xy': [round(0.5 * (p30[0] + p32[0]), 3), round(0.5 * (p30[1] + p32[1]), 3)],
+                        'source': 'inferred_from_30_32',
+                    }
+        # Compute front approach pose (0.42 m in front of each bin, facing straight into the bin)
+        pts = [(tid, b['map_xy']) for tid, b in sorted(self.bin_memory.items()) if 'map_xy' in b]
+        if len(pts) >= 2:
+            p0, p1 = pts[0][1], pts[-1][1]
+            dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+            norm = math.hypot(dx, dy)
+            if norm > 0.20:
+                tx, ty = dx / norm, dy / norm
+                nx, ny = -ty, tx
+                mid_x = sum(p[0] for _, p in pts) / len(pts)
+                mid_y = sum(p[1] for _, p in pts) / len(pts)
+                ref = robot_xy
+                if ref is None:
+                    for b in obs.values():
+                        if 'robot_xy' in b:
+                            ref = b['robot_xy']
+                            break
+                if ref is not None and ((ref[0] - mid_x) * nx + (ref[1] - mid_y) * ny) < 0.0:
+                    nx, ny = -nx, -ny
+                face_yaw = round(math.atan2(-ny, -nx), 3)
+                for tid, b in self.bin_memory.items():
+                    bx, by = b['map_xy']
+                    b['approach_map'] = {
+                        'x': round(bx + 0.42 * nx, 3),
+                        'y': round(by + 0.42 * ny, 3),
+                        'yaw': face_yaw,
+                    }
+        self._save_bin_memory()
+
+    def _record_tags_to_bin_memory(self, cam: str, tags: list, dep_msg, info_msg):
+        if not tags:
+            return
+        cur_map = self.lookup_pose('map')
+        robot_xy = [round(cur_map['x'], 3), round(cur_map['y'], 3)] if cur_map is not None else None
+        depth = decode_depth_m(dep_msg) if dep_msg is not None else None
+        tf_map = None
+        if dep_msg is not None and info_msg is not None:
+            try:
+                tf = self.buf.lookup_transform('map', dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.15))
+                tf_map = tf_to_matrix(tf)
+            except Exception:
+                tf_map = None
+        updated = False
+        for t in tags:
+            tid = int(t.get('id', -1))
+            if tid not in TAG_KINDS:
+                continue
+            mx = my = None
+            if 'point_base_footprint' in t and len(t['point_base_footprint']) >= 2:
+                mp = self._base_xy_to_map(float(t['point_base_footprint'][0]), float(t['point_base_footprint'][1]))
+                if mp is not None:
+                    mx, my = mp
+            elif depth is not None and info_msg is not None and tf_map is not None and 'u' in t and 'v' in t:
+                h, w = depth.shape
+                px = min(w - 1, max(0, int(round(float(t['u']) * (w - 1)))))
+                py = min(h - 1, max(0, int(round(float(t['v']) * (h - 1)))))
+                win = depth[max(0, py - 6):py + 7, max(0, px - 6):px + 7]
+                valid = win[np.isfinite(win) & (win > 0.15) & (win < 3.5)]
+                if valid.size > 0:
+                    z = float(np.median(valid))
+                    k = np.array(info_msg.k, dtype=float).reshape(3, 3)
+                    xc = (float(t['u']) * (w - 1) - k[0, 2]) / k[0, 0] * z
+                    yc = (float(t['v']) * (h - 1) - k[1, 2]) / k[1, 1] * z
+                    pm = tf_map @ np.array([xc, yc, z, 1.0])
+                    mx, my = float(pm[0]), float(pm[1])
+            if mx is None or my is None:
+                continue
+            prev = self.bin_memory.get(tid)
+            if prev is not None and prev.get('source') == 'observed' and 'map_xy' in prev:
+                # Smooth running average if within 0.35 m; otherwise replace with fresher measurement
+                if math.hypot(mx - prev['map_xy'][0], my - prev['map_xy'][1]) <= 0.35:
+                    mx = 0.6 * prev['map_xy'][0] + 0.4 * mx
+                    my = 0.6 * prev['map_xy'][1] + 0.4 * my
+            entry = {
+                'tag_id': tid,
+                'kind': TAG_KINDS[tid],
+                'map_xy': [round(mx, 3), round(my, 3)],
+                'source': 'observed',
+            }
+            if robot_xy is not None:
+                entry['robot_xy'] = robot_xy
+            self.bin_memory[tid] = entry
+            updated = True
+        if updated:
+            self._infer_bins_and_approaches(robot_xy=robot_xy)
+
+    def _known_bins_summary(self):
+        return {str(tid): {k: v for k, v in b.items() if k != 'robot_xy'} for tid, b in sorted(self.bin_memory.items())}
 
     def _publish_trash_targets(self):
         if self.trash_pub is None or TrashTargets is None or TrashTarget is None:
@@ -575,10 +802,14 @@ class FreeRobot(Node):
             if snap[cam]['rgb'] is not None:
                 rgb = decode_rgb(snap[cam]['rgb'])
                 tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
+                self._record_tags_to_bin_memory(cam, tags[cam], snap[cam]['depth'], snap[cam]['depth_info'] or snap[cam]['rgb_info'])
                 small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
                 images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75)})
             else:
                 tags[cam] = []
+        cm_b64, cm_summary = self._render_costmap()
+        if cm_b64 is not None:
+            images.append({'camera': 'costmap', 'jpeg': cm_b64})
         return {
             'ok': True,
             'message': 'observed',
@@ -589,6 +820,8 @@ class FreeRobot(Node):
                 'joints': self.joint_summary(),
                 'scan_m': self.scan_sectors(),
                 'tags': tags,
+                'known_bins': self._known_bins_summary(),
+                'costmap': cm_summary,
             },
         }
 
@@ -1339,17 +1572,17 @@ class FreeRobot(Node):
         cur_grip = self.joint_summary().get('gripper')
         if cur_grip is None or cur_grip <= 0.0005:
             # Empty closed gripper blocks bottom-center camera view; open automatically (never open if holding an object)
-            self._send_gripper(0.0229, duration=0.50)
+            self._send_gripper(0.0192, duration=0.40)
         # Pitch link5 slightly downward (+0.15 rad -> camera ~38.6 deg down at z~0.38m) so floor from 0.22m to 1.8m is visible without near-field blind spot
         j2, j3, j4 = -0.45, -0.05, 0.65
         tiles = []
         views = []
         for idx, j1 in enumerate(angles):
-            dur = (2.0 if idx == 0 else 1.4) if not self.sim_time else (1.6 if idx == 0 else 1.1)
+            dur = (1.15 if idx == 0 else 0.80) if not self.sim_time else (1.1 if idx == 0 else 0.8)
             ok_step, det_step = self._send_smooth_arm([j1, j2, j3, j4], duration=dur)
             if not ok_step:
                 return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
-            time.sleep(0.45 if not self.sim_time else 0.30)
+            time.sleep(0.35 if not self.sim_time else 0.25)
             if not self.sim_time:
                 with self.lock:
                     prev_msg = self.cams['wrist']['rgb']
@@ -1361,11 +1594,14 @@ class FreeRobot(Node):
                     time.sleep(0.03)
             with self.lock:
                 rgb_msg = self.cams['wrist']['rgb']
+                dep_msg = self.cams['wrist']['depth']
                 info_msg = self.cams['wrist']['rgb_info']
+                dep_info = self.cams['wrist']['depth_info'] or info_msg
             if rgb_msg is None:
                 continue
             rgb = decode_rgb(rgb_msg)
             tags = self._get_tags('wrist', rgb, info_msg)
+            self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
             tile = cv2.resize(rgb, (384, 288), interpolation=cv2.INTER_AREA)
             deg = math.degrees(j1)
             label = f'j1={j1:+.2f}rad ({deg:+.0f}deg)'
@@ -1377,8 +1613,8 @@ class FreeRobot(Node):
             tiles.append(tile)
             views.append({'joint1_rad': round(j1, 3), 'deg': round(deg, 1), 'tags': tags})
         if stow_after:
-            self._send_smooth_arm([0.0, -1.40, 1.10, 0.30], duration=1.8)
-            time.sleep(0.2)
+            self._send_smooth_arm([0.0, -1.40, 1.10, 0.30], duration=1.0)
+            time.sleep(0.15)
         if not tiles:
             return {'ok': False, 'message': 'panorama failed: no wrist camera frames received', 'images': [], 'state': {}}
         pano = np.concatenate(tiles, axis=1)
@@ -1393,6 +1629,7 @@ class FreeRobot(Node):
                 'joints': self.joint_summary(),
                 'scan_m': self.scan_sectors(),
                 'views': views,
+                'known_bins': self._known_bins_summary(),
             },
         }
 

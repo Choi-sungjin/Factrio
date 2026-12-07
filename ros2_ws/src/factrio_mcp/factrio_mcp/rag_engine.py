@@ -35,6 +35,7 @@ PKG_ROOT = _resolve_pkg_root()
 RAG_DIR = PKG_ROOT / "rag"
 DOCS_DIR = RAG_DIR / "docs"
 DOC_DB_PATH = Path("/tmp/factrio_mcp_knowledge.sqlite")
+BIN_MEMORY_PATH = Path("/tmp/factrio_bin_memory.json")
 CUROBO_DB_PATH = RAG_DIR / "store" / "curobo_smooth_arc_rag.sqlite"
 ROOT_DIR = PKG_ROOT
 
@@ -489,6 +490,27 @@ class UnifiedRAG:
     ) -> str:
         limit = max(1, min(int(limit), 6))
         blocks: list[str] = []
+
+        # Live observed + inferred bin map memory (auto-populated by scan_panorama/observe when >=2 tags seen)
+        q_low = (query or "").lower()
+        want_bins = category == "bins" or (
+            category == "all"
+            and any(k in q_low for k in ("bin", "tag", "30", "31", "32", "통", "태그", "수거", "투입"))
+        )
+        if want_bins and BIN_MEMORY_PATH.is_file():
+            try:
+                bm = json.loads(BIN_MEMORY_PATH.read_text(encoding="utf-8"))
+                if isinstance(bm, dict) and bm:
+                    lines = ["[LIVE BIN MEMORY | /tmp/factrio_bin_memory.json]"]
+                    for tid, info in sorted(bm.items()):
+                        ap = info.get("approach_map")
+                        ap_s = f" approach_map=({ap['x']}, {ap['y']}, yaw={ap['yaw']})" if isinstance(ap, dict) else ""
+                        lines.append(
+                            f"- tag {tid} ({info.get('kind')}): map_xy={info.get('map_xy')}{ap_s} [{info.get('source')}]"
+                        )
+                    blocks.append("\n".join(lines))
+            except Exception:
+                pass
 
         if category != "trajectory":
             doc_hits = self.search_docs(query, category=category, limit=limit)
