@@ -1,0 +1,11 @@
+geometry_msgs/PointStamped point
+bool fixed_pitch
+float64 pitch
+---
+bool reachable
+string message
+float64 pitch
+float64[] joints
+geometry_msgs/PoseStamped tool
+float64 base_yaw
+float64 base_forward

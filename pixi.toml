@@ -1,0 +1,23 @@
+[workspace]
+channels = ['https://prefix.dev/robostack-lyrical', 'conda-forge']
+name = "Astra"
+platforms = [{ subdir = "osx-arm64", macos = "14.0" }, "linux-64"]
+version = "0.1.0"
+
+[tasks]
+
+[dependencies]
+ros-lyrical-desktop = ">=0.13.0,<0.14"
+ros-dev-tools = ">=1.0.3,<2"
+ros-lyrical-moveit = ">=2.15.2,<3"
+ros-lyrical-moveit-msgs = ">=2.7.2,<3"
+ros-lyrical-nav2-msgs = ">=1.5.2,<2"
+ros-lyrical-dynamixel-sdk = ">=4.0.3,<5"
+ros-lyrical-xacro = ">=2.1.1,<3"
+ros-lyrical-joint-state-publisher-gui = ">=2.4.2,<3"
+libcurl = "*"
+nlohmann_json = "*"
+pyserial = "*"
+pytest = "*"
+ros-lyrical-slam-toolbox = ">=2.10.0,<3"
+ros-lyrical-navigation2 = ">=1.5.2,<2"

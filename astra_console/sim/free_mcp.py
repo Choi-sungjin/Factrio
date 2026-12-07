@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Autonomous MCP server for physical Astra TurtleBot3 Waffle + OpenManipulator-X robot."""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import threading
+from typing import Any
+
+from knowledge import search as search_knowledge_rag
+
+DEFAULT_SSH_TARGET = os.environ.get('ASTRA_SIM_SSH_TARGET', 'pa12@laptop.local')
+DEFAULT_CONTAINER = os.environ.get('ASTRA_SIM_CONTAINER', 'astrav2-experiment')
+DEFAULT_ROS_DOMAIN_ID = os.environ.get('ASTRA_SIM_ROS_DOMAIN_ID', '42')
+LOCAL_DOCKER = os.environ.get('ASTRA_LOCAL_DOCKER', '0') == '1'
+WALL_TIME = os.environ.get('ASTRA_WALL_TIME', '1') == '1'
+ROS_LOCALHOST_ONLY = os.environ.get('ASTRA_ROS_LOCALHOST_ONLY', '0' if WALL_TIME else '1')
+FASTDDS_FILE = os.environ.get('ASTRA_FASTDDS_FILE', '')
+BACKEND_SCRIPT = '/astra/src/experiments/free_session.py'
+
+TOOLS = [
+    {
+        'name': 'observe',
+        'description': 'Capture 3 fresh images in fixed order: wrist_depth (linear grayscale: bright=close, dark=far, black=invalid), wrist (wrist RGB), and pi (3rd-floor front RGB), plus odom pose, arm/gripper joints + end-effector FK, 8-sector LiDAR ranges, and decoded AprilTags.',
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+    {
+        'name': 'measure_pixel',
+        'description': 'Measure 3D surface point and object_cluster (pose_type upright|lying_or_low, dims_m, center_base_footprint, recommended_grasp {x,y,z,pitch}, graspable_width_ok, approach_needed, suggested_move_base) from wrist D435 16-bit depth at normalized pixel (u, v).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'u': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
+                'v': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
+            },
+            'required': ['u', 'v'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'move_base',
+        'description': 'Move robot base via /cmd_vel: rotate by angle (rad, +left/CCW) and/or drive straight by distance (m, +forward) in one call. Default safe real-robot speeds: speed=0.14 m/s, rot_speed=0.55 rad/s. Stops on LiDAR obstacle closer than stop_dist (default 0.20 m; set ignore_lidar=true or stop_dist=0 only when visually confirmed safe). Returns 3 post-move images + state.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'angle': {'type': 'number', 'minimum': -3.15, 'maximum': 3.15},
+                'distance': {'type': 'number', 'minimum': -2.0, 'maximum': 2.0},
+                'speed': {'type': 'number', 'minimum': 0.03, 'maximum': 0.26},
+                'rot_speed': {'type': 'number', 'minimum': 0.1, 'maximum': 1.80},
+                'stop_dist': {'type': 'number', 'minimum': 0.0, 'maximum': 0.60},
+                'ignore_lidar': {'type': 'boolean'},
+            },
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'move_arm',
+        'description': 'Move arm smoothly (minimum-jerk + self-collision guard) using ONE of: preset ("stow" or "carry"), direct joints [j1,j2,j3,j4] rad, or Cartesian (x, y, z) in base_footprint with optional pitch (rad, +down). Returns 3 post-move images + state.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'preset': {'type': 'string', 'enum': ['stow', 'carry']},
+                'joints': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4},
+                'x': {'type': 'number'},
+                'y': {'type': 'number'},
+                'z': {'type': 'number'},
+                'pitch': {'type': 'number'},
+                'duration': {'type': 'number', 'minimum': 0.25, 'maximum': 6.0},
+            },
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'grasp_at',
+        'description': 'One-shot grasp at object center (x, y, z) in base_footprint with pose-aligned pitch: opens gripper, moves to safe pre-grasp, enters along 8-step Cartesian line, closes gripper, verifies measured jaw width, and lifts into High Carry Tuck if grasped. Returns 3 post-action images + state.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'x': {'type': 'number'},
+                'y': {'type': 'number'},
+                'z': {'type': 'number'},
+                'pitch': {'type': 'number'},
+                'pregrasp_back': {'type': 'number', 'minimum': 0.02, 'maximum': 0.10},
+                'lift_z': {'type': 'number', 'minimum': 0.04, 'maximum': 0.16},
+            },
+            'required': ['x', 'y', 'z'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'set_gripper',
+        'description': 'Set gripper_left_joint position in meters (0.0229 = full open, -0.008 = firm close). Returns measured jaw width + 3 post-action images + state.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'position': {'type': 'number', 'minimum': -0.010, 'maximum': 0.023},
+                'duration': {'type': 'number', 'minimum': 0.2, 'maximum': 3.0},
+            },
+            'required': ['position'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'scan_panorama',
+        'description': 'Sweep wrist camera across surrounding angles (default [+2.2, +1.1, 0.0, -1.1, -2.2] rad) without moving the base, stitch a labeled panorama JPEG, and optionally return to stow.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'angles': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 9},
+                'stow_after': {'type': 'boolean'},
+            },
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'stop',
+        'description': 'Cancel active wheel motion and publish zero velocity immediately. Returns 3 images + state.',
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+    {
+        'name': 'search_knowledge',
+        'description': 'Search local Astra RAG knowledge base for real-robot kinematics, IK reachability, self-collision rules, pose adjustment, and camera+LiDAR navigation.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'query': {'type': 'string'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 5},
+            },
+            'required': ['query'],
+            'additionalProperties': False,
+        },
+    },
+]
+
+
+class Backend:
+    def __init__(self):
+        self.proc = None
+        self.lock = threading.Lock()
+
+    def _ensure(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        flags = '--wall-time' if WALL_TIME else ''
+        inner = (
+            'source /opt/ros/lyrical/setup.bash && '
+            'source /astra/install-exp/setup.bash && '
+            f'exec python3 -u {shlex.quote(BACKEND_SCRIPT)} {flags}'
+        )
+        docker_env = [
+            '-e', f'ROS_DOMAIN_ID={DEFAULT_ROS_DOMAIN_ID}',
+            '-e', f'ROS_LOCALHOST_ONLY={ROS_LOCALHOST_ONLY}',
+            '-e', 'ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET',
+        ]
+        if FASTDDS_FILE:
+            docker_env += ['-e', f'FASTDDS_DEFAULT_PROFILES_FILE={FASTDDS_FILE}']
+        if LOCAL_DOCKER:
+            cmd = ['docker', 'exec', '-i', *docker_env, DEFAULT_CONTAINER, 'bash', '-c', inner]
+        else:
+            env_str = ' '.join(f'{docker_env[i]} {shlex.quote(docker_env[i+1])}' for i in range(0, len(docker_env), 2))
+            remote_cmd = f'docker exec -i {env_str} {shlex.quote(DEFAULT_CONTAINER)} bash -c {shlex.quote(inner)}'
+            cmd = [
+                'ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+                '-o', 'HostKeyAlias=laptop.local', DEFAULT_SSH_TARGET, remote_cmd,
+            ]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr, text=True, bufsize=1)
+
+    def call(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            self._ensure()
+            assert self.proc and self.proc.stdin and self.proc.stdout
+            self.proc.stdin.write(json.dumps(payload) + '\n')
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline()
+            if not line:
+                self.proc = None
+                return {'ok': False, 'message': 'backend closed connection', 'images': [], 'state': {}}
+            return json.loads(line)
+
+
+def send(msg: dict[str, Any]):
+    sys.stdout.write(json.dumps(msg) + '\n')
+    sys.stdout.flush()
+
+
+def main():
+    backend = Backend()
+    for raw in sys.stdin:
+        if not raw.strip():
+            continue
+        req = json.loads(raw)
+        req_id = req.get('id')
+        method = req.get('method')
+        params = req.get('params') or {}
+
+        if method == 'initialize':
+            send({
+                'jsonrpc': '2.0', 'id': req_id,
+                'result': {
+                    'protocolVersion': params.get('protocolVersion', '2024-11-05'),
+                    'capabilities': {'tools': {}},
+                    'serverInfo': {'name': 'astra_robot', 'version': '1.0.0'},
+                },
+            })
+        elif method == 'notifications/initialized':
+            continue
+        elif method == 'tools/list':
+            send({'jsonrpc': '2.0', 'id': req_id, 'result': {'tools': TOOLS}})
+        elif method == 'tools/call':
+            name = params.get('name')
+            args = params.get('arguments') or {}
+            if name == 'search_knowledge':
+                text = search_knowledge_rag(str(args.get('query', '')), int(args.get('limit', 3)))
+                send({'jsonrpc': '2.0', 'id': req_id, 'result': {'content': [{'type': 'text', 'text': text}], 'isError': False}})
+                continue
+            resp = backend.call({'op': name, **args})
+            content: list[dict[str, Any]] = [
+                {'type': 'text', 'text': json.dumps({'ok': resp.get('ok'), 'message': resp.get('message'), 'state': resp.get('state')}, ensure_ascii=False)}
+            ]
+            for img in resp.get('images') or []:
+                content.append({'type': 'text', 'text': f'camera={img["camera"]}'})
+                content.append({'type': 'image', 'data': img['jpeg'], 'mimeType': 'image/jpeg'})
+            send({'jsonrpc': '2.0', 'id': req_id, 'result': {'content': content, 'isError': not resp.get('ok', False)}})
+        elif req_id is not None:
+            send({'jsonrpc': '2.0', 'id': req_id, 'error': {'code': -32601, 'message': f'unknown method {method}'}})
+
+
+if __name__ == '__main__':
+    main()

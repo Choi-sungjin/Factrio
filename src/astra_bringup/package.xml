@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>astra_bringup</name>
+  <version>0.2.0</version>
+  <description>AstraV2 bringup on the Isaac Sim mission map: waffle-rmx52 ros2_control robot, arena map + AMCL or slam_toolbox, Nav2 with velocity smoothing and collision monitoring, cuMotion or MoveIt arm planning, the grasp server and the RTSP camera server and client.</description>
+  <maintainer email="maintainer@localhost.invalid">Astra maintainers</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>astra_camera</exec_depend>
+  <exec_depend>astra_manipulation</exec_depend>
+  <exec_depend>astra_mission</exec_depend>
+  <exec_depend>waffle_bringup</exec_depend>
+  <exec_depend>waffle_description</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>lifecycle_msgs</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>nav2_amcl</exec_depend>
+  <exec_depend>nav2_controller</exec_depend>
+  <exec_depend>nav2_planner</exec_depend>
+  <exec_depend>nav2_smac_planner</exec_depend>
+  <exec_depend>nav2_mppi_controller</exec_depend>
+  <exec_depend>nav2_regulated_pure_pursuit_controller</exec_depend>
+  <exec_depend>nav2_behaviors</exec_depend>
+  <exec_depend>nav2_bt_navigator</exec_depend>
+  <exec_depend>nav2_velocity_smoother</exec_depend>
+  <exec_depend>nav2_collision_monitor</exec_depend>
+  <exec_depend>nav2_lifecycle_manager</exec_depend>
+  <exec_depend>slam_toolbox</exec_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

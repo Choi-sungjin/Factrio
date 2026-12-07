@@ -1,0 +1,287 @@
+{
+  "configById": {
+    "3D!astra_scene": {
+      "cameraState": {
+        "perspective": true,
+        "distance": 2.4,
+        "phi": 52,
+        "thetaOffset": 42,
+        "targetOffset": [0.15, 0.0, 0.12],
+        "target": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "fovy": 45,
+        "near": 0.01,
+        "far": 500
+      },
+      "followMode": "follow-pose",
+      "followTf": "base_footprint",
+      "scene": {
+        "backgroundColor": "#0d1117",
+        "enableStats": false,
+        "labelScaleFactor": 0.85,
+        "transforms": {
+          "editable": false,
+          "enablePreloading": true,
+          "showLabel": false,
+          "axisScale": 0.08,
+          "lineWidth": 0
+        }
+      },
+      "transforms": {
+        "frame:map": { "visible": true },
+        "frame:odom": { "visible": false },
+        "frame:base_footprint": { "visible": true },
+        "frame:end_effector_link": { "visible": true },
+        "frame:pi_camera_factrio_optical_frame": { "visible": false }
+      },
+      "topics": {
+        "/map": {
+          "visible": true,
+          "colorMode": "map",
+          "alpha": 0.85
+        },
+        "/scan": {
+          "visible": true,
+          "colorField": "intensity",
+          "colorMode": "flat",
+          "flatColor": "#00f5d4ff",
+          "pointSize": 6,
+          "pointShape": "circle",
+          "decayTime": 0
+        },
+        "/odom": {
+          "visible": false
+        }
+      },
+      "layers": {
+        "grid!astra_grid": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Arena Grid",
+          "instanceId": "grid!astra_grid",
+          "layerId": "foxglove.Grid",
+          "size": 6,
+          "divisions": 12,
+          "lineWidth": 1,
+          "color": "#26324888",
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0],
+          "order": 1
+        },
+        "urdf!astra_robot": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Waffle + OpenManipulator-X",
+          "instanceId": "urdf!astra_robot",
+          "layerId": "foxglove.Urdf",
+          "sourceType": "topic",
+          "topic": "/robot_description",
+          "displayMode": "visual",
+          "fallbackColor": "#58a6ffff",
+          "order": 2
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.2,
+        "poseEstimateYDeviation": 0.2,
+        "poseEstimateThetaDeviation": 0.2
+      },
+      "imageMode": {}
+    },
+    "Image!pi_cam": {
+      "cameraState": {
+        "distance": 20,
+        "perspective": true,
+        "phi": 60,
+        "target": [0, 0, 0],
+        "targetOffset": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "thetaOffset": 45,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26
+      },
+      "imageMode": {
+        "imageTopic": "/foxglove/pi/compressed",
+        "calibrationTopic": "/pi_camera/camera_info",
+        "synchronize": false,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "rotation": 0
+      },
+      "foxglovePanelTitle": "Pi 3rd-Floor Camera"
+    },
+    "Image!wrist_cam": {
+      "cameraState": {
+        "distance": 20,
+        "perspective": true,
+        "phi": 60,
+        "target": [0, 0, 0],
+        "targetOffset": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "thetaOffset": 45,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26
+      },
+      "imageMode": {
+        "imageTopic": "/foxglove/wrist/compressed",
+        "calibrationTopic": "/camera/color/camera_info",
+        "synchronize": false,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "rotation": 0
+      },
+      "foxglovePanelTitle": "D435 Wrist Camera"
+    },
+    "Plot!arm_joints": {
+      "title": "Arm Joints (rad) & Gripper (m)",
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[0]",
+          "enabled": true,
+          "color": "#58a6ff",
+          "label": "joint1 (yaw)"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[1]",
+          "enabled": true,
+          "color": "#3fb950",
+          "label": "joint2 (shoulder)"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[2]",
+          "enabled": true,
+          "color": "#d29922",
+          "label": "joint3 (elbow)"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[3]",
+          "enabled": true,
+          "color": "#f778ba",
+          "label": "joint4 (wrist)"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[4]",
+          "enabled": true,
+          "color": "#00f5d4",
+          "label": "gripper"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 180,
+      "followingViewWidth": 30
+    },
+    "Plot!base_vel": {
+      "title": "Base Velocity (/cmd_vel & /odom)",
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/cmd_vel.twist.linear.x",
+          "enabled": true,
+          "color": "#00f5d4",
+          "label": "cmd vx (m/s)"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/cmd_vel.twist.angular.z",
+          "enabled": true,
+          "color": "#ff7b72",
+          "label": "cmd wz (rad/s)"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/odom.twist.twist.linear.x",
+          "enabled": true,
+          "color": "#58a6ff",
+          "label": "odom vx (m/s)"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/odom.twist.twist.angular.z",
+          "enabled": true,
+          "color": "#ffa657",
+          "label": "odom wz (rad/s)"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 180,
+      "followingViewWidth": 30
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "row",
+    "first": "3D!astra_scene",
+    "second": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": "Image!pi_cam",
+        "second": "Image!wrist_cam",
+        "splitPercentage": 50
+      },
+      "second": {
+        "direction": "row",
+        "first": "Plot!arm_joints",
+        "second": "Plot!base_vel",
+        "splitPercentage": 52
+      },
+      "splitPercentage": 56
+    },
+    "splitPercentage": 56
+  }
+}

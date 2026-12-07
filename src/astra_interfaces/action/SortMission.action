@@ -1,0 +1,9 @@
+---
+bool success
+uint8 deposited
+string message
+---
+string stage
+string object_id
+string kind
+uint8 deposited

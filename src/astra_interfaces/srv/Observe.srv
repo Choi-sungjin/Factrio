@@ -1,0 +1,11 @@
+geometry_msgs/PoseStamped seed
+geometry_msgs/Vector3[] sizes
+float64[] heights
+bool round_object
+---
+bool success
+string message
+geometry_msgs/PoseStamped pose
+geometry_msgs/Point camera
+float64 residual
+uint32 points

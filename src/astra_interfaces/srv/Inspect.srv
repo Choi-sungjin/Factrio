@@ -1,0 +1,10 @@
+string mode
+geometry_msgs/PointStamped region
+string kind
+int32 tag_id
+---
+bool success
+string message
+string kind
+geometry_msgs/PoseStamped pose
+int32 tag_id

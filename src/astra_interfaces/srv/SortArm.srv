@@ -1,0 +1,7 @@
+string operation
+string object_id
+string bin_id
+geometry_msgs/PoseStamped bin_center
+---
+bool success
+string message

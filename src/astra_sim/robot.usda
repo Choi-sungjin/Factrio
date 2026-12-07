@@ -1,0 +1,363 @@
+#usda 1.0
+(
+    defaultPrim = "factrio"
+    doc = """AstraV2 robot: sim/robot/factrio.usda components with the calibrated waffle-rmx52 geometry, inertia, drives, start pose and sensor settings (waffle-rmx52/model/waffle.urdf, sim/build_robot.py)."""
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "factrio" (
+    prepend references = @../../sim/robot/factrio.usda@
+    variants = {
+        string Physics = "physx"
+    }
+)
+{
+    over "Geometry"
+    {
+        over "base_link"
+        {
+            float physics:mass = 1.3729096
+            point3f physics:centerOfMass = (-0.064, 0, 0.047)
+            float3 physics:diagonalInertia = (0.0087002718, 0.0086195418, 0.014612727)
+            quatf physics:principalAxes = (1, 0, 0, 0)
+            int physxArticulation:solverPositionIterationCount = 8
+            int physxArticulation:solverVelocityIterationCount = 1
+
+            over "wheel_left_link"
+            {
+                double3 xformOp:translate = (0, 0.144, 0.0225)
+
+                over "collision_cylinder"
+                {
+                    double height = 0.002
+                    double radius = 0.0325
+                    float3[] extent = [(-0.0325, -0.0325, -0.001), (0.0325, 0.0325, 0.001)]
+                }
+            }
+
+            over "wheel_right_link"
+            {
+                double3 xformOp:translate = (0, -0.144, 0.0225)
+
+                over "collision_cylinder"
+                {
+                    double height = 0.002
+                    double radius = 0.0325
+                    float3[] extent = [(-0.0325, -0.0325, -0.001), (0.0325, 0.0325, 0.001)]
+                }
+            }
+
+            over "imu_link"
+            {
+                double3 xformOp:translate = (0.0108, 0, 0.0582)
+            }
+
+            over "base_scan"
+            {
+                double3 xformOp:translate = (-0.0212, 0, 0.128)
+                quatd xformOp:orient = (0.999846873, 0, 0, 0.017499107)
+            }
+
+            over "pi_camera_link"
+            {
+                over "pi_camera_optical_frame"
+                {
+                    over "pi_camera"
+                    {
+                        custom string[] ros:topics = ["/astra/source/pi/rgb/image_raw", "/astra/source/pi/depth/image_raw"]
+                        custom token[] ros:encodings = ["rgb8", "16UC1"]
+                        custom string[] ros:frame_ids = ["pi_camera_factrio_optical_frame", "pi_camera_factrio_optical_frame"]
+                        custom int2 ros:resolution = (640, 480)
+                        custom float ros:rate = 30
+                    }
+                }
+            }
+
+            over "link1"
+            {
+                float physics:mass = 0.082
+                point3f physics:centerOfMass = (0.00031, 0, 0.01794)
+                float3 physics:diagonalInertia = (1.3032e-05, 2.2889e-05, 2.0203e-05)
+                quatf physics:principalAxes = (1, 0, 0, 0)
+
+                over "link2"
+                {
+                    float physics:mass = 0.0845
+                    point3f physics:centerOfMass = (0, 0.00069, 0.04719)
+                    float3 physics:diagonalInertia = (2.5273e-05, 2.2051e-05, 1.3859e-05)
+                    quatf physics:principalAxes = (1, 0, 0, 0)
+
+                    over "link3"
+                    {
+                        float physics:mass = 0.1116
+                        point3f physics:centerOfMass = (0.00958, 0.00052, 0.11128)
+                        float3 physics:diagonalInertia = (0.00013486, 0.00014299, 3.1536e-05)
+                        quatf physics:principalAxes = (1, 0, 0, 0)
+
+                        over "link4"
+                        {
+                            float physics:mass = 0.1043
+                            point3f physics:centerOfMass = (0.09924, 0.00056, 0)
+                            float3 physics:diagonalInertia = (1.7216e-05, 0.00010144, 0.00010632)
+                            quatf physics:principalAxes = (1, 0, 0, 0)
+
+                            over "link5"
+                            {
+                                float physics:mass = 0.1792
+                                point3f physics:centerOfMass = (0.0242, 0, 0.0089)
+                                float3 physics:diagonalInertia = (0.00011693, 8.7567e-05, 0.00011257)
+                                quatf physics:principalAxes = (1, 0, 0, 0)
+
+                                over "gripper_left_link"
+                                {
+                                    float physics:mass = 0.0221
+                                    point3f physics:centerOfMass = (0.01926, -0.00431, 0.00001)
+                                    float3 physics:diagonalInertia = (5.285942e-06, 1.0751004e-05, 1.3810254e-05)
+                                    quatf physics:principalAxes = (0.7066808, 0.7067798, -0.02275892, -0.023379672)
+
+                                    over "visual_gripper_left_palm" (
+                                        active = false
+                                    )
+                                    {
+                                    }
+
+                                    over "collision_gripper_left_palm" (
+                                        active = false
+                                    )
+                                    {
+                                    }
+
+                                    def "finger_left_printed_visual" (
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_printed_visual>
+                                    )
+                                    {
+                                    }
+
+                                    def "finger_left_pad_visual" (
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_pad_visual>
+                                    )
+                                    {
+                                    }
+
+                                    def "finger_left_collision" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_collision>
+                                    )
+                                    {
+                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
+                                    }
+
+                                    def "finger_left_root_a_collision" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_root_a_collision>
+                                    )
+                                    {
+                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
+                                    }
+
+                                    def "finger_left_root_b_collision" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_root_b_collision>
+                                    )
+                                    {
+                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
+                                    }
+                                }
+
+                                over "gripper_right_link"
+                                {
+                                    float physics:mass = 0.0221
+                                    point3f physics:centerOfMass = (0.01926, 0.00431, -0.00001)
+                                    float3 physics:diagonalInertia = (5.285942e-06, 1.0751004e-05, 1.3810254e-05)
+                                    quatf physics:principalAxes = (0.7066808, 0.7067798, 0.02275892, 0.023379672)
+
+                                    over "visual_gripper_right_palm" (
+                                        active = false
+                                    )
+                                    {
+                                    }
+
+                                    over "collision_gripper_right_palm" (
+                                        active = false
+                                    )
+                                    {
+                                    }
+
+                                    def "finger_right_printed_visual" (
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_printed_visual>
+                                    )
+                                    {
+                                    }
+
+                                    def "finger_right_pad_visual" (
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_pad_visual>
+                                    )
+                                    {
+                                    }
+
+                                    def "finger_right_collision" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_collision>
+                                    )
+                                    {
+                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
+                                    }
+
+                                    def "finger_right_root_a_collision" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_root_a_collision>
+                                    )
+                                    {
+                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
+                                    }
+
+                                    def "finger_right_root_b_collision" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_root_b_collision>
+                                    )
+                                    {
+                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
+                                    }
+                                }
+
+                                over "end_effector_link"
+                                {
+                                    over "visual_box"
+                                    {
+                                        token visibility = "invisible"
+                                    }
+                                }
+
+                                over "wrist_bracket"
+                                {
+                                    float physics:mass = 0.009
+                                    point3f physics:centerOfMass = (0.02709, 0, 0.06081)
+                                    float3 physics:diagonalInertia = (4.763e-06, 2.649e-06, 2.771e-06)
+                                    quatf physics:principalAxes = (1, 0, 0, 0)
+
+                                    over "camera_bottom_screw_frame"
+                                    {
+                                        over "camera_link"
+                                        {
+                                            over "camera_color_frame"
+                                            {
+                                                over "camera_color_optical_frame"
+                                                {
+                                                    over "d435_color"
+                                                    {
+                                                        float focalLength = 19.851261
+                                                        float horizontalAperture = 20.955
+                                                        float verticalAperture = 15.725847
+                                                        float horizontalApertureOffset = -0.11066859
+                                                        float verticalApertureOffset = 0.02391639
+                                                        float2 clippingRange = (0.1, 10)
+                                                        custom string[] ros:topics = ["/astra/source/d435/rgb/image_raw", "/astra/source/d435/depth/image_raw"]
+                                                        custom token[] ros:encodings = ["rgb8", "16UC1"]
+                                                        custom string[] ros:frame_ids = ["camera_color_optical_frame", "camera_color_optical_frame"]
+                                                        custom int2 ros:resolution = (640, 480)
+                                                        custom float ros:rate = 30
+                                                        custom float ros:latency_s = 0.083
+                                                        custom float noise:depth_k_per_m = 0.0041558442
+                                                    }
+                                                }
+                                            }
+
+                                            over "camera_depth_frame"
+                                            {
+                                                over "camera_depth_optical_frame"
+                                                {
+                                                    over "d435_depth" (
+                                                        active = false
+                                                    )
+                                                    {
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    over "Physics"
+    {
+        over "wheel_left_joint"
+        {
+            point3f physics:localPos0 = (0, 0.144, 0.0225)
+            float drive:angular:physics:damping = 0.000715585
+            float drive:angular:physics:maxForce = 3
+            float physxJoint:maxJointVelocity = 462
+            float physxJoint:armature = 0.002
+        }
+
+        over "wheel_right_joint"
+        {
+            point3f physics:localPos0 = (0, -0.144, 0.0225)
+            float drive:angular:physics:damping = 0.000715585
+            float drive:angular:physics:maxForce = 3
+            float physxJoint:maxJointVelocity = 462
+            float physxJoint:armature = 0.002
+        }
+
+        over "scan_joint"
+        {
+            point3f physics:localPos0 = (-0.0212, 0, 0.128)
+            quatf physics:localRot0 = (0.999846873, 0, 0, 0.017499107)
+        }
+
+        over "joint1"
+        {
+            float physics:lowerLimit = -162
+            float physics:upperLimit = 162
+            float drive:angular:physics:targetPosition = 0.00013
+            float state:angular:physics:position = 0.00013
+        }
+
+        over "joint2"
+        {
+            float physics:lowerLimit = -120.321137
+            float physics:upperLimit = 90
+            float drive:angular:physics:targetPosition = -95.49847
+            float state:angular:physics:position = -95.49847
+        }
+
+        over "joint3"
+        {
+            float physics:lowerLimit = -54
+            float physics:upperLimit = 88.808458
+            float drive:angular:physics:targetPosition = 67.49233
+            float state:angular:physics:position = 67.49233
+        }
+
+        over "joint4"
+        {
+            float physics:lowerLimit = -85.943669
+            float physics:upperLimit = 117
+            float drive:angular:physics:targetPosition = 40.44737
+            float state:angular:physics:position = 40.44737
+        }
+
+        over "gripper_left_joint"
+        {
+            float physics:lowerLimit = -0.0063
+            float physics:upperLimit = 0.0229
+            float drive:linear:physics:maxForce = 15.8172
+            float drive:linear:physics:targetPosition = -0.00184
+            float state:linear:physics:position = -0.00184
+        }
+
+        over "gripper_right_joint"
+        {
+            float physics:lowerLimit = -0.0063
+            float physics:upperLimit = 0.0229
+            float state:linear:physics:position = -0.00184
+        }
+    }
+}

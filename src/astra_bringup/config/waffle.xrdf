@@ -1,0 +1,100 @@
+format: xrdf
+format_version: 1.0
+
+default_joint_positions:
+  joint1: 0.0
+  joint2: -1.7191
+  joint3: 1.2303
+  joint4: 0.7583
+
+cspace:
+  joint_names: [joint1, joint2, joint3, joint4]
+  acceleration_limits: [3.0, 3.0, 3.0, 3.0]
+  jerk_limits: [30.0, 30.0, 30.0, 30.0]
+
+tool_frames: [end_effector_link]
+
+collision:
+  geometry: waffle_spheres
+  buffer_distance:
+    link5: 0.005
+    gripper_left_link: 0.004
+    gripper_right_link: 0.004
+    camera_link: 0.005
+
+self_collision:
+  geometry: waffle_spheres
+  buffer_distance:
+    link4: 0.002
+    link5: 0.002
+  ignore:
+    base_link: [link1, link2, base_scan, pi_camera_link]
+    base_scan: [link1, link2, pi_camera_link]
+    pi_camera_link: [link1]
+    link1: [link2, link3]
+    link2: [link3]
+    link3: [link4, link5]
+    link4: [link5, gripper_left_link, gripper_right_link]
+    link5: [gripper_left_link, gripper_right_link, wrist_bracket, camera_link]
+    wrist_bracket: [camera_link, gripper_left_link, gripper_right_link]
+    camera_link: [gripper_left_link, gripper_right_link]
+    gripper_left_link: [gripper_right_link]
+
+geometry:
+  waffle_spheres:
+    spheres:
+      base_link:
+        - {center: [-0.155, -0.085, 0.05], radius: 0.045}
+        - {center: [-0.155, 0.0, 0.05], radius: 0.045}
+        - {center: [-0.155, 0.085, 0.05], radius: 0.045}
+        - {center: [-0.1, -0.085, 0.05], radius: 0.045}
+        - {center: [-0.1, 0.0, 0.05], radius: 0.045}
+        - {center: [-0.1, 0.085, 0.05], radius: 0.045}
+        - {center: [-0.045, -0.085, 0.05], radius: 0.045}
+        - {center: [-0.045, 0.0, 0.05], radius: 0.045}
+        - {center: [-0.045, 0.085, 0.05], radius: 0.045}
+        - {center: [0.02, -0.085, 0.05], radius: 0.045}
+        - {center: [0.02, 0.0, 0.05], radius: 0.045}
+        - {center: [0.02, 0.085, 0.05], radius: 0.045}
+        - {center: [0.076, 0.0, 0.072], radius: 0.018}
+      base_scan:
+        - {center: [0.0, 0.0, -0.01], radius: 0.028}
+      pi_camera_link:
+        - {center: [0.005, 0.011, 0.005], radius: 0.015}
+      link1:
+        - {center: [0.0, 0.0, 0.02], radius: 0.025}
+      link2:
+        - {center: [0.0, 0.0, 0.02], radius: 0.024}
+        - {center: [0.0, 0.0, 0.045], radius: 0.024}
+      link3:
+        - {center: [0.0, 0.0, 0.0], radius: 0.024}
+        - {center: [0.005, 0.0, 0.03], radius: 0.022}
+        - {center: [0.01, 0.0, 0.055], radius: 0.022}
+        - {center: [0.015, 0.0, 0.08], radius: 0.022}
+        - {center: [0.02, 0.0, 0.105], radius: 0.022}
+        - {center: [0.024, 0.0, 0.128], radius: 0.024}
+      link4:
+        - {center: [0.03, 0.0, 0.0], radius: 0.022}
+        - {center: [0.06, 0.0, 0.0], radius: 0.022}
+        - {center: [0.09, 0.0, 0.0], radius: 0.022}
+        - {center: [0.12, 0.0, 0.0], radius: 0.022}
+      link5:
+        - {center: [0.0, 0.0, 0.0], radius: 0.024}
+        - {center: [0.03, 0.0, 0.0], radius: 0.024}
+        - {center: [0.06, 0.0, 0.0], radius: 0.024}
+      gripper_left_link:
+        - {center: [0.012, -0.002, 0.0], radius: 0.015}
+        - {center: [0.028, -0.0012, 0.0], radius: 0.01}
+        - {center: [0.044, -0.0012, 0.0], radius: 0.01}
+        - {center: [0.058, -0.0012, 0.0], radius: 0.01}
+      gripper_right_link:
+        - {center: [0.012, 0.002, 0.0], radius: 0.015}
+        - {center: [0.028, 0.0012, 0.0], radius: 0.01}
+        - {center: [0.044, 0.0012, 0.0], radius: 0.01}
+        - {center: [0.058, 0.0012, 0.0], radius: 0.01}
+      wrist_bracket:
+        - {center: [0.027, 0.0, 0.055], radius: 0.02}
+      camera_link:
+        - {center: [-0.008, -0.05, 0.0], radius: 0.017}
+        - {center: [-0.008, -0.0175, 0.0], radius: 0.017}
+        - {center: [-0.008, 0.015, 0.0], radius: 0.017}

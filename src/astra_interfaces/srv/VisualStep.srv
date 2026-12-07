@@ -1,0 +1,10 @@
+string action
+string kind
+geometry_msgs/PointStamped point
+float64 turn
+float64 distance
+---
+bool success
+string message
+string holding
+uint8 deposited
