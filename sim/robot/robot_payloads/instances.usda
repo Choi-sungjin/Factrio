@@ -1,0 +1,693 @@
+#usda 1.0
+(
+    customLayerData = {
+        string creator = "URDF USD Converter v0.3.2"
+    }
+    endTimeCode = 1000000
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    startTimeCode = 0
+    upAxis = "Z"
+)
+
+def Scope "Instances"
+{
+    def Xform "chassis_visual" (
+        prepend references = @./geometries.usd@</Geometries/chassis_visual>
+    )
+    {
+        over "chassis_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/chassis_visual/VisualMaterials/light_black>
+            custom string urdf:name = "chassis_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "light_black" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/light_black>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "lidar_visual" (
+        prepend references = @./geometries.usd@</Geometries/lidar_visual>
+    )
+    {
+        over "lidar_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/lidar_visual/VisualMaterials/rubber_black>
+            custom string urdf:name = "lidar_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rubber_black" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rubber_black>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link1_servo_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link1_servo_visual>
+    )
+    {
+        over "arm_link1_servo_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link1_servo_visual/VisualMaterials/rmx_servo>
+            custom string urdf:name = "arm_link1_servo_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_servo" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_servo>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "pi_camera_visual" (
+        prepend references = @./geometries.usd@</Geometries/pi_camera_visual>
+    )
+    {
+        over "pi_camera_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/pi_camera_visual/VisualMaterials/light_black>
+            custom string urdf:name = "pi_camera_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "light_black" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/light_black>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "pi_camera_visual_1" (
+        prepend references = @./geometries.usd@</Geometries/pi_camera_visual>
+    )
+    {
+        over "pi_camera_visual" (
+            apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "wheel_left_visual" (
+        prepend references = @./geometries.usd@</Geometries/wheel_left_visual>
+    )
+    {
+        over "wheel_left_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/wheel_left_visual/VisualMaterials/rubber_black>
+            custom string urdf:name = "wheel_left_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rubber_black" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rubber_black>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "wheel_right_visual" (
+        prepend references = @./geometries.usd@</Geometries/wheel_right_visual>
+    )
+    {
+        over "wheel_right_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/wheel_right_visual/VisualMaterials/rubber_black>
+            custom string urdf:name = "wheel_right_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rubber_black" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rubber_black>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link2_servo_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link2_servo_visual>
+    )
+    {
+        over "arm_link2_servo_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link2_servo_visual/VisualMaterials/rmx_servo>
+            custom string urdf:name = "arm_link2_servo_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_servo" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_servo>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link2_frame_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link2_frame_visual>
+    )
+    {
+        over "arm_link2_frame_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link2_frame_visual/VisualMaterials/rmx_frame>
+            custom string urdf:name = "arm_link2_frame_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_frame" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_frame>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link3_servo_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link3_servo_visual>
+    )
+    {
+        over "arm_link3_servo_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link3_servo_visual/VisualMaterials/rmx_servo>
+            custom string urdf:name = "arm_link3_servo_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_servo" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_servo>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link3_frame_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link3_frame_visual>
+    )
+    {
+        over "arm_link3_frame_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link3_frame_visual/VisualMaterials/rmx_frame>
+            custom string urdf:name = "arm_link3_frame_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_frame" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_frame>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link3_printed_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link3_printed_visual>
+    )
+    {
+        over "arm_link3_printed_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link3_printed_visual/VisualMaterials/rmx_printed>
+            custom string urdf:name = "arm_link3_printed_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_printed" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_printed>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link4_servo_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link4_servo_visual>
+    )
+    {
+        over "arm_link4_servo_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link4_servo_visual/VisualMaterials/rmx_servo>
+            custom string urdf:name = "arm_link4_servo_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_servo" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_servo>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link4_frame_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link4_frame_visual>
+    )
+    {
+        over "arm_link4_frame_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link4_frame_visual/VisualMaterials/rmx_frame>
+            custom string urdf:name = "arm_link4_frame_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_frame" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_frame>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link4_printed_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link4_printed_visual>
+    )
+    {
+        over "arm_link4_printed_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link4_printed_visual/VisualMaterials/rmx_printed>
+            custom string urdf:name = "arm_link4_printed_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_printed" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_printed>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link5_servo_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link5_servo_visual>
+    )
+    {
+        over "arm_link5_servo_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link5_servo_visual/VisualMaterials/rmx_servo>
+            custom string urdf:name = "arm_link5_servo_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_servo" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_servo>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link5_frame_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link5_frame_visual>
+    )
+    {
+        over "arm_link5_frame_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link5_frame_visual/VisualMaterials/rmx_frame>
+            custom string urdf:name = "arm_link5_frame_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_frame" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_frame>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link5_printed_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link5_printed_visual>
+    )
+    {
+        over "arm_link5_printed_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link5_printed_visual/VisualMaterials/rmx_printed>
+            custom string urdf:name = "arm_link5_printed_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_printed" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_printed>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link5_screw_visual" (
+        prepend references = @./geometries.usd@</Geometries/arm_link5_screw_visual>
+    )
+    {
+        over "arm_link5_screw_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/arm_link5_screw_visual/VisualMaterials/rmx_screw>
+            custom string urdf:name = "arm_link5_screw_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_screw" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_screw>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "wrist_bracket_visual" (
+        prepend references = @./geometries.usd@</Geometries/wrist_bracket_visual>
+    )
+    {
+        over "wrist_bracket_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/wrist_bracket_visual/VisualMaterials/mount_white>
+            custom string urdf:name = "wrist_bracket_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "mount_white" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/mount_white>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "wrist_bracket_visual_1" (
+        prepend references = @./geometries.usd@</Geometries/wrist_bracket_visual>
+    )
+    {
+        over "wrist_bracket_visual" (
+            apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "wrist_bracket_fasteners_visual" (
+        prepend references = @./geometries.usd@</Geometries/wrist_bracket_fasteners_visual>
+    )
+    {
+        over "wrist_bracket_fasteners_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/wrist_bracket_fasteners_visual/VisualMaterials/steel>
+            custom string urdf:name = "wrist_bracket_fasteners_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "steel" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_screw>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "d435_visual" (
+        prepend references = @./geometries.usd@</Geometries/d435_visual>
+    )
+    {
+        over "d435_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/d435_visual/VisualMaterials/aluminum>
+            custom string urdf:name = "d435_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "aluminum" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/aluminum>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "finger_left_printed_visual" (
+        prepend references = @./geometries.usd@</Geometries/finger_left_printed_visual>
+    )
+    {
+        over "finger_left_printed_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/finger_left_printed_visual/VisualMaterials/rmx_printed>
+            custom string urdf:name = "finger_left_printed_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_printed" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_printed>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "finger_left_pad_visual" (
+        prepend references = @./geometries.usd@</Geometries/finger_left_pad_visual>
+    )
+    {
+        over "finger_left_pad_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/finger_left_pad_visual/VisualMaterials/rmx_pad>
+            custom string urdf:name = "finger_left_pad_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_pad" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_pad>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "finger_right_printed_visual" (
+        prepend references = @./geometries.usd@</Geometries/finger_right_printed_visual>
+    )
+    {
+        over "finger_right_printed_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/finger_right_printed_visual/VisualMaterials/rmx_printed>
+            custom string urdf:name = "finger_right_printed_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_printed" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_printed>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "finger_right_pad_visual" (
+        prepend references = @./geometries.usd@</Geometries/finger_right_pad_visual>
+    )
+    {
+        over "finger_right_pad_visual" (
+            apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/finger_right_pad_visual/VisualMaterials/rmx_pad>
+            custom string urdf:name = "finger_right_pad_visual"
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "rmx_pad" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/rmx_pad>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "arm_link5_collision" (
+        prepend references = @./geometries.usd@</Geometries/arm_link5_collision>
+    )
+    {
+        over "arm_link5_collision" (
+            apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "arm_link4_collision" (
+        prepend references = @./geometries.usd@</Geometries/arm_link4_collision>
+    )
+    {
+        over "arm_link4_collision" (
+            apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "arm_link3_collision" (
+        prepend references = @./geometries.usd@</Geometries/arm_link3_collision>
+    )
+    {
+        over "arm_link3_collision" (
+            apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "arm_link2_collision" (
+        prepend references = @./geometries.usd@</Geometries/arm_link2_collision>
+    )
+    {
+        over "arm_link2_collision" (
+            apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+}
+

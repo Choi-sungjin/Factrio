@@ -1,0 +1,144 @@
+#usda 1.0
+(
+    defaultPrim = "factrio"
+    doc = """Factrio sensors: cameras under their URDF optical frames (ROS optical convention), RTX lidar under base_scan, IMU under imu_link"""
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+over "factrio"
+{
+    over "Geometry"
+    {
+        over "base_link"
+        {
+            over "link1"
+            {
+                over "link2"
+                {
+                    over "link3"
+                    {
+                        over "link4"
+                        {
+                            over "link5"
+                            {
+                                over "wrist_bracket"
+                                {
+                                    over "camera_bottom_screw_frame"
+                                    {
+                                        over "camera_link"
+                                        {
+                                            over "camera_color_frame"
+                                            {
+                                                over "camera_color_optical_frame"
+                                                {
+                                                    def Camera "d435_color"
+                                                    {
+                                                        float2 clippingRange = (0.01, 100)
+                                                        float focalLength = 19.8450398
+                                                        float horizontalAperture = 20.955
+                                                        float verticalAperture = 15.71625
+                                                        token projection = "perspective"
+                                                        custom string[] ros:frame_ids = ["camera_color_optical_frame"]
+                                                        custom int2 ros:resolution = (640, 480)
+                                                        custom string[] ros:topics = ["/camera/color/image_raw"]
+                                                        custom token[] ros:encodings = ["rgb8"]
+                                                        float xformOp:rotateX = 180
+                                                        uniform token[] xformOpOrder = ["xformOp:rotateX"]
+                                                    }
+                                                }
+                                            }
+
+                                            over "camera_depth_frame"
+                                            {
+                                                over "camera_depth_optical_frame"
+                                                {
+                                                    def Camera "d435_depth"
+                                                    {
+                                                        float2 clippingRange = (0.105, 10)
+                                                        float focalLength = 12.6057422
+                                                        float horizontalAperture = 20.955
+                                                        float verticalAperture = 15.71625
+                                                        token projection = "perspective"
+                                                        custom string[] ros:frame_ids = ["camera_depth_optical_frame"]
+                                                        custom int2 ros:resolution = (640, 480)
+                                                        custom string[] ros:topics = ["/camera/depth/image_rect_raw"]
+                                                        custom token[] ros:encodings = ["16UC1"]
+                                                        float xformOp:rotateX = 180
+                                                        uniform token[] xformOpOrder = ["xformOp:rotateX"]
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            over "pi_camera_link"
+            {
+                over "pi_camera_optical_frame"
+                {
+                    def Camera "pi_camera"
+                    {
+                        float2 clippingRange = (0.01, 100)
+                        float focalLength = 17.3408101
+                        float horizontalAperture = 20.955
+                        float verticalAperture = 15.71625
+                        token projection = "perspective"
+                        custom string[] ros:frame_ids = ["pi_camera_optical_frame"]
+                        custom int2 ros:resolution = (640, 480)
+                        custom string[] ros:topics = ["/pi_camera/image_raw"]
+                        custom token[] ros:encodings = ["rgb8"]
+                        float xformOp:rotateX = 180
+                        uniform token[] xformOpOrder = ["xformOp:rotateX"]
+                    }
+                }
+            }
+
+            over "base_scan"
+            {
+                def OmniLidar "lidar" (
+                    prepend apiSchemas = ["OmniSensorGenericLidarCoreAPI", "OmniSensorGenericLidarCoreEmitterStateAPI:s001"]
+                )
+                {
+                    bool omni:sensor:Core:accumulateOutputs = 1
+                    float omni:sensor:Core:azimuthErrorStd = 0
+                    float[] omni:sensor:Core:emitterState:s001:azimuthDeg = [0]
+                    uint[] omni:sensor:Core:emitterState:s001:channelId = [1]
+                    float[] omni:sensor:Core:emitterState:s001:elevationDeg = [0]
+                    uint[] omni:sensor:Core:emitterState:s001:fireTimeNs = [0]
+                    float omni:sensor:Core:farRangeM = 12
+                    uint omni:sensor:Core:maxReturns = 1
+                    float omni:sensor:Core:nearRangeM = 0.1
+                    uint omni:sensor:Core:numberOfChannels = 1
+                    uint omni:sensor:Core:numberOfEmitters = 1
+                    uint omni:sensor:Core:patternFiringRateHz = 4000
+                    float omni:sensor:Core:rangeAccuracyM = 0.003
+                    uint omni:sensor:Core:rangeCount = 1
+                    float[] omni:sensor:Core:rangesMaxM = [12]
+                    float[] omni:sensor:Core:rangesMinM = [0.1]
+                    uint omni:sensor:Core:scanRateBaseHz = 10
+                    token omni:sensor:Core:scanType = "ROTARY"
+                    float omni:sensor:tickRate = 10
+                    custom string[] ros:topics = ["/scan"]
+                }
+            }
+
+            over "imu_link"
+            {
+                def IsaacImuSensor "imu"
+                {
+                    custom float noise:accel_bias_g = 0.0025
+                    custom float noise:accel_std_g = 0.0016263456
+                    custom float noise:gyro_bias_dps = 1.66666667
+                    custom float noise:gyro_std_dps = 0.107121426
+                }
+            }
+        }
+    }
+}
