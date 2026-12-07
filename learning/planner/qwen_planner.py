@@ -46,11 +46,14 @@ class Client:
         return dict(status='ok', action=out['action'], latency=time.monotonic() - t0, usage=None,
                     reasoning_summary='', scores=out.get('scores'))
 
-    def brain(self, inp, think=True):
-        """학생 두뇌 한 턴: → {action, latency, scores}"""
+    def brain(self, inp, think=True, allowed=None):
+        """학생 두뇌 한 턴: → {action, latency, scores}. allowed: 고를 수 있는 do 목록(없으면 전부)"""
         t0 = time.monotonic()
+        req = dict(mode='brain', inp=inp, think=think)
+        if allowed:
+            req['allowed'] = list(allowed)
         with self.lock:
-            self.p.stdin.write(json.dumps(dict(mode='brain', inp=inp, think=think), ensure_ascii=False) + '\n')
+            self.p.stdin.write(json.dumps(req, ensure_ascii=False) + '\n')
             self.p.stdin.flush()
             out = json.loads(self.p.stdout.readline())
         out['latency'] = time.monotonic() - t0
