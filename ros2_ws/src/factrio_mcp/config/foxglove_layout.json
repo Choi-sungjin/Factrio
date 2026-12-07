@@ -13,8 +13,8 @@
         "near": 0.01,
         "far": 500
       },
-      "followMode": "follow-position",
-      "followTf": "base_footprint",
+      "followMode": "follow-none",
+      "followTf": "map",
       "scene": {
         "backgroundColor": "#0b0f17",
         "enableStats": false,
