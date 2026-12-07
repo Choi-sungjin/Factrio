@@ -1318,6 +1318,37 @@ class FreeRobot(Node):
         res['message'] = 'stopped'
         return res
 
+    def _force_move_base_toward_map(self, gx: float, gy: float, gyaw: float, yaw_requested: bool = False):
+        """Force direct /cmd_vel move_base recovery when Nav2 navigate_to fails/aborts/rejects."""
+        cur = self.lookup_pose('map')
+        if cur is None:
+            return False, 'fallback skipped (map TF unavailable)', {}
+        steps = []
+        dx, dy = gx - cur['x'], gy - cur['y']
+        dist = math.hypot(dx, dy)
+        if dist > 0.08:
+            ang = wrap(math.atan2(dy, dx) - cur['yaw_rad'])
+            if abs(ang) > 0.08:
+                _, rmsg = self._wheel_rotate(ang, speed=0.55, stop_dist=0.10, ignore_lidar=False)
+                steps.append(f'rot({ang:+.2f})->{rmsg}')
+            step_d = min(dist, 0.85)
+            d_ok, dmsg = self._wheel_drive(step_d, speed=0.14, stop_dist=0.14, ignore_lidar=False)
+            steps.append(f'drive({step_d:+.2f})->{dmsg}')
+            # If immediately blocked in front, try a small backup to unstick from costmap inflation
+            if not d_ok and 'lidar_stop' in dmsg:
+                _, bmsg = self._wheel_drive(-0.14, speed=0.10, stop_dist=0.18, ignore_lidar=False)
+                steps.append(f'unstick_back(-0.14)->{bmsg}')
+        cur2 = self.lookup_pose('map')
+        rem_dist = math.hypot(gx - cur2['x'], gy - cur2['y']) if cur2 else dist
+        if yaw_requested and cur2 is not None and rem_dist <= 0.35:
+            ang2 = wrap(gyaw - cur2['yaw_rad'])
+            if abs(ang2) > 0.08:
+                _, rmsg2 = self._wheel_rotate(ang2, speed=0.55, stop_dist=0.10, ignore_lidar=False)
+                steps.append(f'final_rot({ang2:+.2f})->{rmsg2}')
+        ok = rem_dist <= 0.25
+        info = {'used': True, 'remaining_dist_m': round(rem_dist, 3), 'steps': steps}
+        return ok, f'move_base fallback rem={rem_dist:.3f}m ({"; ".join(steps)})', info
+
     def navigate_to(self, x: float, y: float, yaw=None, frame: str = 'map', timeout: float = 45.0, precise: bool = False):
         if self.nav_client is None:
             return {'ok': False, 'message': 'nav2_msgs not installed in this container', 'images': [], 'state': {}}
@@ -1329,6 +1360,7 @@ class FreeRobot(Node):
         time.sleep(0.05)
         tx, ty = float(x), float(y)
         frame = str(frame or 'map')
+        yaw_requested = yaw is not None
         cur_map = self.lookup_pose('map')
         if frame == BASE_FRAME:
             if cur_map is None:
@@ -1359,32 +1391,40 @@ class FreeRobot(Node):
         goal.pose.pose.orientation.z = math.sin(gyaw * 0.5)
         goal.pose.pose.orientation.w = math.cos(gyaw * 0.5)
 
+        nav_fail_reason = None
         gh = wait_future(self.nav_client.send_goal_async(goal), 5.0)
         if gh is None or not gh.accepted:
-            res = self.observe(wait_sec=1.0)
-            res['ok'] = False
-            res['message'] = f'navigate_to rejected for map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
-            return res
-        self._active_nav_goal = gh
-        result = wait_future(gh.get_result_async(), max(5.0, float(timeout)))
-        self._active_nav_goal = None
-        if result is None:
-            try:
-                wait_future(gh.cancel_goal_async(), 2.0)
-            except Exception:
-                pass
+            nav_fail_reason = 'rejected'
+        else:
+            self._active_nav_goal = gh
+            result = wait_future(gh.get_result_async(), max(5.0, float(timeout)))
+            self._active_nav_goal = None
+            if result is None:
+                try:
+                    wait_future(gh.cancel_goal_async(), 2.0)
+                except Exception:
+                    pass
+                nav_fail_reason = f'timeout({timeout:.1f}s)'
+            else:
+                status = int(result.status)
+                if status != 4:
+                    status_names = {4: 'succeeded', 5: 'canceled', 6: 'aborted'}
+                    nav_fail_reason = status_names.get(status, f'status={status}')
+
+        fb_info = None
+        if nav_fail_reason is not None:
+            fb_ok, fb_msg, fb_info = self._force_move_base_toward_map(gx, gy, gyaw, yaw_requested=yaw_requested)
             self._wait_fresh_wrist(1.5)
             res = self.observe(wait_sec=1.0)
-            res['ok'] = False
-            res['message'] = f'navigate_to timeout ({timeout:.1f}s) toward map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
+            res['ok'] = fb_ok
+            res['state']['nav_fallback'] = fb_info
+            res['message'] = f'navigate_to {nav_fail_reason} -> {fb_msg}'
             return res
-        status = int(result.status)
-        ok = status == 4  # SUCCEEDED
+
         self._wait_fresh_wrist(1.5)
         res = self.observe(wait_sec=1.0)
-        res['ok'] = ok
-        status_names = {4: 'succeeded', 5: 'canceled', 6: 'aborted'}
-        res['message'] = f'navigate_to {status_names.get(status, f"status={status}")} target map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
+        res['ok'] = True
+        res['message'] = f'navigate_to succeeded target map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
         return res
 
     def lidar_min_in_cone(self, mode: str):
