@@ -1004,7 +1004,8 @@ class FreeRobot(Node):
         return ok, f'status={result.status if result else "timeout"}'
 
     def _send_gripper(self, position: float, duration: float = 0.55):
-        pos = max(-0.010, min(0.023, float(position)))
+        max_open = 0.0195 if not self.sim_time else 0.020
+        pos = max(-0.010, min(max_open, float(position)))
         if not self.gripper_client.wait_for_server(timeout_sec=5.0):
             return False, None
         goal = FollowJointTrajectory.Goal()
@@ -1112,6 +1113,18 @@ class FreeRobot(Node):
 
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
+        sag_note = ''
+        if not self.sim_time:
+            try:
+                from factrio_mcp import rag_engine
+                sag_hit = rag_engine.get_engine().lookup_curobo_sag(x, y, z, max_dist_m=0.06)
+                if sag_hit is not None:
+                    sag_mm = max(0.0, min(45.0, float(sag_hit.get('hw_sag_lift_z_mm', 0.0))))
+                    if sag_mm > 0.5:
+                        z = min(0.24, z + sag_mm * 0.001)
+                        sag_note = f' curobo_sag=+{sag_mm:.1f}mm({sag_hit["record_id"]})'
+            except Exception:
+                pass
         q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)
         if q_target is None:
             ang = round(math.atan2(y, max(0.05, x)), 3)
@@ -1157,23 +1170,23 @@ class FreeRobot(Node):
         if mp_grasp is not None:
             self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='approaching')
 
-        # Full maximum jaw opening (0.0229 m = ~68.2 mm inner gap for 65 mm can/PET)
-        self._send_gripper(0.0229, duration=0.55)
+        # Full maximum jaw opening (curobo rag_meta: 0.0192 m open, -0.0084 m close, -0.0034 m holding threshold)
+        self._send_gripper(0.0192, duration=0.55)
         ok_pre, det_pre = self._send_smooth_arm(q_pre, duration=0.80)
         if not ok_pre:
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
-            res['message'] = f'grasp_at pregrasp failed ({det_pre})'
+            res['message'] = f'grasp_at pregrasp failed ({det_pre}){sag_note}'
             return res
         ok_in, det_in = self._send_cartesian_line((px, py, pz), (x, y, z), p_sol, duration=0.75, preplanned=entry_qs)
         if not ok_in:
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
-            res['message'] = f'grasp_at entry failed ({det_in})'
+            res['message'] = f'grasp_at entry failed ({det_in}){sag_note}'
             return res
         # Smooth, firm grip close (0.95s) so lightweight bottles/cans are not kicked out
-        _, measured = self._send_gripper(-0.008, duration=0.95)
-        min_jaw = 0.001 if not self.sim_time else -0.003
+        _, measured = self._send_gripper(-0.0084, duration=0.95)
+        min_jaw = -0.0034
         grasped = measured is not None and measured > min_jaw
         if grasped:
             if q_lift is not None:
@@ -1183,7 +1196,7 @@ class FreeRobot(Node):
             if q_tuck is not None:
                 self._send_smooth_arm(q_tuck, duration=0.75)
             post_jaw = self.joint_summary()['gripper']
-            if post_jaw is not None and post_jaw <= (0.0 if not self.sim_time else -0.003):
+            if post_jaw is not None and post_jaw <= min_jaw:
                 grasped = False
                 measured = post_jaw
         if mp_grasp is not None:
@@ -1192,7 +1205,7 @@ class FreeRobot(Node):
         res['ok'] = grasped
         res['message'] = (
             f'grasp_at {"grasped_and_tucked" if grasped else "empty_close"} at ({x:.3f}, {y:.3f}, {z:.3f}, pitch={p_sol:.3f}) '
-            f'gripper={measured}'
+            f'gripper={measured}{sag_note}'
         )
         return res
 

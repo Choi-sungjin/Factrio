@@ -2,16 +2,19 @@ import argparse
 import json
 import math
 import os
+import random
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 EXTS = HERE.parents[1] / 'waffle-rmx52' / 'exts'
 LAYOUT = HERE.parents[1] / 'sim' / 'config' / 'project3_arena_quad_layout.json'
+PROPS_CFG = HERE.parents[1] / 'sim' / 'config' / 'mission_props.json'
 
 parser = argparse.ArgumentParser(description='AstraV2 Isaac Sim: mission map + robot + virtual OpenCR + sensors')
 parser.add_argument('--scene', type=Path, default=HERE / 'scene.usda')
 parser.add_argument('--pose', default=None, help='x,y,yaw_deg in the world frame (default: set_1 start)')
+parser.add_argument('--seed', type=int, default=None, help='randomize Item1/2/3 XY+yaw inside floor_drop_zones_mm')
 parser.add_argument('--obstacle', choices=['none', 'bypass', 'blocking'], default='none')
 parser.add_argument('--headless', action='store_true')
 parser.add_argument('--window', default='1280x800', help='GUI window WxH')
@@ -86,6 +89,9 @@ def apply_paper_pack_scale(stage: Usd.Stage, scale: float = PAPER_PACK_SCALE) ->
             measured = tuple(float(v) for v in pre.GetSize())
             if all(abs(s - e) <= 1e-5 for s, e in zip(measured, expected)) and abs(float(pre.GetMin()[2])) <= 1e-5:
                 continue
+            # New develop sim/models/props/paper_pack.usda is already real-size (37x50x118 mm); only scale legacy 55x55x95 mm placeholder.
+            if not (abs(measured[0] - 0.055) < 0.005 and abs(measured[1] - 0.055) < 0.005):
+                continue
             if pack_prim.IsInstance():
                 pack_prim.SetInstanceable(False)
             for child in pack_prim.GetChildren():
@@ -108,6 +114,48 @@ def apply_paper_pack_scale(stage: Usd.Stage, scale: float = PAPER_PACK_SCALE) ->
                 raise RuntimeError(f'paper_pack {pack_prim.GetPath()} composed Body size={measured} min_z={min_z}, expected {expected} min_z=0')
             patched += 1
     return patched, measured
+
+
+def randomize_items(stage: Usd.Stage, seed: int, robot_xy: tuple[float, float]) -> dict[str, tuple[float, float, float]]:
+    layout = json.loads(LAYOUT.read_text())
+    props = json.loads(PROPS_CFG.read_text())
+    ox_m, oy_m = layout['sets']['set_1']['origin_sim_m']
+    zones = props['floor_drop_zones_mm']
+    items_cfg = props['default_items']
+    rng = random.Random(seed)
+    placed: list[tuple[float, float]] = []
+    summary: dict[str, tuple[float, float, float]] = {}
+    zone_order = list(zones)
+    rng.shuffle(zone_order)
+    for idx, it in enumerate(items_cfg):
+        prim_path = f"/World/MissionProps/set_1/Items/{it['name']}"
+        prim = stage.GetPrimAtPath(prim_path)
+        if not prim.IsValid():
+            raise RuntimeError(f'missing item prim {prim_path}')
+        chosen = None
+        for attempt in range(300):
+            z = zone_order[idx % len(zone_order)] if attempt < 120 else rng.choice(zones)
+            x_m = ox_m + rng.uniform(z['x_range'][0], z['x_range'][1]) / 1000.0
+            y_m = oy_m + rng.uniform(z['y_range'][0], z['y_range'][1]) / 1000.0
+            if math.hypot(x_m - robot_xy[0], y_m - robot_xy[1]) < 0.48:
+                continue
+            if any(math.hypot(x_m - px, y_m - py) < 0.34 for px, py in placed):
+                continue
+            chosen = (x_m, y_m, round(rng.uniform(-180.0, 180.0), 1))
+            break
+        if chosen is None:
+            raise RuntimeError(f'failed to sample non-overlapping pose for {it["name"]} with seed={seed}')
+        x_m, y_m, yaw_deg = chosen
+        placed.append((x_m, y_m))
+        t_attr = prim.GetAttribute('xformOp:translate')
+        cur_t = t_attr.Get() if t_attr and t_attr.HasAuthoredValue() else Gf.Vec3d(0.0, 0.0, 0.002)
+        z_m = float(cur_t[2]) if cur_t is not None else 0.002
+        t_attr.Set(Gf.Vec3d(x_m, y_m, z_m))
+        r_attr = prim.GetAttribute('xformOp:rotateZ')
+        if r_attr:
+            r_attr.Set(float(yaw_deg))
+        summary[f"{it['name']}:{it['asset']}"] = (round(x_m, 4), round(y_m, 4), yaw_deg)
+    return summary
 
 
 def frame_arena():
@@ -146,11 +194,16 @@ try:
     stage = context.get_stage()
     app.reset_render_settings()
     with Usd.EditContext(stage, stage.GetSessionLayer()):
+        robot_xy = (-1.442, -1.822)
         if args.pose:
             x, y, yaw = (float(v) for v in args.pose.split(','))
+            robot_xy = (x, y)
             robot = stage.GetPrimAtPath('/World/Robot')
             robot.GetAttribute('xformOp:translate').Set(Gf.Vec3d(x, y, 0.0))
             robot.GetAttribute('xformOp:rotateZ').Set(yaw)
+        if args.seed is not None:
+            rand_info = randomize_items(stage, args.seed, robot_xy)
+            print(f'[astra] seed={args.seed} randomized items: {json.dumps(rand_info)}', flush=True)
         if args.obstacle != 'none':
             obstacles = stage.GetPrimAtPath('/World/MissionProps/set_1/Obstacles')
             obstacles.GetVariantSets().GetVariantSet('obstacle').SetVariantSelection(args.obstacle)

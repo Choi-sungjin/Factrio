@@ -113,11 +113,11 @@ TOOLS = [
     },
     {
         'name': 'set_gripper',
-        'description': 'Set gripper_left_joint position in meters (0.0229 = full open, -0.008 = firm close). Returns measured jaw width + 3 post-action images + state.',
+        'description': 'Set gripper_left_joint position in meters (curobo/ROBOTIS palm spec: 0.0192 = full open, -0.0084 = firm close, > -0.0034 = holding). Returns measured jaw width + 3 post-action images + state.',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'position': {'type': 'number', 'minimum': -0.010, 'maximum': 0.023},
+                'position': {'type': 'number', 'minimum': -0.010, 'maximum': 0.020},
                 'duration': {'type': 'number', 'minimum': 0.2, 'maximum': 3.0},
             },
             'required': ['position'],

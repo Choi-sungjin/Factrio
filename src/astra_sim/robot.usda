@@ -112,54 +112,8 @@ def Xform "factrio" (
 
                                 over "gripper_left_link"
                                 {
-                                    float physics:mass = 0.0221
-                                    point3f physics:centerOfMass = (0.01926, -0.00431, 0.00001)
-                                    float3 physics:diagonalInertia = (5.285942e-06, 1.0751004e-05, 1.3810254e-05)
-                                    quatf physics:principalAxes = (0.7066808, 0.7067798, -0.02275892, -0.023379672)
-
-                                    over "visual_gripper_left_palm" (
-                                        active = false
-                                    )
-                                    {
-                                    }
-
                                     over "collision_gripper_left_palm" (
-                                        active = false
-                                    )
-                                    {
-                                    }
-
-                                    def "finger_left_printed_visual" (
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_printed_visual>
-                                    )
-                                    {
-                                    }
-
-                                    def "finger_left_pad_visual" (
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_pad_visual>
-                                    )
-                                    {
-                                    }
-
-                                    def "finger_left_collision" (
                                         prepend apiSchemas = ["MaterialBindingAPI"]
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_collision>
-                                    )
-                                    {
-                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
-                                    }
-
-                                    def "finger_left_root_a_collision" (
-                                        prepend apiSchemas = ["MaterialBindingAPI"]
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_root_a_collision>
-                                    )
-                                    {
-                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
-                                    }
-
-                                    def "finger_left_root_b_collision" (
-                                        prepend apiSchemas = ["MaterialBindingAPI"]
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_left_link/finger_left_root_b_collision>
                                     )
                                     {
                                         rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
@@ -168,54 +122,8 @@ def Xform "factrio" (
 
                                 over "gripper_right_link"
                                 {
-                                    float physics:mass = 0.0221
-                                    point3f physics:centerOfMass = (0.01926, 0.00431, -0.00001)
-                                    float3 physics:diagonalInertia = (5.285942e-06, 1.0751004e-05, 1.3810254e-05)
-                                    quatf physics:principalAxes = (0.7066808, 0.7067798, 0.02275892, 0.023379672)
-
-                                    over "visual_gripper_right_palm" (
-                                        active = false
-                                    )
-                                    {
-                                    }
-
                                     over "collision_gripper_right_palm" (
-                                        active = false
-                                    )
-                                    {
-                                    }
-
-                                    def "finger_right_printed_visual" (
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_printed_visual>
-                                    )
-                                    {
-                                    }
-
-                                    def "finger_right_pad_visual" (
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_pad_visual>
-                                    )
-                                    {
-                                    }
-
-                                    def "finger_right_collision" (
                                         prepend apiSchemas = ["MaterialBindingAPI"]
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_collision>
-                                    )
-                                    {
-                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
-                                    }
-
-                                    def "finger_right_root_a_collision" (
-                                        prepend apiSchemas = ["MaterialBindingAPI"]
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_root_a_collision>
-                                    )
-                                    {
-                                        rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
-                                    }
-
-                                    def "finger_right_root_b_collision" (
-                                        prepend apiSchemas = ["MaterialBindingAPI"]
-                                        prepend references = @../../waffle-rmx52/sim/waffle/payloads/base.usda@</waffle_rmx52/Geometry/base_footprint/link2/link3/link4/link5/gripper_right_link/finger_right_root_b_collision>
                                     )
                                     {
                                         rel material:binding:physics = </factrio/PhysicsMaterials/gripper_pad>
@@ -346,18 +254,18 @@ def Xform "factrio" (
 
         over "gripper_left_joint"
         {
-            float physics:lowerLimit = -0.0063
-            float physics:upperLimit = 0.0229
-            float drive:linear:physics:maxForce = 15.8172
-            float drive:linear:physics:targetPosition = -0.00184
-            float state:linear:physics:position = -0.00184
+            float physics:lowerLimit = -0.014
+            float physics:upperLimit = 0.020
+            float drive:linear:physics:maxForce = 25.0
+            float drive:linear:physics:targetPosition = 0.0
+            float state:linear:physics:position = 0.0
         }
 
         over "gripper_right_joint"
         {
-            float physics:lowerLimit = -0.0063
-            float physics:upperLimit = 0.0229
-            float state:linear:physics:position = -0.00184
+            float physics:lowerLimit = -0.014
+            float physics:upperLimit = 0.020
+            float state:linear:physics:position = 0.0
         }
     }
 }

@@ -139,9 +139,6 @@ def _iter_doc_files() -> list[tuple[Path, str]]:
     if DOCS_DIR.exists():
         for p in sorted(DOCS_DIR.glob("*.md")):
             files.append((p, p.stem))
-    agents = PKG_ROOT / "config" / "AGENTS.md"
-    if agents.exists():
-        files.append((agents, "agents"))
     return files
 
 
@@ -408,6 +405,22 @@ class UnifiedRAG:
                     pass
         conn.close()
         return rows
+
+    def lookup_curobo_sag(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        target_class: str = "any",
+        max_dist_m: float = 0.06,
+    ) -> dict[str, Any] | None:
+        hits = self.search_curobo(xyz=(x, y, z), target_class=target_class, limit=1)
+        if not hits:
+            return None
+        best = hits[0]
+        if float(best.get("dist_m", 9.9)) > float(max_dist_m):
+            return None
+        return best
 
     def search(
         self,

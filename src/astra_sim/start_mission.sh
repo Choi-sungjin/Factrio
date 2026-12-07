@@ -3,6 +3,8 @@ set -eo pipefail
 
 RUN=0
 MEASURE=1
+HEADLESS=0
+SEED=""
 ID=""
 ID_SET=0
 RUN_TIMEOUT=600
@@ -32,6 +34,15 @@ while [ "$#" -gt 0 ]; do
     --no-measure)
       MEASURE=0
       shift
+      ;;
+    --headless)
+      HEADLESS=1
+      shift
+      ;;
+    --seed)
+      [ "$#" -ge 2 ] || { echo "missing value for --seed" >&2; exit 2; }
+      SEED="$2"
+      shift 2
       ;;
     --id)
       [ "$#" -ge 2 ] || { echo "missing value for --id" >&2; exit 2; }
@@ -104,7 +115,14 @@ if [ "$MEASURE" -eq 1 ]; then
   SIM_ARGS+=(--setenv=ASTRA_MEASURE="$OUT/physics.jsonl")
 fi
 
-systemd-run "${SIM_ARGS[@]}" /bin/bash "$ROOT/src/astra_sim/run.sh" >/dev/null
+RUN_PY_ARGS=()
+if [ "$HEADLESS" -eq 1 ]; then
+  RUN_PY_ARGS+=(--headless --renderer full)
+fi
+if [ -n "$SEED" ]; then
+  RUN_PY_ARGS+=(--seed "$SEED")
+fi
+systemd-run "${SIM_ARGS[@]}" /bin/bash "$ROOT/src/astra_sim/run.sh" "${RUN_PY_ARGS[@]}" >/dev/null
 
 INV_ID="$(systemctl --user show astrav2-sim -p InvocationID --value)"
 PORT=""
@@ -175,7 +193,7 @@ for p in pathlib.Path(\"/proc\").glob(\"[0-9]*\"):
   sleep 1
 done
 
-docker exec -e ROS_DOMAIN_ID=82 -e ROS_LOCALHOST_ONLY=1 -e ASTRA_LEGACY_SORT="$LEGACY_SORT" astrav2-experiment bash -c \
+docker exec -e ROS_DOMAIN_ID=82 -e ROS_LOCALHOST_ONLY=1 -e ASTRA_LEGACY_SORT="$LEGACY_SORT" -e ASTRA_SKIP_VISUAL_STEP="${ASTRA_SKIP_VISUAL_STEP:-0}" astrav2-experiment bash -c \
   'source /astra/install-exp/setup.bash && python3 - << "PY"
 import os, sys, time, rclpy
 from rclpy.action import ActionClient
@@ -296,7 +314,7 @@ while time.monotonic() < deadline:
         )
         if not cli.service_is_ready()
     }
-    if not LEGACY:
+    if not LEGACY and os.environ.get("ASTRA_SKIP_VISUAL_STEP") != "1":
         srvs = dict(node.get_service_names_and_types())
         if not any(t.endswith("/VisualStep") for t in srvs.get(VISUAL_STEP, ())):
             missing_srv.add(VISUAL_STEP)
