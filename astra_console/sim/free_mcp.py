@@ -138,12 +138,15 @@ TOOLS = [
     },
     {
         'name': 'search_knowledge',
-        'description': 'Search local Astra RAG knowledge base for real-robot kinematics, IK reachability, self-collision rules, pose adjustment, and camera+LiDAR navigation.',
+        'description': 'Search the Unified Hybrid RAG: (1) modular real-robot rules/specs (SQLite FTS5 + vector, filterable by category: hardware|navigation|bins|grasp|safety|all) AND (2) cuRobo 3D smooth-arc trajectory DB (1,101 URDF + hardware sag-compensated trajectories) when xyz=[x,y,z] or category="trajectory" is given.',
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'query': {'type': 'string'},
-                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 5},
+                'category': {'type': 'string', 'enum': ['all', 'hardware', 'navigation', 'bins', 'grasp', 'safety', 'trajectory']},
+                'xyz': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3},
+                'target_class': {'type': 'string', 'enum': ['any', 'can', 'pet_bottle', 'paper_pack']},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 6},
             },
             'required': ['query'],
             'additionalProperties': False,
@@ -229,7 +232,13 @@ def main():
             name = params.get('name')
             args = params.get('arguments') or {}
             if name == 'search_knowledge':
-                text = search_knowledge_rag(str(args.get('query', '')), int(args.get('limit', 3)))
+                text = search_knowledge_rag(
+                    query=str(args.get('query', '')),
+                    limit=int(args.get('limit', 3)),
+                    category=str(args.get('category', 'all')),
+                    xyz=args.get('xyz'),
+                    target_class=str(args.get('target_class', 'any')),
+                )
                 send({'jsonrpc': '2.0', 'id': req_id, 'result': {'content': [{'type': 'text', 'text': text}], 'isError': False}})
                 continue
             resp = backend.call({'op': name, **args})

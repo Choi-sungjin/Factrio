@@ -19,6 +19,8 @@ checkpoints/
 # local environment & caches
 .pixi/
 .DS_Store
+astra_console/rag/knowledge.sqlite
+astra_console/rag/knowledge.sqlite.tmp
 
 # local heavy services, results, backups & external bundles
 astra_console/depth_pro2_service/

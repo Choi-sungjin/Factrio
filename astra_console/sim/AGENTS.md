@@ -18,7 +18,7 @@
 - `set_gripper(position, duration?)`: 그리퍼 폭을 제어합니다(`0.0229` 최대 열림, `-0.008` 파지 닫힘).
 - `scan_panorama(angles?, stow_after?)`: 베이스를 움직이지 않고 로봇 팔 손목 카메라로 주변 약 290~300° 파노라마 JPEG와 각도별 AprilTag를 촬영합니다. **파노라마만으로 멀거나 가려진 쓰레기·통을 모두 확인하지 못할 수 있으므로 보이지 않는 대상은 직접 경기장을 주행하며 둘러보고 찾습니다.**
 - `stop()`: `/cmd_vel`에 0을 보내 즉시 정지합니다.
-- `search_knowledge(query, limit?)`: 로컬 RAG 지식 베이스에서 분리수거 3종 미션 규칙, LiDAR 회피 고상 운반 자세, 비충돌·카메라+LiDAR 주행 원칙, 팔 기구학·도달 가능 피치 표, 포즈 맞춤 파지 전략을 검색합니다.
+- `search_knowledge(query, category?, xyz?, target_class?, limit?)`: 통합 하이브리드 RAG 검색. 도메인별 규칙(`category: hardware|navigation|bins|grasp|safety|all`)과 **cuRobo 3D 실물 처짐 보정 궤적 DB**(`xyz=[x,y,z]` 또는 `category="trajectory"`, `target_class: can|pet_bottle|paper_pack`)를 함께 조회합니다.
 
 ## 핵심 원칙
 - **관측·작업 시 그리퍼 열림 유지:** 물체를 들고 있지 않을 때는 주변을 확인(`observe`, `scan_panorama`, `measure_pixel`)하거나 작업을 시작하기 전에 항상 그리퍼를 연 상태(`set_gripper(0.0229)`)로 유지해 손목 카메라 시야를 확보하고 즉시 파지할 수 있게 합니다.
