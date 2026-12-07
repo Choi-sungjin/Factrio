@@ -277,7 +277,7 @@ local_costmap:
       width: 2
       height: 2
       resolution: 0.025
-      footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
+      footprint: "[[-0.215,-0.170],[0.100,-0.170],[0.100,0.170],[-0.215,0.170]]"   # 315 x 340 mm (+1.5 cm safety padding on all sides over 285 x 310 mm URDF)
       plugins: ["voxel_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
@@ -355,7 +355,7 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
+      footprint: "[[-0.215,-0.170],[0.100,-0.170],[0.100,0.170],[-0.215,0.170]]"   # 315 x 340 mm (+1.5 cm safety padding on all sides over 285 x 310 mm URDF)
       resolution: 0.05            # 0.025 -> 0.05 (2026-12-04): SmacPlannerLattice needs the primitives' grid (5 cm)
       track_unknown_space: true
       # wall_inflation_layer sees only static_layer (map walls) -> 0.17 m; inflation_layer after obstacle_layer
@@ -550,7 +550,7 @@ collision_monitor:
       # Fixed points = the costmap footprint, instead of footprint_topic: with footprint_topic the collision
       # monitor cannot be configured a second time ("parameter 'FootprintApproach.points' is not initialized"),
       # so a lifecycle RESET + STARTUP (nav_startup_watchdog_node) always failed on it.
-      points: "[[0.085, 0.155], [0.085, -0.155], [-0.200, -0.155], [-0.200, 0.155]]"
+      points: "[[0.100, 0.170], [0.100, -0.170], [-0.215, -0.170], [-0.215, 0.170]]"
       time_before_collision: 1.2
       simulation_time_step: 0.1
       min_points: 6
@@ -565,7 +565,7 @@ collision_monitor:
     PolygonStop:
       type: "polygon"
       action_type: "stop"
-      points: "[[0.095, 0.165], [0.095, -0.165], [-0.210, -0.165], [-0.210, 0.165]]"
+      points: "[[0.110, 0.180], [0.110, -0.180], [-0.225, -0.180], [-0.225, 0.180]]"
       min_points: 4
       visualize: true
       polygon_pub_topic: "polygon_stop"
