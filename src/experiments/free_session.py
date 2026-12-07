@@ -34,13 +34,17 @@ try:
     from isaac_ros_apriltag_interfaces.msg import AprilTagDetectionArray
 except ImportError:
     AprilTagDetectionArray = None
+try:
+    from factrio_interfaces.msg import TrashTarget, TrashTargets
+except ImportError:
+    TrashTarget = TrashTargets = None
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState, LaserScan
 from tf2_ros import Buffer, TransformListener
@@ -306,6 +310,8 @@ class FreeRobot(Node):
 
         self.cams = {c: {'rgb': None, 'rgb_info': None, 'depth': None, 'depth_info': None} for c in CAMERAS}
         self.isaac_tags = {c: (None, 0.0) for c in CAMERAS}
+        self.trash_registry = []
+        self._next_trash_id = 1
         self.odom = None
         self.odom_wall_t = 0.0
         self.scan = None
@@ -335,6 +341,8 @@ class FreeRobot(Node):
                 )
 
         self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
+        latched_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.trash_pub = self.create_publisher(TrashTargets, '/trash_search_node/targets', latched_qos) if TrashTargets is not None else None
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
@@ -343,6 +351,98 @@ class FreeRobot(Node):
     def _set_cam(self, cam, key, msg):
         with self.lock:
             self.cams[cam][key] = msg
+
+    def _base_xy_to_map(self, bx: float, by: float):
+        cur_map = self.lookup_pose('map')
+        if cur_map is None:
+            return None
+        cyaw = cur_map['yaw_rad']
+        mx = cur_map['x'] + bx * math.cos(cyaw) - by * math.sin(cyaw)
+        my = cur_map['y'] + bx * math.sin(cyaw) + by * math.cos(cyaw)
+        return mx, my
+
+    def _publish_trash_targets(self):
+        if self.trash_pub is None or TrashTargets is None or TrashTarget is None:
+            return
+        msg = TrashTargets()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'map'
+        msg.label = 'registry'
+        for t in self.trash_registry:
+            item = TrashTarget()
+            item.id = int(t['id'])
+            item.status = str(t['status'])
+            item.position.x = float(t['x'])
+            item.position.y = float(t['y'])
+            item.position.z = 0.0
+            item.height_m = float(t['height_m'])
+            item.length_m = float(t['length_m'])
+            item.width_m = float(t['width_m'])
+            item.yaw_rad = 0.0
+            item.n_obs = int(t['n_obs'])
+            item.n_pts = int(t['n_pts'])
+            item.range_m = float(t['range_m'])
+            item.seen_in = ['measure_pixel']
+            msg.targets.append(item)
+        self.trash_pub.publish(msg)
+
+    def _register_trash_cluster(self, cx: float, cy: float, depth_x: float, width_y: float, height: float, pts_n: int):
+        mp = self._base_xy_to_map(cx, cy)
+        if mp is None:
+            return None
+        mx, my = mp
+        length_m = max(0.06, float(depth_x), float(width_y))
+        width_m = max(0.05, min(float(depth_x), float(width_y)))
+        rng = math.hypot(cx, cy)
+        matched = None
+        for t in self.trash_registry:
+            if t['status'] != 'picked' and math.hypot(t['x'] - mx, t['y'] - my) <= 0.14:
+                matched = t
+                break
+        if matched is not None:
+            matched['x'] = 0.5 * matched['x'] + 0.5 * mx
+            matched['y'] = 0.5 * matched['y'] + 0.5 * my
+            matched['length_m'] = max(matched['length_m'], length_m)
+            matched['width_m'] = max(matched['width_m'], width_m)
+            matched['height_m'] = max(matched['height_m'], float(height))
+            matched['n_obs'] += 1
+            matched['n_pts'] += int(pts_n)
+            matched['range_m'] = min(matched['range_m'], rng)
+            if matched['status'] != 'approaching':
+                matched['status'] = 'candidate'
+            tid = matched['id']
+        else:
+            tid = self._next_trash_id
+            self._next_trash_id += 1
+            self.trash_registry.append({
+                'id': tid,
+                'status': 'candidate',
+                'x': mx,
+                'y': my,
+                'height_m': float(height),
+                'length_m': length_m,
+                'width_m': width_m,
+                'n_obs': 1,
+                'n_pts': int(pts_n),
+                'range_m': rng,
+            })
+        self._publish_trash_targets()
+        return tid
+
+    def _set_trash_status_near_map(self, mx: float, my: float, radius: float, status: str, revert_other_approaching: bool = False):
+        changed = False
+        for t in self.trash_registry:
+            if t['status'] == 'picked':
+                continue
+            near = math.hypot(t['x'] - mx, t['y'] - my) <= radius
+            if near and t['status'] != status:
+                t['status'] = status
+                changed = True
+            elif revert_other_approaching and not near and t['status'] == 'approaching':
+                t['status'] = 'candidate'
+                changed = True
+        if changed:
+            self._publish_trash_targets()
 
     def _on_isaac_tags(self, cam, msg):
         with self.lock:
@@ -590,6 +690,9 @@ class FreeRobot(Node):
                             'angle': round(math.atan2(cy, max(0.05, cx)), 3),
                             'distance': round(math.hypot(cx, cy) - target_x, 3),
                         }
+                    tid = self._register_trash_cluster(cx, cy, depth_x, width_y, height, int(len(obj)))
+                    if tid is not None:
+                        cluster_out['trash_mark_id'] = tid
                     out['object_cluster'] = cluster_out
         return {'ok': True, 'message': 'measured', 'images': [], 'state': out}
 
@@ -642,6 +745,7 @@ class FreeRobot(Node):
             else:
                 gyaw = 0.0
 
+        self._set_trash_status_near_map(gx, gy, radius=0.38, status='approaching', revert_other_approaching=True)
         goal = NavigateToPose.Goal()
         goal.pose = PoseStamped()
         goal.pose.header.frame_id = 'map'
@@ -1025,6 +1129,10 @@ class FreeRobot(Node):
         if q_lift is None:
             q_lift, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
 
+        mp_grasp = self._base_xy_to_map(x, y)
+        if mp_grasp is not None:
+            self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='approaching')
+
         # Full maximum jaw opening (0.0229 m = ~68.2 mm inner gap for 65 mm can/PET)
         self._send_gripper(0.0229, duration=0.55)
         ok_pre, det_pre = self._send_smooth_arm(q_pre, duration=0.80)
@@ -1054,6 +1162,8 @@ class FreeRobot(Node):
             if post_jaw is not None and post_jaw <= (0.0 if not self.sim_time else -0.003):
                 grasped = False
                 measured = post_jaw
+        if mp_grasp is not None:
+            self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='picked' if grasped else 'candidate')
         res = self.observe(wait_sec=1.0)
         res['ok'] = grasped
         res['message'] = (
