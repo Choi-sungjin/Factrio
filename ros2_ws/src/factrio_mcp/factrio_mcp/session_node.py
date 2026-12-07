@@ -677,16 +677,16 @@ class FreeRobot(Node):
                     height = float(hi[2])
                     width_y = float(dims[1])
                     depth_x = float(dims[0])
-                    upright = height > max(0.105, width_y * 1.20)
+                    upright = height > max(0.085, width_y * 1.15)
                     est_thick_x = max(0.052, depth_x, min(0.070, width_y)) if upright else max(0.040, depth_x, min(0.070, height))
                     cx = float(lo[0] + est_thick_x * 0.5)
                     cy = float(0.5 * (lo[1] + hi[1]))
                     cz = float(max(0.055, min(0.075, height * 0.5))) if upright else float(max(0.026, min(0.045, height * 0.5)))
                     rec_pitch = 0.30 if upright else 1.00
-                    target_x = 0.250 if upright else 0.205
-                    # Use full reachable arm workspace so the AI never gets stuck ping-ponging 1-3 cm wheel micro-moves
-                    approach_needed = (cx > 0.290 or cx < 0.195 or abs(cy) > 0.065) if upright else (cx > 0.250 or cx < 0.155 or abs(cy) > 0.060)
-                    graspable_width_ok = width_y <= 0.064
+                    # Closer standoff for cuRobo dome-arc high-precision grasp zone
+                    target_x = 0.215 if upright else 0.185
+                    approach_needed = (cx > 0.245 or cx < 0.175 or abs(cy) > 0.055) if upright else (cx > 0.220 or cx < 0.145 or abs(cy) > 0.055)
+                    graspable_width_ok = width_y <= 0.058
                     cluster_out = {
                         'pose_type': 'upright' if upright else 'lying_or_low',
                         'dims_m': [round(depth_x, 4), round(width_y, 4), round(height, 4)],
@@ -1111,25 +1111,125 @@ class FreeRobot(Node):
         ok = result is not None and int(result.status) == 4
         return ok, f'status={result.status if result else "timeout"}'
 
+    def _send_joint_waypoints(self, waypoints, duration: float = 1.45):
+        """Send an explicit multi-waypoint joint trajectory (e.g. cuRobo 20Hz dome-arc keyframes)."""
+        if not self.arm_client.wait_for_server(timeout_sec=5.0):
+            return False, 'arm_controller unavailable'
+        wps = [[float(v) for v in q] for q in waypoints]
+        if not wps:
+            return False, 'empty waypoints'
+        cur = self.joint_summary().get('arm')
+        if cur is not None:
+            # Prepend current state if first waypoint is noticeably away
+            if max(abs(wps[0][k] - cur[k]) for k in range(4)) > 0.04:
+                wps = [[float(v) for v in cur]] + wps
+        n = len(wps)
+        dur = max(0.6, float(duration))
+        if not self.sim_time:
+            dur = max(dur, 1.50)
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = ARM_JOINTS
+        pts = []
+        dt = dur / float(max(1, n - 1))
+        for idx, q in enumerate(wps):
+            t = 0.0 if idx == 0 else dur * (idx / float(max(1, n - 1)))
+            if idx == 0 and n > 1:
+                continue  # controller starts from current state
+            pt = JointTrajectoryPoint()
+            pt.positions = q
+            if idx == n - 1:
+                pt.velocities = [0.0] * 4
+            else:
+                q_prev = wps[idx - 1]
+                q_next = wps[idx + 1]
+                pt.velocities = [(q_next[k] - q_prev[k]) / (2.0 * dt) for k in range(4)]
+            pt.time_from_start = BuiltinDuration(sec=int(t), nanosec=int((t - int(t)) * 1e9))
+            pts.append(pt)
+        goal.trajectory.points = pts
+        gh = wait_future(self.arm_client.send_goal_async(goal), 5.0)
+        if gh is None or not gh.accepted:
+            return False, 'rejected'
+        result = wait_future(gh.get_result_async(), dur + 6.0)
+        ok = result is not None and int(result.status) == 4
+        return ok, f'status={result.status if result else "timeout"}'
+
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
         sag_note = ''
-        if not self.sim_time:
-            try:
-                from factrio_mcp import rag_engine
-                sag_hit = rag_engine.get_engine().lookup_curobo_sag(x, y, z, max_dist_m=0.06)
-                if sag_hit is not None:
-                    sag_mm = max(0.0, min(45.0, float(sag_hit.get('hw_sag_lift_z_mm', 0.0))))
-                    if sag_mm > 0.5:
-                        z = min(0.24, z + sag_mm * 0.001)
-                        sag_note = f' curobo_sag=+{sag_mm:.1f}mm({sag_hit["record_id"]})'
-            except Exception:
-                pass
-        q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)
-        if q_target is None:
+        arc_hit = None
+        z_target = z
+        try:
+            from factrio_mcp import rag_engine
+            # base_link is 0.010 m above base_footprint
+            z_bl = max(0.008, z - 0.010)
+            arc_hit = rag_engine.get_engine().lookup_curobo_arc(x, y, z_bl, decision_action='EXECUTE_ARC', max_dist_m=0.045)
+            if arc_hit is not None and not self.sim_time:
+                sag_mm = max(0.0, min(45.0, float(arc_hit.get('hw_sag_lift_z_mm', 0.0))))
+                if sag_mm > 0.5:
+                    z_target = min(0.24, z + sag_mm * 0.001)
+                    sag_note = f' curobo_arc={arc_hit["record_id"]}(dist={arc_hit["dist_m"]*1000:.0f}mm,sag=+{sag_mm:.1f}mm)'
+            elif arc_hit is not None:
+                sag_note = f' curobo_arc={arc_hit["record_id"]}(dist={arc_hit["dist_m"]*1000:.0f}mm)'
+        except Exception:
+            arc_hit = None
+
+        q_target, p_sol = solve_arm_auto_pitch(x, y, z_target, pitch)
+        if q_target is None and arc_hit is None:
             ang = round(math.atan2(y, max(0.05, x)), 3)
-            dist = round(max(0.0, math.hypot(x, y) - 0.24), 3)
+            dist = round(max(0.0, math.hypot(x, y) - 0.20), 3)
             return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move closer first: move_base(angle={ang}, distance={dist}).'}
+
+        mp_grasp = self._base_xy_to_map(x, y)
+        if mp_grasp is not None:
+            self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='approaching')
+
+        # Path A: Direct cuRobo 20Hz dome-arc execution (proximal-to-distal joint3-leading arc)
+        if arc_hit is not None:
+            raw_approach = arc_hit['approach_keyframes_sag_rad'] if not self.sim_time else arc_hit['approach_keyframes_rad']
+            raw_lift = arc_hit.get('lift_keyframes_rad') or []
+            # Blend endpoint delta onto exact target IK if grid offset > 8mm so dome arc stays intact and tip hits exact (x,y,z)
+            approach_wps = [list(q) for q in raw_approach]
+            if q_target is not None and float(arc_hit['dist_m']) > 0.008 and len(approach_wps) >= 2:
+                dq = [q_target[k] - approach_wps[-1][k] for k in range(4)]
+                m = len(approach_wps) - 1
+                for i in range(len(approach_wps)):
+                    w = (i / float(m)) ** 3
+                    approach_wps[i] = [
+                        max(JOINT_LOWER[k], min(JOINT_UPPER[k], approach_wps[i][k] + dq[k] * w))
+                        for k in range(4)
+                    ]
+            self._send_gripper(0.0192, duration=0.55)
+            ok_arc, det_arc = self._send_joint_waypoints(approach_wps, duration=1.55 if not self.sim_time else 1.15)
+            if not ok_arc:
+                res = self.observe(wait_sec=1.0)
+                res['ok'] = False
+                res['message'] = f'grasp_at curobo_arc failed ({det_arc}){sag_note}'
+                return res
+            _, measured = self._send_gripper(-0.0084, duration=0.95)
+            min_jaw = -0.0034
+            grasped = measured is not None and measured > min_jaw
+            if grasped:
+                if raw_lift:
+                    self._send_joint_waypoints(raw_lift, duration=1.10 if not self.sim_time else 0.85)
+                q_tuck, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
+                if q_tuck is not None:
+                    self._send_smooth_arm(q_tuck, duration=0.75)
+                post_jaw = self.joint_summary()['gripper']
+                if post_jaw is not None and post_jaw <= min_jaw:
+                    grasped = False
+                    measured = post_jaw
+            if mp_grasp is not None:
+                self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='picked' if grasped else 'candidate')
+            res = self.observe(wait_sec=1.0)
+            res['ok'] = grasped
+            res['message'] = (
+                f'grasp_at {"grasped_and_tucked" if grasped else "empty_close"} at ({x:.3f}, {y:.3f}, {z_target:.3f}) '
+                f'gripper={measured}{sag_note}'
+            )
+            return res
+
+        # Path B: Fallback Cartesian pregrasp + 8-step line entry when outside cuRobo dome-arc coverage
+        z = z_target
         az = math.atan2(y, x - BASE_X)
         back = max(0.03, min(0.10, float(pregrasp_back)))
         is_upright_front = (pitch is not None and float(pitch) <= 0.50) or (pitch is None and p_sol <= 0.50)

@@ -422,6 +422,63 @@ class UnifiedRAG:
             return None
         return best
 
+    def lookup_curobo_arc(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        decision_action: str = "EXECUTE_ARC",
+        target_class: str = "any",
+        max_dist_m: float = 0.045,
+    ) -> dict[str, Any] | None:
+        """Return nearest cuRobo smooth-arc record with full approach/lift keyframes."""
+        if not self.curobo_db.exists():
+            return None
+        tx, ty, tz = float(x), float(y), float(z)
+        tcls = str(target_class or "any").lower()
+        conn = sqlite3.connect(self.curobo_db)
+        raw = conn.execute(
+            """SELECT record_id, scenario_type, decision_action, target_class, orientation,
+                      x_m, y_m, z_m, pitch_deg, hw_sag_lift_z_mm,
+                      q_grasp_json, q_grasp_sag_json, keyframes_json
+               FROM rag_records
+               WHERE candidate_count = 1 AND decision_action = ? AND keyframes_json IS NOT NULL""",
+            (decision_action,),
+        ).fetchall()
+        conn.close()
+        best_score = float("inf")
+        best_dist = float("inf")
+        best_row = None
+        for r in raw:
+            dist = math.sqrt((r[5] - tx) ** 2 + (r[6] - ty) ** 2 + (r[7] - tz) ** 2)
+            cls_pen = 0.0 if (tcls in ("any", "unknown") or r[3] in (tcls, "any")) else 0.015
+            score = dist + cls_pen
+            if score < best_score:
+                best_score = score
+                best_dist = dist
+                best_row = r
+        if best_row is None or best_dist > float(max_dist_m):
+            return None
+        kf = json.loads(best_row[12]) if best_row[12] else {}
+        if not kf.get("approach_keyframes_rad"):
+            return None
+        return {
+            "record_id": best_row[0],
+            "scenario_type": best_row[1],
+            "decision_action": best_row[2],
+            "target_class": best_row[3],
+            "orientation": best_row[4],
+            "xyz_m": [round(best_row[5], 4), round(best_row[6], 4), round(best_row[7], 4)],
+            "dist_m": round(best_dist, 4),
+            "pitch_deg": round(best_row[8], 1),
+            "hw_sag_lift_z_mm": round(best_row[9], 1),
+            "q_grasp": json.loads(best_row[10]),
+            "q_grasp_sag": json.loads(best_row[11]),
+            "approach_keyframes_rad": kf.get("approach_keyframes_rad") or [],
+            "approach_keyframes_sag_rad": kf.get("approach_keyframes_sag_rad") or kf.get("approach_keyframes_rad") or [],
+            "lift_keyframes_rad": kf.get("lift_keyframes_rad") or [],
+        }
+
     def search(
         self,
         query: str,
