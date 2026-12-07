@@ -333,8 +333,11 @@ public:
     bin_far_max_bearing_rad_ = declare_parameter<double>("bin_far_max_bearing_deg", 27.0) * M_PI / 180.0;
     bin_far_slot_dy_m_ = declare_parameter<double>("bin_far_slot_dy_m", 0.15);
     bin_far_min_frames_ = declare_parameter<int>("bin_far_min_frames", 3);
-    bin_far_look_ = declare_parameter<std::vector<double>>("bin_far_look_xyyaw", {0.30, 0.10, 0.07});
-    bin_far_look_near_m_ = declare_parameter<double>("bin_far_look_near_m", 0.5);
+    // straight 0.40 m ahead of the start mark: the old (0.30, 0.10) leg was a short sideways S-curve MPPI could not
+    // finish on the real robot (run_1796611327); the middle slot's tag is read only from x >= 0.30 (Isaac tag probe)
+    bin_far_look_ = declare_parameter<std::vector<double>>("bin_far_look_xyyaw", {0.40, -0.04, 0.07});
+    bin_far_look_skip_m_ = declare_parameter<double>("bin_far_look_skip_m", 0.12);
+    bin_far_look_near_m_ = declare_parameter<double>("bin_far_look_near_m", 0.30);
     bin_search_spin_steps_ = declare_parameter<int>("bin_search_spin_steps", 8);
     for (auto * v : {&search_postures_v1_, &search_postures_v2_}) {
       if (v->size() % 4 != 0) {
@@ -1092,11 +1095,16 @@ private:
       const std::string stop_label = "bin_slot_" + std::to_string(k);
       if (!run_nav_leg(stops[k], stop_label) && !near_look(stops[k], stop_label)) {continue;}
       read_tags(2.5);
+      set_pi_tags(false);
       if (auto b = known_bin(tid)) {
-        emit_event("LOC3D", "bin tag " + std::to_string(tid) + " read head-on at slot " + std::to_string(k) +
+        // delivered from here next if it is this slot; another slot: leave the bay backwards first
+        if (slot_of(b->x, b->y) != k) {trail_retrace(stop_label, bin_exit_retrace_m_, "bin slot exit");}
+        emit_event("LOC3D", "bin tag " + std::to_string(tid) + " found from slot " + std::to_string(k) + "'s stop" +
           " | bins: " + bins_text());
         return b;
       }
+      // another bin stands here (or none read): the bay has no room to turn, back out the way the robot came in
+      trail_retrace(stop_label, bin_exit_retrace_m_, "bin slot exit");
     }
     emit_event("SEARCH", "bin tag " + std::to_string(tid) + " not at the slots | bins: " + bins_text());
     std::vector<std::vector<double>> sites{{}};   // {} = where the robot stands now
@@ -1517,7 +1525,9 @@ private:
     const double x0 = xyyaw[0], y0 = xyyaw[1], yaw0 = xyyaw[2];
     const TrashDisc * hit = rotation_hit(discs, x0, y0);
     const bool wall0 = footprint_wall_hit(x0, y0, yaw0);
-    const bool need_turn = label.rfind("bin_tag_", 0) != 0;   // bin_look_* must turn to face the tags
+    // bin_look_* must turn to face the tags; delivery stops (bin_tag_*) and the same head-on stops used to read a slot
+    // (bin_slot_*) sit inside the bays where nothing can turn: moved out of the bay the tag is hidden again
+    const bool need_turn = label.rfind("bin_tag_", 0) != 0 && label.rfind("bin_slot_", 0) != 0;
     const bool turn0 = need_turn && rotation_lethal_hit(x0, y0);
     if (!hit && !wall0 && !turn0) {return xyyaw;}
 
@@ -3512,11 +3522,11 @@ private:
       // read the bin slots from afar once, before the first pick: no bin look legs later
       bool all = true;
       for (int tid : {tag_can_, tag_pet_, tag_paper_}) {all = all && known_bin(tid).has_value();}
-      // within bin_far_look_near_m: no Nav2 leg (a 0.3 m sideways leg from the start stalled twice and the tags were
-      // never read, real run_1796611327), only a checked turn to its heading; a failed leg ending that close reads too
-      auto near_far_look = [this]() {
+      // already within bin_far_look_skip_m: no Nav2 leg, only a checked turn to its heading. A failed leg that ended
+      // within bin_far_look_near_m reads there (real run_1796611327: two stalled legs, the tags were never read)
+      auto near_far_look = [this](double radius) {
           double x = 0, y = 0, yaw = 0;
-          if (!map_pose(x, y, yaw) || std::hypot(bin_far_look_[0] - x, bin_far_look_[1] - y) > bin_far_look_near_m_) {
+          if (!map_pose(x, y, yaw) || std::hypot(bin_far_look_[0] - x, bin_far_look_[1] - y) > radius) {
             return false;
           }
           const double dyaw = std::remainder(bin_far_look_[2] - yaw, 2.0 * M_PI);
@@ -3528,7 +3538,9 @@ private:
           emit_event("NAV", buf);
           return true;
         };
-      if (!all && (near_far_look() || run_nav_leg(bin_far_look_, "bin_far_look") || near_far_look())) {
+      if (!all && (near_far_look(bin_far_look_skip_m_) || run_nav_leg(bin_far_look_, "bin_far_look") ||
+        near_far_look(bin_far_look_near_m_)))
+      {
         // the low stow hides the front Pi camera: tuck high (gripper open) while reading
         move_arm_and_gripper({0.0, -1.95, 1.45, 0.55}, gripper_open_m_, 1.5);
         set_pi_tags(true);
@@ -3943,7 +3955,7 @@ private:
   std::vector<double> bin_look_flat_;
   std::vector<double> bin_slots_flat_;
   double bin_far_max_range_m_{2.0}, bin_far_max_bearing_rad_{0.47}, bin_far_slot_dy_m_{0.15};
-  double bin_far_look_near_m_{0.5};
+  double bin_far_look_skip_m_{0.12}, bin_far_look_near_m_{0.30};
   int bin_far_min_frames_{3};
   std::vector<double> bin_far_look_;
   std::map<int, std::vector<int>> far_votes_;   // tag -> far-read votes per slot

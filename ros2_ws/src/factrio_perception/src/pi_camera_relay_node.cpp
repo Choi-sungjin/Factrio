@@ -10,7 +10,7 @@
 //      On demand: the sensor streams only while `/pi_cam/*` has a subscriber (mission_node subscribes
 //      during bin alignment only); `idle_stop_s` after the last one leaves, the device is closed again.
 //   3. Detects sorting-bin AprilTags (`DICT_APRILTAG_36h11`: 30=can, 31=pet_bottle, 32=paper_pack,
-//      60 mm square) via `cv::solvePnP` and publishes 3D `ObjectPose` (`unit="m"`, camera & base_link
+//      printed 60 mm, black square 48 mm) via `cv::solvePnP` and publishes 3D `ObjectPose` (`unit="m"`, camera & base_link
 //      coordinates) on `/pi_cam/bin_tag_pose` for +/-5 mm precision bin parking!
 
 #include <fcntl.h>
@@ -91,7 +91,10 @@ public:
     rate_hz_ = declare_parameter<double>("rate_hz", 3.0);
     jpeg_quality_ = declare_parameter<int>("jpeg_quality", 68);
     flip_180_ = declare_parameter<bool>("flip_180", true);
-    tag_size_m_ = declare_parameter<double>("tag_size_m", 0.060);
+    // solvePnP uses the black square's corners: tutor assets (project3_isaac_assets tools/make_tags.py) print the
+    // tag 60 mm with a 1-cell white quiet zone -> black square 48 mm (6 mm cells). 0.060 (the paper size) made
+    // every tag distance 1.25x too long (Isaac 2026-12-05: bins registered 16-17 cm behind their position).
+    tag_size_m_ = declare_parameter<double>("tag_size_m", 0.048);
     cam_x_base_m_ = declare_parameter<double>("cam_x_base_m", 0.0764);
     cam_y_base_m_ = declare_parameter<double>("cam_y_base_m", 0.0000);
     cam_z_base_m_ = declare_parameter<double>("cam_z_base_m", 0.0706);
@@ -533,7 +536,7 @@ private:
   double rate_hz_{3.0};
   int jpeg_quality_{68};
   bool flip_180_{true};
-  double tag_size_m_{0.060};
+  double tag_size_m_{0.048};
   double cam_x_base_m_{0.0764}, cam_y_base_m_{0.0}, cam_z_base_m_{0.0706};
   double idle_stop_s_{3.0};
   std::string subdev_path_, video_path_;
