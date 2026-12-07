@@ -62,6 +62,11 @@
           "gradient": ["#ffa657ff", "#ffd166ff"],
           "lineWidth": 0.02
         },
+        "/optimal_trajectory": {
+          "visible": true,
+          "gradient": ["#00f5d4ff", "#58a6ffff"],
+          "lineWidth": 0.015
+        },
         "/scan_cm": {
           "visible": true,
           "colorMode": "flat",
@@ -141,7 +146,7 @@
         "poseEstimateThetaDeviation": 0.2
       },
       "imageMode": {},
-      "foxglovePanelTitle": "Astra 3D — Nav2 · TrashMarkLayer · LiDAR · URDF"
+      "foxglovePanelTitle": "Astra 3D — Nav2 · TrashMarkLayer · BinLayer · LiDAR · URDF"
     },
     "Image!wrist_rgb": {
       "cameraState": {
@@ -169,7 +174,7 @@
         "flipVertical": false,
         "rotation": 0
       },
-      "foxglovePanelTitle": "1. D435 Wrist RGB"
+      "foxglovePanelTitle": "1. D435 Wrist RGB (5Hz)"
     },
     "Image!wrist_depth": {
       "cameraState": {
@@ -227,7 +232,7 @@
         "flipVertical": false,
         "rotation": 0
       },
-      "foxglovePanelTitle": "3. Pi 3rd-Floor Front Camera"
+      "foxglovePanelTitle": "3. Pi 3rd-Floor Wide-FOV Camera (1640×1232 4Hz)"
     },
     "Plot!arm_joints": {
       "title": "Arm Joints (rad) & Gripper (m)",
@@ -318,23 +323,14 @@
       "xAxisVal": "timestamp",
       "followingViewWidth": 30
     },
-    "RawMessages!apriltag_wrist": {
+    "RawMessages!bin_marks": {
       "diffEnabled": false,
       "diffMethod": "custom",
       "diffTopicPath": "",
       "showFullMessageForDiff": false,
-      "topicPath": "/apriltag/wrist/detections",
+      "topicPath": "/mission/bin_marks",
       "fontSize": 12,
-      "foxglovePanelTitle": "Isaac AprilTag (Wrist)"
-    },
-    "RawMessages!apriltag_pi": {
-      "diffEnabled": false,
-      "diffMethod": "custom",
-      "diffTopicPath": "",
-      "showFullMessageForDiff": false,
-      "topicPath": "/apriltag/pi/detections",
-      "fontSize": 12,
-      "foxglovePanelTitle": "Isaac AprilTag (Pi)"
+      "foxglovePanelTitle": "Bin Memory & Inferred Bins (/mission/bin_marks)"
     },
     "RawMessages!trash_targets": {
       "diffEnabled": false,
@@ -343,7 +339,7 @@
       "showFullMessageForDiff": false,
       "topicPath": "/trash_search_node/targets",
       "fontSize": 12,
-      "foxglovePanelTitle": "TrashMarkLayer Targets"
+      "foxglovePanelTitle": "Trash & Obstacles (/trash_search_node/targets)"
     },
     "Log!rosout": {
       "searchTerms": [],
@@ -355,16 +351,11 @@
       "activeTabIdx": 0,
       "tabs": [
         {
-          "title": "Isaac AprilTags",
-          "layout": {
-            "first": "RawMessages!apriltag_wrist",
-            "second": "RawMessages!apriltag_pi",
-            "direction": "column",
-            "splitPercentage": 50
-          }
+          "title": "Bin Memory",
+          "layout": "RawMessages!bin_marks"
         },
         {
-          "title": "TrashMarkLayer",
+          "title": "Trash & Obstacles",
           "layout": "RawMessages!trash_targets"
         },
         {

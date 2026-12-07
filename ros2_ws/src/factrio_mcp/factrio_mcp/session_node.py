@@ -595,6 +595,26 @@ class FreeRobot(Node):
         patch = grid[gy - 2:gy + 3, gx - 2:gx + 3]
         return bool(np.any((patch >= 0) & (patch < 90)))
 
+    def _map_xy_nav_score(self, wx: float, wy: float) -> float | None:
+        """Return mean cost (< 85) if a 15x15cm patch around (wx, wy) in map is navigable; None if blocked/unknown."""
+        with self.lock:
+            msg = self.global_costmap
+        if msg is None or msg.info.width == 0 or msg.info.height == 0:
+            return None
+        if (msg.header.frame_id or 'map') != 'map':
+            return None
+        w, h = int(msg.info.width), int(msg.info.height)
+        res = float(msg.info.resolution)
+        gx = int(round((wx - float(msg.info.origin.position.x)) / res))
+        gy = int(round((wy - float(msg.info.origin.position.y)) / res))
+        if gx < 2 or gy < 2 or gx >= w - 2 or gy >= h - 2:
+            return None
+        grid = np.asarray(msg.data, dtype=np.int16).reshape(h, w)
+        patch = grid[gy - 1:gy + 2, gx - 1:gx + 2]
+        if np.any((patch < 0) | (patch >= 85)):
+            return None
+        return float(patch.mean())
+
     def _infer_bins_and_approaches(self, robot_xy=None):
         obs = {tid: b for tid, b in self.bin_memory.items() if b.get('source') == 'observed' and 'map_xy' in b}
         # Clear stale inferred entries before re-inferring
@@ -1191,10 +1211,48 @@ class FreeRobot(Node):
                         'points': int(len(obj)),
                     }
                     if not graspable_width_ok:
-                        cluster_out['pose_warning'] = (
-                            f'width_y={width_y*1000:.0f}mm exceeds 64mm safe jaw limit (max 68.2mm). '
-                            'Do NOT grasp in this orientation: first nudge one end with closed gripper (move_arm) to rotate it OR orbit ~90deg to face its narrow side, then re-observe.'
-                        )
+                        best_orbit = None
+                        best_score = 1e9
+                        robot_map = self.lookup_pose('map')
+                        if robot_map is not None:
+                            d_orbit = target_x + 0.04
+                            ryaw = float(robot_map['yaw_rad'])
+                            cr, sr = math.cos(ryaw), math.sin(ryaw)
+                            obj_mx = float(robot_map['x']) + cr * cx - sr * cy
+                            obj_my = float(robot_map['y']) + sr * cx + cr * cy
+                            for side, sign in (('left', 1.0), ('right', -1.0)):
+                                bx_c, by_c = cx, cy + sign * d_orbit
+                                cand_mx = float(robot_map['x']) + cr * bx_c - sr * by_c
+                                cand_my = float(robot_map['y']) + sr * bx_c + cr * by_c
+                                score = self._map_xy_nav_score(cand_mx, cand_my)
+                                if score is not None and score < best_score:
+                                    best_score = score
+                                    yaw_to_obj = math.atan2(obj_my - cand_my, obj_mx - cand_mx)
+                                    best_orbit = {
+                                        'x': round(cand_mx, 3),
+                                        'y': round(cand_my, 3),
+                                        'yaw': round(yaw_to_obj, 3),
+                                        'frame': 'map',
+                                        'side': side,
+                                        'cost': round(score, 1),
+                                    }
+                        if best_orbit is not None:
+                            cluster_out['reposition_strategy'] = 'reposition_robot'
+                            cluster_out['suggested_orbit_pose'] = best_orbit
+                            cluster_out['pose_warning'] = (
+                                f'width_y={width_y*1000:.0f}mm exceeds 58mm safe jaw limit. '
+                                f'PRIORITY 1 (robot reposition is FREE on costmap): orbit ~90deg via '
+                                f'navigate_to(x={best_orbit["x"]}, y={best_orbit["y"]}, yaw={best_orbit["yaw"]}, frame="map") '
+                                'to face its narrow side, then re-observe. '
+                                'Only if robot repositioning fails/is blocked, fall back to nudging one end of the object with closed gripper (move_arm).'
+                            )
+                        else:
+                            cluster_out['reposition_strategy'] = 'reposition_object'
+                            cluster_out['pose_warning'] = (
+                                f'width_y={width_y*1000:.0f}mm exceeds 58mm safe jaw limit. '
+                                'Robot ±90deg orbit positions are BLOCKED on costmap — fall back to PRIORITY 2: '
+                                'nudge one end of the object with closed gripper (move_arm, duration=0.55..0.80s) to rotate its pose toward the robot, then re-observe.'
+                            )
                     if approach_needed:
                         cluster_out['suggested_move_base'] = {
                             'angle': round(math.atan2(cy, max(0.05, cx)), 3),
