@@ -53,6 +53,7 @@ def _start(context):
                     'pi_rgb_url': f'rtsp://{pi_ip}:{rtsp_port}/pi/rgb',
                     'pi_depth_url': '',
                     'transport': 'udp',
+                    'latency_ms': 20,
                     'fps': 30,
                 }],
             )
