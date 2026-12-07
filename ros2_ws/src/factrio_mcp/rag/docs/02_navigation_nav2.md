@@ -1,0 +1,20 @@
+# Nav2 주행 · 카메라+LiDAR 융합 · 능동 탐색 (`category: navigation`)
+
+## Nav2 기본 주행 (`navigate_to`) 및 `TrashMarkLayer`
+- 경기장 일반 이동·탐색·통 접근은 **Nav2 `navigate_to(x, y, yaw?, frame="map"|"base_footprint")`**를 기본 주행으로 사용한다.
+- `factrio_navigation` 스택은 `map_server`(`project3_arena_real`), AMCL(`pose_map`), MPPI 제한후진 컨트롤러, `collision_monitor`(`/scan_cm >= 0.12 m`), **`TrashMarkLayer`**를 포함한다.
+- `measure_pixel(u, v)`로 바닥 물체를 측정하면 `free_session.py`가 자동으로 `/trash_search_node/targets`에 등록해 Nav2 코스트맵(`TrashMarkLayer`)에 원반 장애물로 표시한다. `navigate_to` 목표 반경 `0.38 m` 이내 대상만 일시 `approaching`으로 열어 주고, `grasp_at` 성공 시 `picked`로 자동 제거한다.
+- **`move_base(angle?, distance?, ...)`는 보조 전용:** Nav2 코스트맵 인플레이션 안쪽에서 물체·통 바로 앞 극근접 정렬이나 짧은 후진(`-0.20 m`)이 필요할 때만 사용한다.
+
+## 전방 바닥 카메라(`pi`·`wrist`) + 8방향 LiDAR(`scan_m`) 융합 주행
+- **LiDAR 단독 주행의 한계:** LDS-03 LiDAR(`base_scan`)는 지상 `z = 0.138 m` 단일 수평면만 스캔한다. 벽·칸막이·통·사람·서 있는 키 큰 병은 감지되지만, **바닥에 누워 있는 물체(누운 페트병·캔 `65 mm`, 종이팩 `40~70 mm`, 낮은 장애물)는 LiDAR 평면 아래에 있어 `scan_m`에 안 잡힐 수 있다.**
+- **교차 확인 의무:** 모든 주행(`navigate_to`, `move_base`) 전·중간·후에는 반드시 **3층 전방 바닥 `pi` 카메라(`z = 0.081 m`), 손목 `wrist` RGB + 흑백 깊이 `wrist_depth`**와 **8방향 `scan_m`**을 함께 확인한다.
+- **실전 주행 절차:**
+  1. `scan_m.front`가 열려 있더라도 `pi` 카메라 바닥 중앙(`u ∈ [0.25, 0.75]`)에 물체가 보이면 밀고 가지 말고 우회하거나 목표 앞(`x ≈ 0.20 ~ 0.26 m`)에서 멈춘다.
+  2. 회전·후진 전 `scan_m`의 측면·후방 거리가 차체 회전 반경(`0.264 m`)보다 좁거나 직전 바닥 영상에서 바로 옆에 물체가 보였으면 먼저 열린 방향으로 `0.15 ~ 0.25 m` 빠져나온 뒤 회전한다.
+  3. 물체를 든 운반 주행 중에는 항상 `move_arm(preset="carry")`를 유지해 `pi` 카메라와 LiDAR 시야를 100% 확보한다.
+
+## 갈색 박스 장애물 회피 & 능동 경기장 탐색
+- **갈색 박스 장애물 (`205 × 205 × 70 mm`, 회피 필수 / 파지 금지):** 분리수거 대상이 아니라 장애물이다. LiDAR와 `pi`/`wrist` 카메라로 확인해 차체 폭(`±0.16 m`) 여유를 두고 완전히 우회하며, 절대 종이팩으로 착각해 집지 않는다.
+- **관측·탐색 전 그리퍼 열기:** 물체를 들고 있지 않을 때는 항상 `set_gripper(0.0229)`로 열어 손목 카메라 하단 시야를 확보한다.
+- **능동 순찰 탐색:** 파노라마에서 모든 쓰레기나 통이 보이지 않으면 포기하지 말고, `navigate_to`로 열린 구역을 순찰 이동하며 매 지점에서 `observe()`·`scan_panorama()`로 사각지대(박스 뒤, 벽면, 모서리)를 확인한다.

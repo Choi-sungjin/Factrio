@@ -1,0 +1,1320 @@
+#!/usr/bin/env python3
+"""Direct, unguarded ROS 2 session backend for autonomous AI control.
+
+Exposes raw sensors (RGB-D, LiDAR, joints, TF, AprilTags) and direct primitives
+(drive, rotate, navigate_to, move_arm, move_joints, set_gripper, measure_pixel, stop).
+Physical and collision safety remain enforced by ros2_control joint limits and Nav2 collision_monitor.
+"""
+import argparse
+import base64
+import json
+import math
+import os
+import signal
+import sys
+import threading
+import time
+
+os.environ.setdefault('ROS_DOMAIN_ID', '82')
+os.environ.setdefault('ROS_LOCALHOST_ONLY', '1')
+os.environ.setdefault('RCUTILS_LOGGING_USE_STDOUT', '0')
+
+import cv2
+import numpy as np
+import rclpy
+from builtin_interfaces.msg import Duration as BuiltinDuration
+from control_msgs.action import FollowJointTrajectory
+from geometry_msgs.msg import PoseStamped, TwistStamped
+from nav_msgs.msg import Odometry
+try:
+    from nav2_msgs.action import NavigateToPose
+except ImportError:
+    NavigateToPose = None
+try:
+    from isaac_ros_apriltag_interfaces.msg import AprilTagDetectionArray
+except ImportError:
+    AprilTagDetectionArray = None
+try:
+    from factrio_interfaces.msg import TrashTarget, TrashTargets
+except ImportError:
+    TrashTarget = TrashTargets = None
+from rclpy.action import ActionClient
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.duration import Duration
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, Image, JointState, LaserScan
+from tf2_ros import Buffer, TransformListener
+from trajectory_msgs.msg import JointTrajectoryPoint
+
+BASE_FRAME = 'base_footprint'
+ARM_JOINTS = ['joint1', 'joint2', 'joint3', 'joint4']
+GRIPPER_JOINT = 'gripper_left_joint'
+
+BASE_X = -0.080
+SHOULDER_Z = 0.1775
+UPPER_X = 0.024
+UPPER_Z = 0.128
+FORE = 0.124
+HAND = 0.126
+UPPER = math.hypot(UPPER_X, UPPER_Z)
+OFFSET = math.atan2(UPPER_X, UPPER_Z)
+JOINT_LOWER = [-2.82, -1.79, -0.94, -1.79]
+JOINT_UPPER = [2.82, 1.57, 1.38, 2.04]
+
+CAMERAS = {
+    'pi': ('/pi_camera/image_raw', '/pi_camera/camera_info',
+           '/pi_camera/depth/image_raw', '/pi_camera/depth/camera_info'),
+    'wrist': ('/camera/color/image_raw', '/camera/color/camera_info',
+              '/camera/aligned_depth_to_color/image_raw', '/camera/aligned_depth_to_color/camera_info'),
+}
+TAG_KINDS = {30: 'can', 31: 'pet', 32: 'paper'}
+
+
+def wrap(angle: float) -> float:
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def yaw_of_quat(q) -> float:
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def tf_to_matrix(tf) -> np.ndarray:
+    t = tf.transform.translation
+    q = tf.transform.rotation
+    x, y, z, w = q.x, q.y, q.z, q.w
+    m = np.eye(4, dtype=float)
+    m[0, 0] = 1 - 2 * (y * y + z * z)
+    m[0, 1] = 2 * (x * y - z * w)
+    m[0, 2] = 2 * (x * z + y * w)
+    m[1, 0] = 2 * (x * y + z * w)
+    m[1, 1] = 1 - 2 * (x * x + z * z)
+    m[1, 2] = 2 * (y * z - x * w)
+    m[2, 0] = 2 * (x * z - y * w)
+    m[2, 1] = 2 * (y * z + x * w)
+    m[2, 2] = 1 - 2 * (x * x + y * y)
+    m[0, 3], m[1, 3], m[2, 3] = t.x, t.y, t.z
+    return m
+
+
+def arm_link_points(q):
+    j1, j2, j3, j4 = q
+    a1 = j2 - math.pi / 2.0 + OFFSET
+    a2 = j2 + j3
+    a3 = j2 + j3 + j4
+    c1, s1 = math.cos(j1), math.sin(j1)
+    r_el = UPPER * math.cos(a1)
+    z_el = SHOULDER_Z - UPPER * math.sin(a1)
+    r_wr = r_el + FORE * math.cos(a2)
+    z_wr = z_el - FORE * math.sin(a2)
+    r_mid = r_wr + 0.5 * HAND * math.cos(a3)
+    z_mid = z_wr - 0.5 * HAND * math.sin(a3)
+    r_tip = r_wr + HAND * math.cos(a3)
+    z_tip = z_wr - HAND * math.sin(a3)
+    return {
+        'elbow': (BASE_X + r_el * c1, r_el * s1, z_el),
+        'wrist': (BASE_X + r_wr * c1, r_wr * s1, z_wr),
+        'hand_mid': (BASE_X + r_mid * c1, r_mid * s1, z_mid),
+        'ee': (BASE_X + r_tip * c1, r_tip * s1, z_tip),
+    }
+
+
+def arm_self_collision(q):
+    """Reject poses where elbow, wrist/D435 camera, or hand enter the Waffle chassis, LiDAR tower, or floor."""
+    pts = arm_link_points(q)
+    for name, (px, py, pz) in pts.items():
+        z_floor = 0.020 if name == 'ee' else 0.028
+        if pz < z_floor:
+            return f'{name} floor collision (z={pz:.3f}m < {z_floor:.3f}m)'
+        # LDS-03 LiDAR tower keep-out (centered at x=-0.021, top z~0.155m)
+        if -0.11 <= px <= 0.075 and abs(py) <= 0.095 and pz < 0.175:
+            return f'{name} LiDAR self-collision (x={px:.3f}, y={py:.3f}, z={pz:.3f})'
+        # TurtleBot3 Waffle chassis deck keep-out (front edge x~0.140m, top plate z~0.110m)
+        z_deck = 0.135 if name in ('wrist', 'elbow') else 0.125
+        if -0.24 <= px <= 0.142 and abs(py) <= 0.165 and pz < z_deck:
+            return f'{name} chassis self-collision (x={px:.3f}, y={py:.3f}, z={pz:.3f})'
+    return None
+
+
+def arm_fk(q):
+    j1, j2, j3, j4 = q
+    a1 = j2 - math.pi / 2.0 + OFFSET
+    a2 = j2 + j3
+    a3 = j2 + j3 + j4
+    r = UPPER * math.cos(a1) + FORE * math.cos(a2) + HAND * math.cos(a3)
+    z = SHOULDER_Z - (UPPER * math.sin(a1) + FORE * math.sin(a2) + HAND * math.sin(a3))
+    return {
+        'x': round(BASE_X + r * math.cos(j1), 4),
+        'y': round(r * math.sin(j1), 4),
+        'z': round(z, 4),
+        'yaw': round(j1, 4),
+        'pitch': round(a3, 4),
+    }
+
+
+def arm_ik(x: float, y: float, z: float, pitch: float, check_collision: bool = True):
+    r = math.hypot(x - BASE_X, y)
+    wr = r - HAND * math.cos(pitch)
+    wz = z - SHOULDER_Z + HAND * math.sin(pitch)
+    c = (wr * wr + wz * wz - UPPER * UPPER - FORE * FORE) / (2.0 * UPPER * FORE)
+    if abs(c) > 1.0:
+        return None
+    bend = math.acos(c)
+    upper = math.atan2(-wz, wr) - math.atan2(FORE * math.sin(bend), UPPER + FORE * math.cos(bend))
+    q = [
+        math.atan2(y, x - BASE_X),
+        upper + math.pi / 2.0 - OFFSET,
+        upper + bend - (upper + math.pi / 2.0 - OFFSET),
+        pitch - upper - bend,
+    ]
+    for i in range(4):
+        if not (JOINT_LOWER[i] <= q[i] <= JOINT_UPPER[i]):
+            return None
+    if check_collision and arm_self_collision(q) is not None:
+        return None
+    return q
+
+
+def solve_arm_auto_pitch(x: float, y: float, z: float, pitch=None):
+    if pitch is not None:
+        p0 = float(pitch)
+        q = arm_ik(x, y, z, p0)
+        if q is not None:
+            return q, p0
+        # Fallback: search nearby collision-free pitches within +-0.45 rad of requested pitch
+        for step in range(1, 10):
+            for sign in (1, -1):
+                p = round(p0 + sign * step * 0.05, 3)
+                if -0.5 <= p <= 1.45:
+                    q = arm_ik(x, y, z, p)
+                    if q is not None:
+                        return q, p
+        return None, None
+    preferred = 0.85 if z < 0.12 else 0.15
+    candidates = sorted(
+        [round(preferred + d * 0.05, 3) for d in range(-30, 31) if -0.5 <= preferred + d * 0.05 <= 1.45],
+        key=lambda p: abs(p - preferred),
+    )
+    for p in candidates:
+        q = arm_ik(x, y, z, p)
+        if q is not None:
+            return q, p
+    return None, None
+
+
+def decode_rgb(msg: Image) -> np.ndarray:
+    arr = np.frombuffer(msg.data, dtype=np.uint8)
+    enc = msg.encoding.lower()
+    if enc == 'rgb8':
+        return np.ascontiguousarray(arr.reshape(msg.height, msg.width, 3))
+    if enc == 'bgr8':
+        return np.ascontiguousarray(arr.reshape(msg.height, msg.width, 3)[:, :, ::-1])
+    if enc == 'rgba8':
+        return np.ascontiguousarray(arr.reshape(msg.height, msg.width, 4)[:, :, :3])
+    if enc == 'bgra8':
+        return np.ascontiguousarray(arr.reshape(msg.height, msg.width, 4)[:, :, 2::-1])
+    raise RuntimeError(f'unsupported rgb encoding {msg.encoding}')
+
+
+def decode_depth_m(msg: Image) -> np.ndarray:
+    enc = msg.encoding.lower()
+    if enc in ('16uc1', 'mono16'):
+        return np.ascontiguousarray(np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width)).astype(np.float32) * 0.001
+    if enc == '32fc1':
+        return np.ascontiguousarray(np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.width))
+    raise RuntimeError(f'unsupported depth encoding {msg.encoding}')
+
+
+def encode_jpeg_b64(rgb: np.ndarray, quality: int = 80) -> str:
+    ok, buf = cv2.imencode('.jpg', np.ascontiguousarray(rgb[:, :, ::-1]), [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        raise RuntimeError('jpeg encode failed')
+    return base64.b64encode(buf.tobytes()).decode('ascii')
+
+
+def encode_depth_gray_b64(depth_m: np.ndarray, quality: int = 75) -> str:
+    small = cv2.resize(depth_m, (320, 240), interpolation=cv2.INTER_NEAREST)
+    valid = np.isfinite(small) & (small >= 0.08) & (small <= 2.5)
+    gray = np.zeros(small.shape, dtype=np.uint8)
+    if np.any(valid):
+        # Linear monotonic grayscale: close (0.15 m) -> 255 (white), far (2.0 m) -> 40 (dark gray), invalid -> 0 (black)
+        clipped = np.clip((small[valid] - 0.15) / (2.0 - 0.15), 0.0, 1.0)
+        gray[valid] = np.round(40.0 + (1.0 - clipped) * 215.0).astype(np.uint8)
+    ok, buf = cv2.imencode('.jpg', gray, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        raise RuntimeError('depth jpeg encode failed')
+    return base64.b64encode(buf.tobytes()).decode('ascii')
+
+
+_TAG_DETECTOR = None
+
+
+def _get_tag_detector():
+    global _TAG_DETECTOR
+    if _TAG_DETECTOR is not None:
+        return _TAG_DETECTOR
+    aruco = cv2.aruco
+    dictionary = aruco.getPredefinedDictionary(aruco.DICT_APRILTAG_36h11)
+    if hasattr(aruco, 'ArucoDetector'):
+        params = aruco.DetectorParameters()
+        detector = aruco.ArucoDetector(dictionary, params)
+        _TAG_DETECTOR = (detector, dictionary, params, lambda gray: detector.detectMarkers(gray)[:2])
+    else:
+        params = aruco.DetectorParameters_create()
+        _TAG_DETECTOR = (None, dictionary, params, lambda gray: aruco.detectMarkers(gray, dictionary, parameters=params)[:2])
+    return _TAG_DETECTOR
+
+
+def detect_tags(rgb: np.ndarray):
+    try:
+        _, _, _, detect = _get_tag_detector()
+        corners, ids = detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    except Exception:
+        return []
+    h, w = rgb.shape[:2]
+    found = []
+    for quad, tid in zip(corners, np.asarray(ids if ids is not None else [], dtype=int).ravel()):
+        pts = np.asarray(quad, dtype=np.float32).reshape(-1, 2)
+        if len(pts) != 4:
+            continue
+        cx, cy = pts.mean(axis=0)
+        found.append({
+            'id': int(tid),
+            'kind': TAG_KINDS.get(int(tid), 'unknown'),
+            'u': round(float(cx) / (w - 1), 4),
+            'v': round(float(cy) / (h - 1), 4),
+        })
+    return found
+
+
+def wait_future(future, timeout: float):
+    done = threading.Event()
+    future.add_done_callback(lambda _: done.set())
+    if not done.wait(max(0.0, timeout)):
+        future.cancel()
+        return None
+    return future.result()
+
+
+class FreeRobot(Node):
+    def __init__(self, sim_time: bool = True):
+        super().__init__('free_robot_session',
+                         parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, sim_time)])
+        self.group = ReentrantCallbackGroup()
+        self.lock = threading.Lock()
+        self.buf = Buffer(cache_time=Duration(seconds=15.0))
+        self.tl = TransformListener(self.buf, self, spin_thread=False)
+
+        self.cams = {c: {'rgb': None, 'rgb_info': None, 'depth': None, 'depth_info': None} for c in CAMERAS}
+        self.isaac_tags = {c: (None, 0.0) for c in CAMERAS}
+        self.trash_registry = []
+        self._next_trash_id = 1
+        self.odom = None
+        self.odom_wall_t = 0.0
+        self.scan = None
+        self.joints = {}
+
+        sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
+        rel_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
+        cam_qos = sensor_qos if not sim_time else rel_qos
+        self.sim_time = sim_time
+        for cam, (rgb_t, rgb_i, dep_t, dep_i) in CAMERAS.items():
+            self.create_subscription(Image, rgb_t, lambda m, c=cam: self._set_cam(c, 'rgb', m), cam_qos, callback_group=self.group)
+            self.create_subscription(CameraInfo, rgb_i, lambda m, c=cam: self._set_cam(c, 'rgb_info', m), cam_qos, callback_group=self.group)
+            self.create_subscription(Image, dep_t, lambda m, c=cam: self._set_cam(c, 'depth', m), cam_qos, callback_group=self.group)
+            self.create_subscription(CameraInfo, dep_i, lambda m, c=cam: self._set_cam(c, 'depth_info', m), cam_qos, callback_group=self.group)
+
+        self.create_subscription(Odometry, '/odom', self._on_odom, rel_qos, callback_group=self.group)
+        self.create_subscription(LaserScan, '/scan', self._on_scan, sensor_qos, callback_group=self.group)
+        self.create_subscription(JointState, '/joint_states', self._on_joints, rel_qos, callback_group=self.group)
+        if AprilTagDetectionArray is not None:
+            for cam in CAMERAS:
+                self.create_subscription(
+                    AprilTagDetectionArray,
+                    f'/apriltag/{cam}/detections',
+                    lambda m, c=cam: self._on_isaac_tags(c, m),
+                    sensor_qos,
+                    callback_group=self.group,
+                )
+
+        self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
+        latched_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.trash_pub = self.create_publisher(TrashTargets, '/trash_search_node/targets', latched_qos) if TrashTargets is not None else None
+        self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
+        self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
+        self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
+        self._active_nav_goal = None
+
+    def _set_cam(self, cam, key, msg):
+        with self.lock:
+            self.cams[cam][key] = msg
+
+    def _base_xy_to_map(self, bx: float, by: float):
+        cur_map = self.lookup_pose('map')
+        if cur_map is None:
+            return None
+        cyaw = cur_map['yaw_rad']
+        mx = cur_map['x'] + bx * math.cos(cyaw) - by * math.sin(cyaw)
+        my = cur_map['y'] + bx * math.sin(cyaw) + by * math.cos(cyaw)
+        return mx, my
+
+    def _publish_trash_targets(self):
+        if self.trash_pub is None or TrashTargets is None or TrashTarget is None:
+            return
+        msg = TrashTargets()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'map'
+        msg.label = 'registry'
+        for t in self.trash_registry:
+            item = TrashTarget()
+            item.id = int(t['id'])
+            item.status = str(t['status'])
+            item.position.x = float(t['x'])
+            item.position.y = float(t['y'])
+            item.position.z = 0.0
+            item.height_m = float(t['height_m'])
+            item.length_m = float(t['length_m'])
+            item.width_m = float(t['width_m'])
+            item.yaw_rad = 0.0
+            item.n_obs = int(t['n_obs'])
+            item.n_pts = int(t['n_pts'])
+            item.range_m = float(t['range_m'])
+            item.seen_in = ['measure_pixel']
+            msg.targets.append(item)
+        self.trash_pub.publish(msg)
+
+    def _register_trash_cluster(self, cx: float, cy: float, depth_x: float, width_y: float, height: float, pts_n: int):
+        mp = self._base_xy_to_map(cx, cy)
+        if mp is None:
+            return None
+        mx, my = mp
+        length_m = max(0.06, float(depth_x), float(width_y))
+        width_m = max(0.05, min(float(depth_x), float(width_y)))
+        rng = math.hypot(cx, cy)
+        matched = None
+        for t in self.trash_registry:
+            if t['status'] != 'picked' and math.hypot(t['x'] - mx, t['y'] - my) <= 0.14:
+                matched = t
+                break
+        if matched is not None:
+            matched['x'] = 0.5 * matched['x'] + 0.5 * mx
+            matched['y'] = 0.5 * matched['y'] + 0.5 * my
+            matched['length_m'] = max(matched['length_m'], length_m)
+            matched['width_m'] = max(matched['width_m'], width_m)
+            matched['height_m'] = max(matched['height_m'], float(height))
+            matched['n_obs'] += 1
+            matched['n_pts'] += int(pts_n)
+            matched['range_m'] = min(matched['range_m'], rng)
+            if matched['status'] != 'approaching':
+                matched['status'] = 'candidate'
+            tid = matched['id']
+        else:
+            tid = self._next_trash_id
+            self._next_trash_id += 1
+            self.trash_registry.append({
+                'id': tid,
+                'status': 'candidate',
+                'x': mx,
+                'y': my,
+                'height_m': float(height),
+                'length_m': length_m,
+                'width_m': width_m,
+                'n_obs': 1,
+                'n_pts': int(pts_n),
+                'range_m': rng,
+            })
+        self._publish_trash_targets()
+        return tid
+
+    def _set_trash_status_near_map(self, mx: float, my: float, radius: float, status: str, revert_other_approaching: bool = False):
+        changed = False
+        for t in self.trash_registry:
+            if t['status'] == 'picked':
+                continue
+            near = math.hypot(t['x'] - mx, t['y'] - my) <= radius
+            if near and t['status'] != status:
+                t['status'] = status
+                changed = True
+            elif revert_other_approaching and not near and t['status'] == 'approaching':
+                t['status'] = 'candidate'
+                changed = True
+        if changed:
+            self._publish_trash_targets()
+
+    def _on_isaac_tags(self, cam, msg):
+        with self.lock:
+            self.isaac_tags[cam] = (msg, time.monotonic())
+
+    def _get_tags(self, cam: str, rgb: np.ndarray, info_msg=None, max_age: float = 2.0):
+        with self.lock:
+            det_msg, det_t = self.isaac_tags.get(cam, (None, 0.0))
+        if det_msg is not None and (time.monotonic() - det_t) <= max_age:
+            h, w = rgb.shape[:2]
+            iw = int(info_msg.width) if info_msg is not None and info_msg.width > 0 else w
+            ih = int(info_msg.height) if info_msg is not None and info_msg.height > 0 else h
+            frame_id = det_msg.header.frame_id or (info_msg.header.frame_id if info_msg is not None else '')
+            tf_base = None
+            if frame_id:
+                try:
+                    tf = self.buf.lookup_transform(BASE_FRAME, frame_id, Time(), timeout=Duration(seconds=0.1))
+                    tf_base = tf_to_matrix(tf)
+                except Exception:
+                    tf_base = None
+            found = []
+            for det in det_msg.detections:
+                tid = int(det.id)
+                item = {
+                    'id': tid,
+                    'kind': TAG_KINDS.get(tid, 'unknown'),
+                    'u': round(float(det.center.x) / max(1, iw - 1), 4),
+                    'v': round(float(det.center.y) / max(1, ih - 1), 4),
+                    'source': 'isaac_ros_apriltag',
+                }
+                pos = det.pose.pose.pose.position
+                if math.isfinite(pos.x) and math.isfinite(pos.y) and math.isfinite(pos.z) and (pos.x or pos.y or pos.z):
+                    p_cam = np.array([float(pos.x), float(pos.y), float(pos.z), 1.0])
+                    item['point_camera'] = [round(float(c), 4) for c in p_cam[:3]]
+                    if tf_base is not None:
+                        pb = tf_base @ p_cam
+                        item['point_base_footprint'] = [round(float(c), 4) for c in pb[:3]]
+                found.append(item)
+            return found
+        return detect_tags(rgb)
+
+    def _on_odom(self, msg):
+        with self.lock:
+            self.odom = msg
+            self.odom_wall_t = time.monotonic()
+
+    def _fresh_odom_pose(self, max_age: float = 0.45):
+        if self.sim_time:
+            return self.lookup_pose('odom')
+        with self.lock:
+            m = self.odom
+            age = time.monotonic() - self.odom_wall_t if m is not None else 999.0
+        if m is not None and age <= max_age:
+            p = m.pose.pose.position
+            return {'x': round(p.x, 4), 'y': round(p.y, 4), 'z': round(p.z, 4), 'yaw_rad': round(yaw_of_quat(m.pose.pose.orientation), 4)}
+        return None
+
+    def _on_scan(self, msg):
+        with self.lock:
+            self.scan = msg
+
+    def _on_joints(self, msg):
+        with self.lock:
+            for name, pos in zip(msg.name, msg.position):
+                self.joints[name] = float(pos)
+
+    def lookup_pose(self, parent: str, child: str = BASE_FRAME):
+        try:
+            tf = self.buf.lookup_transform(parent, child, Time(), timeout=Duration(seconds=0.5))
+            p = tf.transform.translation
+            return {'x': round(p.x, 4), 'y': round(p.y, 4), 'z': round(p.z, 4), 'yaw_rad': round(yaw_of_quat(tf.transform.rotation), 4)}
+        except Exception:
+            return None
+
+    def scan_sectors(self):
+        with self.lock:
+            s = self.scan
+        if s is None:
+            return None
+        ranges = np.asarray(s.ranges, dtype=float)
+        angles = s.angle_min + np.arange(len(ranges)) * s.angle_increment
+        valid = np.isfinite(ranges) & (ranges >= max(0.125, s.range_min)) & (ranges <= s.range_max)
+        sectors = [
+            ('front', -0.39, 0.39), ('front_left', 0.39, 1.18), ('left', 1.18, 1.96),
+            ('back_left', 1.96, 2.75), ('back_right', -2.75, -1.96), ('right', -1.96, -1.18),
+            ('front_right', -1.18, -0.39),
+        ]
+        out = {}
+        wrapped = np.arctan2(np.sin(angles), np.cos(angles))
+        for name, lo, hi in sectors:
+            m = valid & (wrapped >= lo) & (wrapped < hi)
+            out[name] = round(float(ranges[m].min()), 3) if np.any(m) else None
+        back_m = valid & ((wrapped >= 2.75) | (wrapped < -2.75))
+        out['back'] = round(float(ranges[back_m].min()), 3) if np.any(back_m) else None
+        return out
+
+    def joint_summary(self):
+        with self.lock:
+            j = dict(self.joints)
+        arm = [round(j[n], 4) for n in ARM_JOINTS] if all(n in j for n in ARM_JOINTS) else None
+        grip = round(j[GRIPPER_JOINT], 4) if GRIPPER_JOINT in j else None
+        return {'arm': arm, 'gripper': grip, 'ee_base_footprint': arm_fk(arm) if arm else None}
+
+    def observe(self, wait_sec: float = 10.0):
+        deadline = time.monotonic() + wait_sec
+        while time.monotonic() < deadline:
+            with self.lock:
+                if self.sim_time:
+                    ready = all(self.cams[c]['rgb'] is not None and self.cams[c]['depth'] is not None for c in CAMERAS)
+                else:
+                    ready = (
+                        self.cams['wrist']['rgb'] is not None
+                        and self.cams['wrist']['depth'] is not None
+                        and self.cams['pi']['rgb'] is not None
+                        and bool(self.joints)
+                        and self.scan is not None
+                    )
+            if ready:
+                break
+            time.sleep(0.05)
+        images = []
+        tags = {}
+        with self.lock:
+            snap = {c: dict(self.cams[c]) for c in CAMERAS}
+        # Always return images in fixed order: 1) wrist_depth (linear grayscale), 2) wrist (RGB), 3) pi (3rd-floor RGB)
+        if snap['wrist']['depth'] is not None:
+            dep = decode_depth_m(snap['wrist']['depth'])
+            images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75)})
+        for cam in ('wrist', 'pi'):
+            if snap[cam]['rgb'] is not None:
+                rgb = decode_rgb(snap[cam]['rgb'])
+                tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
+                small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+                images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75)})
+            else:
+                tags[cam] = []
+        return {
+            'ok': True,
+            'message': 'observed',
+            'images': images,
+            'state': {
+                'pose_map': self.lookup_pose('map'),
+                'pose_odom': self.lookup_pose('odom'),
+                'joints': self.joint_summary(),
+                'scan_m': self.scan_sectors(),
+                'tags': tags,
+            },
+        }
+
+    def measure_pixel(self, u: float, v: float, camera: str = 'wrist'):
+        if camera not in CAMERAS:
+            return {'ok': False, 'message': f'unknown camera {camera}'}
+        with self.lock:
+            dep_msg = self.cams[camera]['depth']
+            info_msg = self.cams[camera]['depth_info'] or self.cams[camera]['rgb_info']
+        if dep_msg is None or info_msg is None:
+            return {'ok': False, 'message': f'{camera} depth/camera_info not ready'}
+        depth = decode_depth_m(dep_msg)
+        h, w = depth.shape
+        px = min(w - 1, max(0, int(round(u * (w - 1)))))
+        py = min(h - 1, max(0, int(round(v * (h - 1)))))
+        win = depth[max(0, py - 4):py + 5, max(0, px - 4):px + 5]
+        valid = win[np.isfinite(win) & (win > 0.05) & (win < 4.0)]
+        if valid.size == 0:
+            win = depth[max(0, py - 10):py + 11, max(0, px - 10):px + 11]
+            valid = win[np.isfinite(win) & (win > 0.05) & (win < 4.0)]
+        if valid.size == 0:
+            return {'ok': False, 'message': f'no valid depth around ({u:.3f}, {v:.3f}) — object may be closer than D435 min depth (0.18m) or transparent; back up 0.10m with move_base(distance=-0.10) and re-measure on opaque cap/label'}
+        z = float(np.median(valid))
+        k = np.array(info_msg.k, dtype=float).reshape(3, 3)
+        xc = (u * (w - 1) - k[0, 2]) / k[0, 0] * z
+        yc = (v * (h - 1) - k[1, 2]) / k[1, 1] * z
+        p_cam = np.array([xc, yc, z, 1.0])
+        out = {'u': round(u, 4), 'v': round(v, 4), 'depth_m': round(z, 4), 'point_camera': [round(c, 4) for c in p_cam[:3]]}
+        tf_base = None
+        try:
+            tf = self.buf.lookup_transform(BASE_FRAME, dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.5))
+            tf_base = tf_to_matrix(tf)
+            p = tf_base @ p_cam
+            out[f'point_{BASE_FRAME}'] = [round(float(c), 4) for c in p[:3]]
+        except Exception as e:
+            out[f'point_{BASE_FRAME}_error'] = str(e)
+        try:
+            tf_map = self.buf.lookup_transform('map', dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.15))
+            pm = tf_to_matrix(tf_map) @ p_cam
+            out['point_map'] = [round(float(c), 4) for c in pm[:3]]
+        except Exception:
+            pass
+
+        # 3D object cluster estimation in base_footprint around the clicked surface point
+        if tf_base is not None and 'point_base_footprint' in out:
+            seed = np.array(out['point_base_footprint'], dtype=float)
+            # Sample a 160x160 ROI around (px, py) with stride 2
+            stride = 1 if w <= 200 else 2
+            rad = 40 if w <= 200 else 80
+            y0, y1 = max(0, py - rad), min(h, py + rad + 1)
+            x0, x1 = max(0, px - rad), min(w, px + rad + 1)
+            roi = depth[y0:y1:stride, x0:x1:stride]
+            ys, xs = np.mgrid[y0:y1:stride, x0:x1:stride]
+            m = np.isfinite(roi) & (roi > 0.06) & (roi < 2.5) & (np.abs(roi - z) < 0.14)
+            if int(m.sum()) >= 20:
+                zv = roi[m].astype(float)
+                xv = (xs[m].astype(float) - k[0, 2]) / k[0, 0] * zv
+                yv = (ys[m].astype(float) - k[1, 2]) / k[1, 1] * zv
+                pts_c = np.vstack((xv, yv, zv, np.ones_like(zv)))
+                pts_b = (tf_base @ pts_c)[:3].T
+                # Keep above-floor points within 9 cm horizontally of the clicked surface point
+                near = (pts_b[:, 2] > 0.012) & (pts_b[:, 2] < 0.28) & (np.hypot(pts_b[:, 0] - seed[0], pts_b[:, 1] - seed[1]) < 0.11)
+                obj = pts_b[near]
+                if len(obj) >= 15:
+                    lo = np.percentile(obj, 3, axis=0)
+                    hi = np.percentile(obj, 97, axis=0)
+                    dims = hi - lo
+                    # Front-surface visible depth underestimates full X thickness for cylinders/boxes;
+                    # use lateral width (dy) as cross-section diameter when dx < dy for upright objects.
+                    height = float(hi[2])
+                    width_y = float(dims[1])
+                    depth_x = float(dims[0])
+                    upright = height > max(0.085, width_y * 1.15)
+                    est_thick_x = max(0.052, depth_x, min(0.070, width_y)) if upright else max(0.040, depth_x, min(0.070, height))
+                    cx = float(lo[0] + est_thick_x * 0.5)
+                    cy = float(0.5 * (lo[1] + hi[1]))
+                    cz = float(max(0.055, min(0.075, height * 0.5))) if upright else float(max(0.026, min(0.045, height * 0.5)))
+                    rec_pitch = 0.30 if upright else 1.00
+                    target_x = 0.250 if upright else 0.205
+                    # Use full reachable arm workspace so the AI never gets stuck ping-ponging 1-3 cm wheel micro-moves
+                    approach_needed = (cx > 0.290 or cx < 0.195 or abs(cy) > 0.065) if upright else (cx > 0.250 or cx < 0.155 or abs(cy) > 0.060)
+                    graspable_width_ok = width_y <= 0.064
+                    cluster_out = {
+                        'pose_type': 'upright' if upright else 'lying_or_low',
+                        'dims_m': [round(depth_x, 4), round(width_y, 4), round(height, 4)],
+                        'center_base_footprint': [round(cx, 4), round(cy, 4), round(cz, 4)],
+                        'recommended_grasp': {'x': round(cx, 4), 'y': round(cy, 4), 'z': round(cz, 4), 'pitch': rec_pitch},
+                        'graspable_width_ok': graspable_width_ok,
+                        'approach_needed': approach_needed,
+                        'points': int(len(obj)),
+                    }
+                    if not graspable_width_ok:
+                        cluster_out['pose_warning'] = (
+                            f'width_y={width_y*1000:.0f}mm exceeds 64mm safe jaw limit (max 68.2mm). '
+                            'Do NOT grasp in this orientation: first nudge one end with closed gripper (move_arm) to rotate it OR orbit ~90deg to face its narrow side, then re-observe.'
+                        )
+                    if approach_needed:
+                        cluster_out['suggested_move_base'] = {
+                            'angle': round(math.atan2(cy, max(0.05, cx)), 3),
+                            'distance': round(math.hypot(cx, cy) - target_x, 3),
+                        }
+                    tid = self._register_trash_cluster(cx, cy, depth_x, width_y, height, int(len(obj)))
+                    if tid is not None:
+                        cluster_out['trash_mark_id'] = tid
+                    out['object_cluster'] = cluster_out
+        return {'ok': True, 'message': 'measured', 'images': [], 'state': out}
+
+    def _pub_twist(self, vx: float, wz: float):
+        msg = TwistStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = BASE_FRAME
+        msg.twist.linear.x = float(vx)
+        msg.twist.angular.z = float(wz)
+        self.cmd_pub.publish(msg)
+
+    def stop(self):
+        gh = self._active_nav_goal
+        if gh is not None:
+            try:
+                wait_future(gh.cancel_goal_async(), 2.0)
+            except Exception:
+                pass
+            self._active_nav_goal = None
+        for _ in range(8):
+            self._pub_twist(0.0, 0.0)
+            time.sleep(0.04)
+        res = self.observe(wait_sec=0.5)
+        res['message'] = 'stopped'
+        return res
+
+    def navigate_to(self, x: float, y: float, yaw=None, frame: str = 'map', timeout: float = 45.0):
+        if self.nav_client is None:
+            return {'ok': False, 'message': 'nav2_msgs not installed in this container', 'images': [], 'state': {}}
+        if not self.nav_client.wait_for_server(timeout_sec=5.0):
+            return {'ok': False, 'message': 'Nav2 /navigate_to_pose action server unavailable (is factrio_navigation running?)', 'images': [], 'state': {}}
+        tx, ty = float(x), float(y)
+        frame = str(frame or 'map')
+        cur_map = self.lookup_pose('map')
+        if frame == BASE_FRAME:
+            if cur_map is None:
+                return {'ok': False, 'message': 'map TF unavailable (AMCL not localized yet)', 'images': [], 'state': {}}
+            cyaw = cur_map['yaw_rad']
+            gx = cur_map['x'] + tx * math.cos(cyaw) - ty * math.sin(cyaw)
+            gy = cur_map['y'] + tx * math.sin(cyaw) + ty * math.cos(cyaw)
+            gyaw = wrap(cyaw + float(yaw)) if yaw is not None else math.atan2(gy - cur_map['y'], gx - cur_map['x'])
+        else:
+            gx, gy = tx, ty
+            if yaw is not None:
+                gyaw = float(yaw)
+            elif cur_map is not None and math.hypot(gx - cur_map['x'], gy - cur_map['y']) > 0.05:
+                gyaw = math.atan2(gy - cur_map['y'], gx - cur_map['x'])
+            elif cur_map is not None:
+                gyaw = cur_map['yaw_rad']
+            else:
+                gyaw = 0.0
+
+        self._set_trash_status_near_map(gx, gy, radius=0.38, status='approaching', revert_other_approaching=True)
+        goal = NavigateToPose.Goal()
+        goal.pose = PoseStamped()
+        goal.pose.header.frame_id = 'map'
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x = gx
+        goal.pose.pose.position.y = gy
+        goal.pose.pose.position.z = 0.0
+        goal.pose.pose.orientation.z = math.sin(gyaw * 0.5)
+        goal.pose.pose.orientation.w = math.cos(gyaw * 0.5)
+
+        gh = wait_future(self.nav_client.send_goal_async(goal), 5.0)
+        if gh is None or not gh.accepted:
+            res = self.observe(wait_sec=1.0)
+            res['ok'] = False
+            res['message'] = f'navigate_to rejected for map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
+            return res
+        self._active_nav_goal = gh
+        result = wait_future(gh.get_result_async(), max(5.0, float(timeout)))
+        self._active_nav_goal = None
+        if result is None:
+            try:
+                wait_future(gh.cancel_goal_async(), 2.0)
+            except Exception:
+                pass
+            self._wait_fresh_wrist(1.5)
+            res = self.observe(wait_sec=1.0)
+            res['ok'] = False
+            res['message'] = f'navigate_to timeout ({timeout:.1f}s) toward map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
+            return res
+        status = int(result.status)
+        ok = status == 4  # SUCCEEDED
+        self._wait_fresh_wrist(1.5)
+        res = self.observe(wait_sec=1.0)
+        res['ok'] = ok
+        status_names = {4: 'succeeded', 5: 'canceled', 6: 'aborted'}
+        res['message'] = f'navigate_to {status_names.get(status, f"status={status}")} target map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
+        return res
+
+    def lidar_min_in_cone(self, mode: str):
+        with self.lock:
+            s = self.scan
+        if s is None:
+            return None
+        ranges = np.asarray(s.ranges, dtype=float)
+        angles = s.angle_min + np.arange(len(ranges)) * s.angle_increment
+        wrapped = np.arctan2(np.sin(angles), np.cos(angles))
+        valid = np.isfinite(ranges) & (ranges >= max(0.125, s.range_min)) & (ranges <= s.range_max)
+        if mode == 'front':
+            m = valid & (np.abs(wrapped) <= 0.61)
+        elif mode == 'back':
+            m = valid & (np.abs(wrapped) >= 2.53)
+        else:
+            m = valid
+        return float(ranges[m].min()) if np.any(m) else None
+
+    def _wait_fresh_wrist(self, timeout: float = 1.5):
+        if self.sim_time:
+            return
+        with self.lock:
+            prev_rgb = self.cams['wrist']['rgb']
+            prev_dep = self.cams['wrist']['depth']
+        deadline = time.monotonic() + max(0.2, float(timeout))
+        while time.monotonic() < deadline:
+            with self.lock:
+                got_rgb = self.cams['wrist']['rgb'] is not prev_rgb
+                got_dep = self.cams['wrist']['depth'] is not prev_dep
+            if got_rgb and got_dep:
+                break
+            time.sleep(0.04)
+
+    def move_base(self, angle: float = 0.0, distance: float = 0.0, speed: float = 0.14, rot_speed: float = 0.55,
+                  stop_dist: float = 0.20, ignore_lidar: bool = False):
+        angle = float(angle)
+        distance = float(distance)
+        parts = []
+        ok = True
+        if abs(angle) > 0.02:
+            rot_stop = 0.0 if ignore_lidar or float(stop_dist) <= 0.0 else min(0.14, float(stop_dist))
+            r_ok, r_msg = self._wheel_rotate(angle, speed=float(rot_speed), stop_dist=rot_stop, ignore_lidar=ignore_lidar)
+            parts.append(r_msg)
+            if not r_ok:
+                self._wait_fresh_wrist(1.5)
+                res = self.observe(wait_sec=1.0)
+                res['ok'] = False
+                res['message'] = f'move_base stopped during rotate: {r_msg}'
+                return res
+        if abs(distance) > 0.008:
+            d_ok, d_msg = self._wheel_drive(distance, speed=float(speed), stop_dist=float(stop_dist), ignore_lidar=ignore_lidar)
+            parts.append(d_msg)
+            ok = d_ok
+        self._wait_fresh_wrist(1.5)
+        res = self.observe(wait_sec=1.0)
+        res['ok'] = ok
+        res['message'] = f'move_base ({" -> ".join(parts)})' if parts else 'move_base: no motion requested'
+        return res
+
+    def _wheel_rotate(self, angle: float, speed: float = 1.40, stop_dist: float = 0.14, ignore_lidar: bool = False):
+        speed = max(0.1, min(1.80, abs(float(speed))))
+        use_lidar = (not bool(ignore_lidar)) and float(stop_dist) > 0.0
+        guard = max(0.08, float(stop_dist)) if use_lidar else 0.0
+        start = self._fresh_odom_pose() or self.lookup_pose('odom')
+        if start is None:
+            return False, 'odom TF unavailable'
+        target = float(angle)
+        prev_yaw = start['yaw_rad']
+        acc = 0.0
+        t0 = time.monotonic()
+        timeout = (abs(target) / max(speed, 0.15) * 1.45 + 0.45) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.2) * 2.5 + 3.0)
+        reason = 'reached'
+        stop_detail = ''
+        while time.monotonic() - t0 < timeout:
+            if use_lidar:
+                near = self.lidar_min_in_cone('all')
+                if near is not None and near < guard:
+                    reason = 'lidar_stop'
+                    stop_detail = f'obstacle at {near:.3f} m (< {guard:.3f} m)'
+                    break
+            cur = self._fresh_odom_pose()
+            if cur is None:
+                self._pub_twist(0.0, 0.0)
+                time.sleep(0.04)
+                continue
+            acc += wrap(cur['yaw_rad'] - prev_yaw)
+            prev_yaw = cur['yaw_rad']
+            rem = target - acc
+            if abs(rem) <= 0.02:
+                break
+            w_mag = speed if abs(rem) > 0.25 else max(0.18, speed * (abs(rem) / 0.25))
+            self._pub_twist(0.0, math.copysign(w_mag, rem))
+            time.sleep(0.04)
+        for _ in range(5):
+            self._pub_twist(0.0, 0.0)
+            time.sleep(0.03)
+        time.sleep(0.12)
+        msg = (
+            f'lidar_stop: {stop_detail} after turning {acc:.3f} rad (requested {target:.3f} rad)'
+            if reason == 'lidar_stop'
+            else f'rotate {reason}: turned {acc:.3f} rad (requested {target:.3f} rad)'
+        )
+        return reason == 'reached', msg
+
+    def _wheel_drive(self, distance: float, speed: float = 0.26, stop_dist: float = 0.20, ignore_lidar: bool = False):
+        target = float(distance)
+        speed = max(0.03, min(0.26, abs(float(speed))))
+        if not self.sim_time and abs(target) < 0.06:
+            speed = min(speed, 0.07)
+        direction = 1.0 if target >= 0 else -1.0
+        cone = 'front' if direction > 0 else 'back'
+        use_lidar = (not bool(ignore_lidar)) and float(stop_dist) > 0.0
+        guard = (max(0.10, float(stop_dist)) if direction > 0 else max(0.24, float(stop_dist))) if use_lidar else 0.0
+        start = self._fresh_odom_pose() or self.lookup_pose('odom')
+        if start is None:
+            return False, 'odom TF unavailable'
+        t0 = time.monotonic()
+        timeout = (abs(target) / max(speed, 0.05) * 1.35 + 0.30) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.1) * 2.5 + 3.0)
+        reason = 'reached'
+        stop_detail = ''
+        while time.monotonic() - t0 < timeout:
+            if use_lidar:
+                near = self.lidar_min_in_cone(cone)
+                if near is not None and near < guard:
+                    reason = 'lidar_stop'
+                    stop_detail = f'{cone} obstacle at {near:.3f} m (< {guard:.3f} m)'
+                    break
+            cur = self._fresh_odom_pose()
+            if cur is None:
+                self._pub_twist(0.0, 0.0)
+                time.sleep(0.04)
+                continue
+            dx, dy = cur['x'] - start['x'], cur['y'] - start['y']
+            signed = dx * math.cos(start['yaw_rad']) + dy * math.sin(start['yaw_rad'])
+            rem = abs(target) - signed * direction
+            if rem <= 0.008:
+                break
+            v = direction * (speed if rem > 0.08 else max(0.05, speed * (rem / 0.08)))
+            self._pub_twist(v, 0.0)
+            time.sleep(0.04)
+        for _ in range(5):
+            self._pub_twist(0.0, 0.0)
+            time.sleep(0.03)
+        time.sleep(0.12)
+        cur = self.lookup_pose('odom')
+        moved = ((cur['x'] - start['x']) * math.cos(start['yaw_rad']) + (cur['y'] - start['y']) * math.sin(start['yaw_rad'])) if cur else 0.0
+        msg = (
+            f'lidar_stop: {stop_detail} after moving {moved:.3f} m (requested {target:.3f} m)'
+            if reason == 'lidar_stop'
+            else f'drive {reason}: moved {moved:.3f} m (requested {target:.3f} m)'
+        )
+        return reason == 'reached', msg
+
+    def _send_smooth_arm(self, target_q, duration: float = 0.85, steps: int = 8):
+        if not self.arm_client.wait_for_server(timeout_sec=5.0):
+            return False, 'arm_controller unavailable'
+        with self.lock:
+            q0 = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
+        q1 = [float(v) for v in target_q]
+        dur = max(0.25, float(duration))
+        if not self.sim_time:
+            if q0 is not None:
+                # Protect gravity-loaded shoulder (joint2) strictly (<=0.65 rad/s) while allowing brisk short yaw/nudge sweeps
+                dq_j2 = abs(q1[1] - q0[1])
+                dq_other = max(abs(q1[0] - q0[0]), abs(q1[2] - q0[2]), abs(q1[3] - q0[3]))
+                dur = max(dur, 0.55, dq_j2 / 0.65, dq_other / 1.15)
+            else:
+                dur = max(dur, 1.35)
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = ARM_JOINTS
+        if q0 is None or steps <= 1:
+            pt = JointTrajectoryPoint()
+            pt.positions = q1
+            pt.velocities = [0.0] * 4
+            pt.time_from_start = BuiltinDuration(sec=int(dur), nanosec=int((dur - int(dur)) * 1e9))
+            goal.trajectory.points = [pt]
+        else:
+            pts = []
+            for i in range(1, steps + 1):
+                s = i / float(steps)
+                u = 10.0 * s**3 - 15.0 * s**4 + 6.0 * s**5
+                du = (30.0 * s**2 - 60.0 * s**3 + 30.0 * s**4) / dur
+                t = dur * s
+                pt = JointTrajectoryPoint()
+                pt.positions = [q0[k] + (q1[k] - q0[k]) * u for k in range(4)]
+                pt.velocities = [(q1[k] - q0[k]) * du for k in range(4)]
+                pt.time_from_start = BuiltinDuration(sec=int(t), nanosec=int((t - int(t)) * 1e9))
+                pts.append(pt)
+            goal.trajectory.points = pts
+        gh = wait_future(self.arm_client.send_goal_async(goal), 5.0)
+        if gh is None or not gh.accepted:
+            return False, 'rejected'
+        result = wait_future(gh.get_result_async(), dur + 6.0)
+        ok = result is not None and int(result.status) == 4
+        return ok, f'status={result.status if result else "timeout"}'
+
+    def _send_gripper(self, position: float, duration: float = 0.55):
+        pos = max(-0.010, min(0.023, float(position)))
+        if not self.gripper_client.wait_for_server(timeout_sec=5.0):
+            return False, None
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = [GRIPPER_JOINT]
+        pt = JointTrajectoryPoint()
+        pt.positions = [pos]
+        dur = max(0.2, float(duration))
+        pt.time_from_start = BuiltinDuration(sec=int(dur), nanosec=int((dur - int(dur)) * 1e9))
+        goal.trajectory.points = [pt]
+        gh = wait_future(self.gripper_client.send_goal_async(goal), 5.0)
+        if gh is None or not gh.accepted:
+            return False, None
+        wait_future(gh.get_result_async(), dur + 4.0)
+        time.sleep(0.55 if not self.sim_time else 0.18)
+        return True, self.joint_summary()['gripper']
+
+    def move_joints(self, joints, duration: float = 0.85):
+        if len(joints) != 4:
+            return {'ok': False, 'message': 'joints must have 4 values [j1, j2, j3, j4]'}
+        ok, detail = self._send_smooth_arm(joints, duration=duration)
+        time.sleep(0.10)
+        res = self.observe(wait_sec=1.0)
+        res['ok'] = ok
+        res['message'] = f'move_joints {detail} target={[round(float(v), 3) for v in joints]}'
+        return res
+
+    def move_arm(self, x=None, y=None, z=None, pitch=None, joints=None, preset=None, duration: float = 0.85):
+        presets = {
+            'stow': [0.0, -1.40, 1.10, 0.30],
+            'carry': [0.0, -0.747, 0.648, 0.099],
+        }
+        if preset is not None:
+            if preset not in presets:
+                return {'ok': False, 'message': f'unknown preset {preset} (use stow or carry)'}
+            res = self.move_joints(presets[preset], duration=duration)
+            res['message'] = f'move_arm preset={preset} -> ' + res['message']
+            return res
+        if joints is not None:
+            return self.move_joints(joints, duration=duration)
+        if x is None or y is None or z is None:
+            return {'ok': False, 'message': 'move_arm requires either preset ("stow"|"carry"), joints[4], or (x, y, z)'}
+        q, solved_pitch = solve_arm_auto_pitch(float(x), float(y), float(z), pitch)
+        if q is None:
+            return {'ok': False, 'message': f'IK unreachable for ({float(x):.3f}, {float(y):.3f}, {float(z):.3f}) pitch={pitch}'}
+        res = self.move_joints(q, duration=duration)
+        res['message'] = f'move_arm ({float(x):.3f}, {float(y):.3f}, {float(z):.3f}, pitch={solved_pitch:.3f}) -> ' + res['message']
+        return res
+
+    def set_gripper(self, position: float, duration: float = 0.55):
+        ok, measured = self._send_gripper(position, duration=duration)
+        res = self.observe(wait_sec=1.0)
+        res['ok'] = ok
+        res['message'] = f'set_gripper target={float(position):.4f} measured={measured}'
+        return res
+
+    def _plan_cartesian_line(self, p0, p1, pitch: float, steps: int = 8):
+        qs = []
+        cur_p = float(pitch)
+        for i in range(1, steps + 1):
+            s = i / float(steps)
+            u = 10.0 * s**3 - 15.0 * s**4 + 6.0 * s**5
+            px = p0[0] + (p1[0] - p0[0]) * u
+            py = p0[1] + (p1[1] - p0[1]) * u
+            pz = p0[2] + (p1[2] - p0[2]) * u
+            q, cur_p = solve_arm_auto_pitch(px, py, pz, cur_p)
+            if q is None:
+                return None, f'cartesian IK failed at step {i}/{steps}'
+            qs.append((s, q))
+        return qs, 'ok'
+
+    def _send_cartesian_line(self, p0, p1, pitch: float, duration: float = 0.65, steps: int = 8, preplanned=None):
+        if not self.arm_client.wait_for_server(timeout_sec=5.0):
+            return False, 'arm_controller unavailable'
+        if preplanned is not None:
+            qs = preplanned
+        else:
+            qs, err = self._plan_cartesian_line(p0, p1, pitch, steps=steps)
+            if qs is None:
+                return False, err
+        dur = max(0.3, float(duration))
+        if not self.sim_time:
+            dur = max(dur, 1.25)
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = ARM_JOINTS
+        pts = []
+        for idx, (s, q) in enumerate(qs):
+            t = dur * s
+            pt = JointTrajectoryPoint()
+            pt.positions = q
+            if idx == len(qs) - 1:
+                pt.velocities = [0.0] * 4
+            else:
+                q_next = qs[idx + 1][1]
+                dt = dur / float(steps)
+                pt.velocities = [(q_next[k] - q[k]) / dt for k in range(4)]
+            pt.time_from_start = BuiltinDuration(sec=int(t), nanosec=int((t - int(t)) * 1e9))
+            pts.append(pt)
+        goal.trajectory.points = pts
+        gh = wait_future(self.arm_client.send_goal_async(goal), 5.0)
+        if gh is None or not gh.accepted:
+            return False, 'rejected'
+        result = wait_future(gh.get_result_async(), dur + 6.0)
+        ok = result is not None and int(result.status) == 4
+        return ok, f'status={result.status if result else "timeout"}'
+
+    def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
+        x, y, z = float(x), float(y), float(z)
+        q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)
+        if q_target is None:
+            ang = round(math.atan2(y, max(0.05, x)), 3)
+            dist = round(max(0.0, math.hypot(x, y) - 0.24), 3)
+            return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move closer first: move_base(angle={ang}, distance={dist}).'}
+        az = math.atan2(y, x - BASE_X)
+        back = max(0.03, min(0.10, float(pregrasp_back)))
+        is_upright_front = (pitch is not None and float(pitch) <= 0.50) or (pitch is None and p_sol <= 0.50)
+        if is_upright_front:
+            # Never descend diagonally over a tall upright bottle (wrist D435 camera overhangs +58mm above link5 and knocks it over)
+            candidates = [
+                (x - back * math.cos(az), y - back * math.sin(az), z),
+                (x - 0.04 * math.cos(az), y - 0.04 * math.sin(az), z),
+                (x - 0.03 * math.cos(az), y - 0.03 * math.sin(az), z),
+            ]
+        else:
+            candidates = [
+                (x - back * math.cos(p_sol) * math.cos(az), y - back * math.cos(p_sol) * math.sin(az), z + back * math.sin(p_sol)),
+                (x - 0.04 * math.cos(az), y - 0.04 * math.sin(az), z + 0.075),
+                (x - 0.02 * math.cos(az), y - 0.02 * math.sin(az), z + 0.095),
+                (x, y, z + 0.080),
+            ]
+        q_pre = None
+        px = py = pz = 0.0
+        entry_qs = None
+        for cpx, cpy, cpz in candidates:
+            cq, cp = solve_arm_auto_pitch(cpx, cpy, cpz, p_sol)
+            if cq is None:
+                continue
+            plan_qs, _ = self._plan_cartesian_line((cpx, cpy, cpz), (x, y, z), cp, steps=8)
+            if plan_qs is not None:
+                px, py, pz, q_pre, entry_qs = cpx, cpy, cpz, cq, plan_qs
+                break
+        if q_pre is None or entry_qs is None:
+            ang = round(math.atan2(y, max(0.05, x)), 3)
+            dist = round(max(0.0, math.hypot(x, y) - 0.24), 3)
+            return {'ok': False, 'message': f'grasp_at safe pregrasp/entry unreachable for ({x:.3f}, {y:.3f}, {z:.3f}). Move closer first: move_base(angle={ang}, distance={dist}).'}
+        q_lift, _ = solve_arm_auto_pitch(x, y, z + max(0.05, float(lift_z)), p_sol)
+        if q_lift is None:
+            q_lift, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
+
+        mp_grasp = self._base_xy_to_map(x, y)
+        if mp_grasp is not None:
+            self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='approaching')
+
+        # Full maximum jaw opening (0.0229 m = ~68.2 mm inner gap for 65 mm can/PET)
+        self._send_gripper(0.0229, duration=0.55)
+        ok_pre, det_pre = self._send_smooth_arm(q_pre, duration=0.80)
+        if not ok_pre:
+            res = self.observe(wait_sec=1.0)
+            res['ok'] = False
+            res['message'] = f'grasp_at pregrasp failed ({det_pre})'
+            return res
+        ok_in, det_in = self._send_cartesian_line((px, py, pz), (x, y, z), p_sol, duration=0.75, preplanned=entry_qs)
+        if not ok_in:
+            res = self.observe(wait_sec=1.0)
+            res['ok'] = False
+            res['message'] = f'grasp_at entry failed ({det_in})'
+            return res
+        # Smooth, firm grip close (0.95s) so lightweight bottles/cans are not kicked out
+        _, measured = self._send_gripper(-0.008, duration=0.95)
+        min_jaw = 0.001 if not self.sim_time else -0.003
+        grasped = measured is not None and measured > min_jaw
+        if grasped:
+            if q_lift is not None:
+                self._send_smooth_arm(q_lift, duration=0.70)
+            # High Carry Tuck above LiDAR plane (base_scan z=0.138m) and Pi camera (z=0.081m)
+            q_tuck, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
+            if q_tuck is not None:
+                self._send_smooth_arm(q_tuck, duration=0.75)
+            post_jaw = self.joint_summary()['gripper']
+            if post_jaw is not None and post_jaw <= (0.0 if not self.sim_time else -0.003):
+                grasped = False
+                measured = post_jaw
+        if mp_grasp is not None:
+            self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='picked' if grasped else 'candidate')
+        res = self.observe(wait_sec=1.0)
+        res['ok'] = grasped
+        res['message'] = (
+            f'grasp_at {"grasped_and_tucked" if grasped else "empty_close"} at ({x:.3f}, {y:.3f}, {z:.3f}, pitch={p_sol:.3f}) '
+            f'gripper={measured}'
+        )
+        return res
+
+    def scan_panorama(self, angles=None, stow_after: bool = True):
+        if angles is None:
+            angles = [2.2, 1.1, 0.0, -1.1, -2.2]
+        angles = [max(-2.7, min(2.7, float(a))) for a in angles]
+        if not self.arm_client.wait_for_server(timeout_sec=5.0):
+            return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
+        cur_grip = self.joint_summary().get('gripper')
+        if cur_grip is None or cur_grip <= 0.0005:
+            # Empty closed gripper blocks bottom-center camera view; open automatically (never open if holding an object)
+            self._send_gripper(0.0229, duration=0.50)
+        # Pitch link5 slightly downward (+0.15 rad -> camera ~38.6 deg down at z~0.38m) so floor from 0.22m to 1.8m is visible without near-field blind spot
+        j2, j3, j4 = -0.45, -0.05, 0.65
+        tiles = []
+        views = []
+        for idx, j1 in enumerate(angles):
+            dur = (2.0 if idx == 0 else 1.4) if not self.sim_time else (1.6 if idx == 0 else 1.1)
+            ok_step, det_step = self._send_smooth_arm([j1, j2, j3, j4], duration=dur)
+            if not ok_step:
+                return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
+            time.sleep(0.45 if not self.sim_time else 0.30)
+            if not self.sim_time:
+                with self.lock:
+                    prev_msg = self.cams['wrist']['rgb']
+                t_wait = time.monotonic()
+                while time.monotonic() - t_wait < 0.60:
+                    with self.lock:
+                        if self.cams['wrist']['rgb'] is not prev_msg:
+                            break
+                    time.sleep(0.03)
+            with self.lock:
+                rgb_msg = self.cams['wrist']['rgb']
+                info_msg = self.cams['wrist']['rgb_info']
+            if rgb_msg is None:
+                continue
+            rgb = decode_rgb(rgb_msg)
+            tags = self._get_tags('wrist', rgb, info_msg)
+            tile = cv2.resize(rgb, (384, 288), interpolation=cv2.INTER_AREA)
+            deg = math.degrees(j1)
+            label = f'j1={j1:+.2f}rad ({deg:+.0f}deg)'
+            if tags:
+                label += ' tags:' + ','.join(str(t['id']) for t in tags)
+            cv2.rectangle(tile, (0, 0), (384, 24), (20, 20, 20), -1)
+            cv2.putText(tile, label, (6, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1, cv2.LINE_AA)
+            cv2.line(tile, (383, 0), (383, 287), (255, 220, 0), 1)
+            tiles.append(tile)
+            views.append({'joint1_rad': round(j1, 3), 'deg': round(deg, 1), 'tags': tags})
+        if stow_after:
+            self._send_smooth_arm([0.0, -1.40, 1.10, 0.30], duration=1.8)
+            time.sleep(0.2)
+        if not tiles:
+            return {'ok': False, 'message': 'panorama failed: no wrist camera frames received', 'images': [], 'state': {}}
+        pano = np.concatenate(tiles, axis=1)
+        pano_b64 = encode_jpeg_b64(pano, quality=85)
+        return {
+            'ok': True,
+            'message': f'panorama captured across {len(tiles)} angles ({angles[0]:+.2f} to {angles[-1]:+.2f} rad)',
+            'images': [{'camera': 'wrist_panorama', 'jpeg': pano_b64}],
+            'state': {
+                'pose_map': self.lookup_pose('map'),
+                'pose_odom': self.lookup_pose('odom'),
+                'joints': self.joint_summary(),
+                'scan_m': self.scan_sectors(),
+                'views': views,
+            },
+        }
+
+    def dispatch(self, req: dict):
+        op = req.get('op')
+        if op == 'observe':
+            return self.observe()
+        if op == 'measure_pixel':
+            return self.measure_pixel(float(req['u']), float(req['v']), str(req.get('camera', 'wrist')))
+        if op == 'navigate_to':
+            return self.navigate_to(
+                x=float(req['x']),
+                y=float(req['y']),
+                yaw=req.get('yaw'),
+                frame=str(req.get('frame', 'map')),
+                timeout=float(req.get('timeout', 45.0)),
+            )
+        if op == 'move_base':
+            return self.move_base(
+                angle=float(req.get('angle', 0.0)),
+                distance=float(req.get('distance', 0.0)),
+                speed=float(req.get('speed', 0.14)),
+                rot_speed=float(req.get('rot_speed', 0.55)),
+                stop_dist=float(req.get('stop_dist', 0.20)),
+                ignore_lidar=bool(req.get('ignore_lidar', False)),
+            )
+        if op == 'move_arm':
+            return self.move_arm(
+                x=req.get('x'),
+                y=req.get('y'),
+                z=req.get('z'),
+                pitch=req.get('pitch'),
+                joints=req.get('joints'),
+                preset=req.get('preset'),
+                duration=float(req.get('duration', 0.85)),
+            )
+        if op == 'set_gripper':
+            return self.set_gripper(float(req['position']), float(req.get('duration', 0.55)))
+        if op == 'grasp_at':
+            return self.grasp_at(float(req['x']), float(req['y']), float(req['z']), req.get('pitch'),
+                                 float(req.get('pregrasp_back', 0.06)), float(req.get('lift_z', 0.10)))
+        if op == 'scan_panorama':
+            return self.scan_panorama(req.get('angles'), bool(req.get('stow_after', True)))
+        if op == 'stop':
+            return self.stop()
+        return {'ok': False, 'message': f'unknown op {op}'}
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--wall-time', action='store_true')
+    args = p.parse_args()
+    out = os.fdopen(os.dup(1), 'w', buffering=1)
+    os.dup2(2, 1)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
+    rclpy.init()
+    node = FreeRobot(sim_time=not args.wall_time)
+    ex = MultiThreadedExecutor()
+    ex.add_node(node)
+    threading.Thread(target=ex.spin, daemon=True).start()
+    print(f'[free_session] ready domain={os.environ["ROS_DOMAIN_ID"]}', file=sys.stderr, flush=True)
+    try:
+        for line in sys.stdin:
+            if not line.strip():
+                continue
+            try:
+                req = json.loads(line)
+                resp = node.dispatch(req)
+            except Exception as e:
+                resp = {'ok': False, 'message': f'{type(e).__name__}: {e}', 'images': [], 'state': {}}
+            out.write(json.dumps(resp) + '\n')
+            out.flush()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        rclpy.try_shutdown()
+        ex.shutdown()
+        node.destroy_node()
+
+
+if __name__ == '__main__':
+    main()
