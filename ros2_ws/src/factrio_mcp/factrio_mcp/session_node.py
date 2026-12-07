@@ -1984,13 +1984,13 @@ class FreeRobot(Node):
             },
         }
 
-    def _find_live_tag(self, tag_id: int):
-        """Return best live detection dict for tag_id across wrist & pi cameras (prefers 3D point_base_footprint)."""
+    def _find_live_tag(self, tag_id: int, cameras=('pi',)):
+        """Return live detection dict for tag_id using fixed 3rd-floor pi camera (avoids wrist camera occlusion during bin drop)."""
         with self.lock:
-            snap = {c: dict(self.cams[c]) for c in ('wrist', 'pi')}
+            snap = {c: dict(self.cams[c]) for c in cameras if c in self.cams}
         best = None
-        for cam in ('pi', 'wrist'):
-            if snap[cam]['rgb'] is None:
+        for cam in cameras:
+            if cam not in snap or snap[cam]['rgb'] is None:
                 continue
             rgb = decode_rgb(snap[cam]['rgb'])
             dets = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
@@ -2025,7 +2025,7 @@ class FreeRobot(Node):
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
             res['state']['bin_alignment'] = {'aligned': False, 'tag_id': tag_id, 'steps': steps}
-            res['message'] = f'align_to_bin(tag={tag_id}): tag not visible in pi/wrist cameras; move closer or scan_panorama first'
+            res['message'] = f'align_to_bin(tag={tag_id}): tag not visible in pi camera; move closer or rotate toward known bin first'
             return res
 
         # Visual-servo loop (up to 2 passes): center yaw -> straight drive to standoff_m -> final yaw trim
@@ -2091,12 +2091,18 @@ class FreeRobot(Node):
             'aligned': aligned,
             'tag_id': tag_id,
             'kind': TAG_KINDS[tag_id],
+            'camera_used': 'pi',
             'standoff_target_m': standoff_m,
             'dist_m': dist_f,
             'lateral_y_m': lat_f,
             'angle_rad': ang_f,
             'steps': steps,
         }
+        if aligned:
+            res['state']['bin_alignment']['recommended_drop'] = {
+                'x': 0.25, 'y': 0.0, 'z': 0.075, 'pitch': 0.25,
+                'note': 'Do NOT judge bin interior/drop with wrist camera (occluded by held item). Lower directly with move_arm, open gripper (0.0192), lift to carry, then back up.',
+            }
         res['message'] = (
             f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned={aligned}, '
             f'dist={dist_f}m, lateral_y={lat_f}m, angle={ang_f}rad'
