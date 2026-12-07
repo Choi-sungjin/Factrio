@@ -251,6 +251,28 @@ def encode_depth_gray_b64(depth_m: np.ndarray, quality: int = 75) -> str:
 
 
 _TAG_DETECTOR = None
+_PUPIL_DETECTOR = None
+_PUPIL_TRIED = False
+
+
+def _get_pupil_detector():
+    global _PUPIL_DETECTOR, _PUPIL_TRIED
+    if _PUPIL_TRIED:
+        return _PUPIL_DETECTOR
+    _PUPIL_TRIED = True
+    try:
+        from pupil_apriltags import Detector
+        _PUPIL_DETECTOR = Detector(
+            families='tag36h11',
+            nthreads=2,
+            quad_decimate=1.0,
+            quad_sigma=0.0,
+            refine_edges=1,
+            decode_sharpening=0.25,
+        )
+    except Exception:
+        _PUPIL_DETECTOR = None
+    return _PUPIL_DETECTOR
 
 
 def _get_tag_detector():
@@ -261,21 +283,64 @@ def _get_tag_detector():
     dictionary = aruco.getPredefinedDictionary(aruco.DICT_APRILTAG_36h11)
     if hasattr(aruco, 'ArucoDetector'):
         params = aruco.DetectorParameters()
+        params.minMarkerPerimeterRate = 0.015
+        params.polygonalApproxAccuracyRate = 0.05
+        if hasattr(aruco, 'CORNER_REFINE_SUBPIX'):
+            params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
         detector = aruco.ArucoDetector(dictionary, params)
         _TAG_DETECTOR = (detector, dictionary, params, lambda gray: detector.detectMarkers(gray)[:2])
     else:
         params = aruco.DetectorParameters_create()
+        params.minMarkerPerimeterRate = 0.015
+        params.polygonalApproxAccuracyRate = 0.05
+        if hasattr(aruco, 'CORNER_REFINE_SUBPIX'):
+            params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
         _TAG_DETECTOR = (None, dictionary, params, lambda gray: aruco.detectMarkers(gray, dictionary, parameters=params)[:2])
     return _TAG_DETECTOR
 
 
-def detect_tags(rgb: np.ndarray):
+def detect_tags(rgb: np.ndarray, info_msg=None, tag_size: float = 0.060):
+    h, w = rgb.shape[:2]
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    pupil = _get_pupil_detector()
+    if pupil is not None:
+        cam_params = None
+        if info_msg is not None and len(info_msg.k) >= 9 and float(info_msg.k[0]) > 1.0:
+            cam_params = (float(info_msg.k[0]), float(info_msg.k[4]), float(info_msg.k[2]), float(info_msg.k[5]))
+        try:
+            dets = pupil.detect(
+                gray,
+                estimate_tag_pose=(cam_params is not None),
+                camera_params=cam_params,
+                tag_size=float(tag_size),
+            )
+            found = []
+            for d in dets:
+                tid = int(d.tag_id)
+                cx, cy = float(d.center[0]), float(d.center[1])
+                item = {
+                    'id': tid,
+                    'kind': TAG_KINDS.get(tid, 'unknown'),
+                    'u': round(cx / max(1, w - 1), 4),
+                    'v': round(cy / max(1, h - 1), 4),
+                }
+                if getattr(d, 'pose_t', None) is not None:
+                    t = np.asarray(d.pose_t, dtype=float).ravel()
+                    if t.size >= 3 and np.all(np.isfinite(t[:3])) and 0.05 < t[2] < 5.0:
+                        item['point_camera'] = [round(float(t[0]), 4), round(float(t[1]), 4), round(float(t[2]), 4)]
+                found.append(item)
+            return found
+        except Exception:
+            pass
+    # Fallback: OpenCV aruco with CLAHE contrast enhancement
     try:
         _, _, _, detect = _get_tag_detector()
-        corners, ids = detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+        corners, ids = detect(gray)
+        if ids is None or len(ids) == 0:
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            corners, ids = detect(clahe.apply(gray))
     except Exception:
         return []
-    h, w = rgb.shape[:2]
     found = []
     for quad, tid in zip(corners, np.asarray(ids if ids is not None else [], dtype=int).ravel()):
         pts = np.asarray(quad, dtype=np.float32).reshape(-1, 2)
@@ -309,7 +374,7 @@ class FreeRobot(Node):
         self.buf = Buffer(cache_time=Duration(seconds=15.0))
         self.tl = TransformListener(self.buf, self, spin_thread=False)
 
-        self.cams = {c: {'rgb': None, 'rgb_info': None, 'depth': None, 'depth_info': None} for c in CAMERAS}
+        self.cams = {c: {'rgb': None, 'rgb_rx': 0.0, 'rgb_info': None, 'depth': None, 'depth_rx': 0.0, 'depth_info': None} for c in CAMERAS}
         self.isaac_tags = {c: (None, 0.0) for c in CAMERAS}
         self.trash_registry = []
         self._next_trash_id = 1
@@ -318,7 +383,9 @@ class FreeRobot(Node):
         self.scan = None
         self.joints = {}
         self.local_costmap = None
+        self.local_costmap_rx = 0.0
         self.global_costmap = None
+        self.global_costmap_rx = 0.0
 
         sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         rel_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
@@ -349,6 +416,7 @@ class FreeRobot(Node):
         self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         latched_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.trash_pub = self.create_publisher(TrashTargets, '/trash_search_node/targets', latched_qos) if TrashTargets is not None else None
+        self.bin_pub = self.create_publisher(TrashTargets, '/mission/bin_marks', latched_qos) if TrashTargets is not None else None
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
@@ -366,14 +434,18 @@ class FreeRobot(Node):
     def _set_cam(self, cam, key, msg):
         with self.lock:
             self.cams[cam][key] = msg
+            if key in ('rgb', 'depth'):
+                self.cams[cam][f'{key}_rx'] = time.monotonic()
 
     def _on_local_costmap(self, msg):
         with self.lock:
             self.local_costmap = msg
+            self.local_costmap_rx = time.monotonic()
 
     def _on_global_costmap(self, msg):
         with self.lock:
             self.global_costmap = msg
+            self.global_costmap_rx = time.monotonic()
 
     def _render_costmap(self):
         with self.lock:
@@ -444,6 +516,8 @@ class FreeRobot(Node):
             'robot_cell': robot_cell,
             'lethal_cells': int(np.sum(lethal)),
             'free_pct': round(100.0 * float(np.sum(grid == 0)) / float(grid.size), 1),
+            'stamp': round(float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9, 3),
+            'age_s': round(max(0.0, time.monotonic() - (self.local_costmap_rx if source == 'local_costmap' else self.global_costmap_rx)), 2),
         }
         return encode_jpeg_b64(canvas, quality=80), summary
 
@@ -456,6 +530,30 @@ class FreeRobot(Node):
         my = cur_map['y'] + bx * math.sin(cyaw) + by * math.cos(cyaw)
         return mx, my
 
+    def _publish_bin_marks(self):
+        """Publish observed + inferred recycling bins to /mission/bin_marks for Nav2 bin_layer (246x196mm boxes)."""
+        if self.bin_pub is None or TrashTargets is None or TrashTarget is None:
+            return
+        msg = TrashTargets()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'map'
+        msg.label = 'bins'
+        for tid, b in sorted(self.bin_memory.items()):
+            if 'map_xy' not in b:
+                continue
+            item = TrashTarget()
+            item.id = int(tid)
+            item.status = 'bin'
+            item.position.x = float(b['map_xy'][0])
+            item.position.y = float(b['map_xy'][1])
+            item.position.z = 0.08
+            item.size_x = 0.246
+            item.size_y = 0.196
+            item.size_z = 0.160
+            item.points = 100
+            msg.targets.append(item)
+        self.bin_pub.publish(msg)
+
     def _save_bin_memory(self):
         try:
             tmp = self.bin_memory_path.with_suffix('.json.tmp')
@@ -464,6 +562,7 @@ class FreeRobot(Node):
             tmp.replace(self.bin_memory_path)
         except Exception:
             pass
+        self._publish_bin_marks()
 
     def _infer_bins_and_approaches(self, robot_xy=None):
         obs = {tid: b for tid, b in self.bin_memory.items() if b.get('source') == 'observed' and 'map_xy' in b}
@@ -709,7 +808,19 @@ class FreeRobot(Node):
                         item['point_base_footprint'] = [round(float(c), 4) for c in pb[:3]]
                 found.append(item)
             return found
-        return detect_tags(rgb)
+        dets = detect_tags(rgb, info_msg=info_msg, tag_size=0.060)
+        if dets and info_msg is not None and info_msg.header.frame_id:
+            try:
+                tf = self.buf.lookup_transform(BASE_FRAME, info_msg.header.frame_id, Time(), timeout=Duration(seconds=0.1))
+                tf_m = tf_to_matrix(tf)
+                for item in dets:
+                    if 'point_camera' in item and 'point_base_footprint' not in item:
+                        pc = item['point_camera']
+                        pb = tf_m @ np.array([pc[0], pc[1], pc[2], 1.0])
+                        item['point_base_footprint'] = [round(float(pb[0]), 4), round(float(pb[1]), 4), round(float(pb[2]), 4)]
+            except Exception:
+                pass
+        return dets
 
     def _on_odom(self, msg):
         with self.lock:
@@ -794,22 +905,41 @@ class FreeRobot(Node):
         tags = {}
         with self.lock:
             snap = {c: dict(self.cams[c]) for c in CAMERAS}
-        # Always return images in fixed order: 1) wrist_depth (linear grayscale), 2) wrist (RGB), 3) pi (3rd-floor RGB)
+        def _msg_stamp(m):
+            if m is None:
+                return None
+            return round(float(m.header.stamp.sec) + float(m.header.stamp.nanosec) * 1e-9, 3)
+
+        now_m = time.monotonic()
+        img_ts = {}
+        # Always return images in fixed order: 1) wrist_depth, 2) wrist (RGB), 3) pi (3rd-floor RGB), 4) costmap
         if snap['wrist']['depth'] is not None:
             dep = decode_depth_m(snap['wrist']['depth'])
-            images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75)})
+            st = _msg_stamp(snap['wrist']['depth'])
+            age = round(max(0.0, now_m - snap['wrist']['depth_rx']), 2)
+            images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
+            img_ts['wrist_depth'] = {'stamp': st, 'age_s': age}
         for cam in ('wrist', 'pi'):
             if snap[cam]['rgb'] is not None:
                 rgb = decode_rgb(snap[cam]['rgb'])
                 tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
                 self._record_tags_to_bin_memory(cam, tags[cam], snap[cam]['depth'], snap[cam]['depth_info'] or snap[cam]['rgb_info'])
                 small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
-                images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75)})
+                st = _msg_stamp(snap[cam]['rgb'])
+                age = round(max(0.0, now_m - snap[cam]['rgb_rx']), 2)
+                images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
+                img_ts[cam] = {'stamp': st, 'age_s': age}
             else:
                 tags[cam] = []
         cm_b64, cm_summary = self._render_costmap()
         if cm_b64 is not None:
-            images.append({'camera': 'costmap', 'jpeg': cm_b64})
+            images.append({'camera': 'costmap', 'jpeg': cm_b64, 'stamp': cm_summary['stamp'], 'age_s': cm_summary['age_s']})
+            img_ts['costmap'] = {'stamp': cm_summary['stamp'], 'age_s': cm_summary['age_s']}
+        obstacles = [
+            {'id': t['id'], 'status': t['status'], 'map_xy': [round(t['x'], 3), round(t['y'], 3)], 'size_xy': [round(t['sx'], 3), round(t['sy'], 3)]}
+            for t in self.trash_registry
+            if t.get('status') in ('candidate', 'approaching', 'obstacle')
+        ]
         return {
             'ok': True,
             'message': 'observed',
@@ -821,7 +951,9 @@ class FreeRobot(Node):
                 'scan_m': self.scan_sectors(),
                 'tags': tags,
                 'known_bins': self._known_bins_summary(),
+                'known_obstacles': obstacles,
                 'costmap': cm_summary,
+                'image_timestamps': img_ts,
             },
         }
 
@@ -949,6 +1081,15 @@ class FreeRobot(Node):
                     if is_floor_trash_candidate:
                         tid = self._register_trash_cluster(cx, cy, depth_x, width_y, height, int(len(obj)))
                         if tid is not None:
+                            # Large non-graspable floor object (e.g. 205x205x70mm brown box obstacle) -> permanent obstacle mark on Nav2 costmap
+                            if width_y > 0.11 or depth_x > 0.11 or height > 0.19:
+                                for tr in self.trash_registry:
+                                    if tr['id'] == tid:
+                                        tr['status'] = 'obstacle'
+                                self._publish_trash_targets()
+                                cluster_out['map_mark_type'] = 'obstacle'
+                            else:
+                                cluster_out['map_mark_type'] = 'trash'
                             cluster_out['trash_mark_id'] = tid
                     out['object_cluster'] = cluster_out
         return {'ok': True, 'message': 'measured', 'images': [], 'state': out}

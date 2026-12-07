@@ -252,7 +252,9 @@ def main():
                 {'type': 'text', 'text': json.dumps({'ok': resp.get('ok'), 'message': resp.get('message'), 'state': resp.get('state')}, ensure_ascii=False)}
             ]
             for img in resp.get('images') or []:
-                content.append({'type': 'text', 'text': f'camera={img["camera"]}'})
+                ts_s = f' stamp={img["stamp"]:.3f}' if img.get('stamp') is not None else ''
+                age_s = f' age={img["age_s"]:.2f}s' if img.get('age_s') is not None else ''
+                content.append({'type': 'text', 'text': f'camera={img["camera"]}{ts_s}{age_s}'})
                 content.append({'type': 'image', 'data': img['jpeg'], 'mimeType': 'image/jpeg'})
             send({'jsonrpc': '2.0', 'id': req_id, 'result': {'content': content, 'isError': not resp.get('ok', False)}})
         elif req_id is not None:
