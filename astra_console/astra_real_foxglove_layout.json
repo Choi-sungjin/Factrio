@@ -3,17 +3,17 @@
     "3D!astra_nav2_3d": {
       "cameraState": {
         "perspective": true,
-        "distance": 2.6,
-        "phi": 48,
-        "thetaOffset": 38,
-        "targetOffset": [0.15, 0.0, 0.12],
+        "distance": 3.0,
+        "phi": 55,
+        "thetaOffset": -35,
+        "targetOffset": [0.25, 0.0, 0.10],
         "target": [0, 0, 0],
         "targetOrientation": [0, 0, 0, 1],
         "fovy": 45,
         "near": 0.01,
         "far": 500
       },
-      "followMode": "follow-pose",
+      "followMode": "follow-position",
       "followTf": "base_footprint",
       "scene": {
         "backgroundColor": "#0b0f17",
@@ -23,8 +23,8 @@
           "editable": false,
           "enablePreloading": true,
           "showLabel": false,
-          "axisScale": 0.08,
-          "lineWidth": 2
+          "axisScale": 0.06,
+          "lineWidth": 0
         }
       },
       "transforms": {
@@ -64,16 +64,18 @@
         "/scan_cm": {
           "visible": true,
           "colorMode": "flat",
-          "flatColor": "#00f5d4ff",
+          "flatColor": "#39ff14ff",
           "pointSize": 6,
           "pointShape": "circle",
           "decayTime": 0
         },
         "/scan": {
-          "visible": false,
+          "visible": true,
           "colorMode": "flat",
-          "flatColor": "#00bbf988",
-          "pointSize": 4
+          "flatColor": "#00f5d4ff",
+          "pointSize": 5,
+          "pointShape": "circle",
+          "decayTime": 0
         },
         "/polygon_stop": {
           "visible": true,
