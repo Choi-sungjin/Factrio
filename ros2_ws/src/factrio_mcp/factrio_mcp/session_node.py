@@ -184,8 +184,8 @@ def solve_arm_auto_pitch(x: float, y: float, z: float, pitch=None):
         q = arm_ik(x, y, z, p0)
         if q is not None:
             return q, p0
-        # Fallback: search nearby collision-free pitches within +-0.45 rad of requested pitch
-        for step in range(1, 10):
+        # Fallback: search nearby collision-free pitches within +-0.70 rad of requested pitch
+        for step in range(1, 15):
             for sign in (1, -1):
                 p = round(p0 + sign * step * 0.05, 3)
                 if -0.5 <= p <= 1.45:
@@ -649,8 +649,24 @@ class FreeRobot(Node):
                 yv = (ys[m].astype(float) - k[1, 2]) / k[1, 1] * zv
                 pts_c = np.vstack((xv, yv, zv, np.ones_like(zv)))
                 pts_b = (tf_base @ pts_c)[:3].T
-                # Keep above-floor points within 9 cm horizontally of the clicked surface point
-                near = (pts_b[:, 2] > 0.012) & (pts_b[:, 2] < 0.28) & (np.hypot(pts_b[:, 0] - seed[0], pts_b[:, 1] - seed[1]) < 0.11)
+                # Exclude robot chassis/front bumper and current gripper EE (and any held item) from object cluster
+                not_chassis = ~((pts_b[:, 0] < 0.145) & (np.abs(pts_b[:, 1]) < 0.165))
+                js = self.joint_summary()
+                ee = js.get('ee_base_footprint')
+                if ee is not None:
+                    ee_xyz = np.array([ee['x'], ee['y'], ee['z']], dtype=float)
+                    not_ee = np.linalg.norm(pts_b - ee_xyz, axis=1) > 0.065
+                else:
+                    ee_xyz = None
+                    not_ee = np.ones(len(pts_b), dtype=bool)
+                # Keep above-floor points within 11 cm horizontally of the clicked surface point
+                near = (
+                    not_chassis
+                    & not_ee
+                    & (pts_b[:, 2] > 0.012)
+                    & (pts_b[:, 2] < 0.28)
+                    & (np.hypot(pts_b[:, 0] - seed[0], pts_b[:, 1] - seed[1]) < 0.11)
+                )
                 obj = pts_b[near]
                 if len(obj) >= 15:
                     lo = np.percentile(obj, 3, axis=0)
@@ -661,7 +677,7 @@ class FreeRobot(Node):
                     height = float(hi[2])
                     width_y = float(dims[1])
                     depth_x = float(dims[0])
-                    upright = height > max(0.085, width_y * 1.15)
+                    upright = height > max(0.105, width_y * 1.20)
                     est_thick_x = max(0.052, depth_x, min(0.070, width_y)) if upright else max(0.040, depth_x, min(0.070, height))
                     cx = float(lo[0] + est_thick_x * 0.5)
                     cy = float(0.5 * (lo[1] + hi[1]))
@@ -690,9 +706,17 @@ class FreeRobot(Node):
                             'angle': round(math.atan2(cy, max(0.05, cx)), 3),
                             'distance': round(math.hypot(cx, cy) - target_x, 3),
                         }
-                    tid = self._register_trash_cluster(cx, cy, depth_x, width_y, height, int(len(obj)))
-                    if tid is not None:
-                        cluster_out['trash_mark_id'] = tid
+                    seed_near_ee = ee_xyz is not None and float(np.linalg.norm(seed - ee_xyz)) < 0.085
+                    is_floor_trash_candidate = (
+                        seed[0] >= 0.145
+                        and 0.012 <= seed[2] <= 0.22
+                        and height >= 0.035
+                        and not seed_near_ee
+                    )
+                    if is_floor_trash_candidate:
+                        tid = self._register_trash_cluster(cx, cy, depth_x, width_y, height, int(len(obj)))
+                        if tid is not None:
+                            cluster_out['trash_mark_id'] = tid
                     out['object_cluster'] = cluster_out
         return {'ok': True, 'message': 'measured', 'images': [], 'state': out}
 
