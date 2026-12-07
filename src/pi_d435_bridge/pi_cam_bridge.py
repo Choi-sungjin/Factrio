@@ -7,7 +7,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, CameraInfo
 
-W, H, FPS = 640, 480, 8
+W, H, FPS = 640, 480, 4
 FRAME_BYTES = W * H * 3 // 2
 
 

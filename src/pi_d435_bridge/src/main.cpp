@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
     while (running.load() && rclcpp::ok()) {
       try {
         rs2::frameset fs = pipe.wait_for_frames(1500);
-        if ((++frame_idx % 2) != 0)
+        if ((++frame_idx % 3) != 0)
           continue;
 
         rs2::frameset aligned = align_to_color.process(fs);
