@@ -2105,6 +2105,28 @@ class FreeRobot(Node):
             cv2.line(tile, (383, 0), (383, 287), (255, 220, 0), 1)
             tiles.append(tile)
             views.append({'joint1_rad': round(j1, 3), 'deg': round(deg, 1), 'tags': tags})
+        # If fewer than 2 bins were detected during floor panorama, do a quick horizontal far-range sweep
+        # (link5 pitch = -0.52 rad cancels the 30-deg downward D435 bracket so D435 looks level across the arena for far bin tags)
+        if len(self.bin_memory) < 2:
+            far_j2, far_j3, far_j4 = -0.55, 0.25, -0.22
+            for fj1 in (0.6, 0.0, -0.6):
+                if len(self.bin_memory) >= 2:
+                    break
+                ok_f, _ = self._send_smooth_arm([fj1, far_j2, far_j3, far_j4], duration=0.65)
+                if not ok_f:
+                    continue
+                self._wait_fresh_wrist(timeout=1.5, settle_s=0.35)
+                with self.lock:
+                    w_rgb_f = self.cams['wrist']['rgb']
+                    w_info_f = self.cams['wrist']['rgb_info']
+                    w_dep_f = self.cams['wrist']['depth']
+                    w_dinfo_f = self.cams['wrist']['depth_info'] or w_info_f
+                if w_rgb_f is not None:
+                    rgb_f = decode_rgb(w_rgb_f)
+                    ftags = self._get_tags('wrist', rgb_f, w_info_f)
+                    if ftags:
+                        self._record_tags_to_bin_memory('wrist', ftags, w_dep_f, w_dinfo_f)
+                        views.append({'angle_rad': round(fj1, 3), 'mode': 'far_bin_horizon', 'tags': ftags})
         if stow_after:
             self._send_smooth_arm([0.0, -1.40, 1.10, 0.30], duration=1.0)
             time.sleep(0.15)
