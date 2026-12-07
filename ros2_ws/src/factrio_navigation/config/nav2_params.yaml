@@ -281,18 +281,15 @@ local_costmap:
       plugins: ["voxel_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
-        # Listed AFTER inflation_layer: trash keeps only an inscribed-radius ring, not the 0.27-0.30 m inflation.
+        # Listed AFTER inflation_layer: trash keeps only a tight clearance ring, not wall inflation.
         plugin: "factrio_navigation::TrashMarkLayer"
         enabled: true
         targets_topic: /trash_search_node/targets
-        padding_m: 0.01
-        min_radius_m: 0.03
-        clearance_m: 0.10           # INSCRIBED ring around the disc. 0.18 was for Navfn (a point planner); with
-                                    # SmacPlannerLattice (footprint-checked) a wide ring only put the footprint on
-                                    # 253 cells along valid plans, which MPPI's CostCritic punishes (Isaac trace 2026-12-04)
-        gradient_m: 0.20            # cost slope past the ring: 252*exp(-5*(d-R)), ~113 at 26 cm from the disc edge
-        cost_scaling_factor: 5.0    # (2026-12-04): no slope = Navfn hugged the ring edge; 10 still let paths pass
-                                    # 21 cm from trash (cost ~84) where the robot could not turn (Isaac run_1796385917)
+        padding_m: 0.005
+        min_radius_m: 0.025
+        clearance_m: 0.03           # Tight INSCRIBED ring (0.10 -> 0.03): SmacPlannerLattice & MPPI already check full footprint
+        gradient_m: 0.08            # Tight cost slope (0.20 -> 0.08): avoids closing narrow corridors between obstacles
+        cost_scaling_factor: 10.0
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
@@ -304,12 +301,12 @@ local_costmap:
         targets_topic: /mission/bin_marks
         box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
-        padding_m: 0.01
+        padding_m: 0.005
         min_radius_m: 0.10
         clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
                                     # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
-        gradient_m: 0.15
-        cost_scaling_factor: 5.0
+        gradient_m: 0.08
+        cost_scaling_factor: 8.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -317,7 +314,7 @@ local_costmap:
         # 2026-12-04: 0.27 -> 0.20 -> 0.15 (paths may run closer to walls). Below the footprint's circumscribed radius
         # (0.26 m) MPPI checks the full footprint on every trajectory point instead of its shortcut: still
         # collision-safe, a bit more CPU (it logs an "inflation ... not set sufficiently" warning once).
-        inflation_radius: 0.10   # 0.15 -> 0.10 (2026-12-06) with the 285 x 310 footprint: the can-bin pocket (~0.48 m)
+        inflation_radius: 0.07   # 0.10 -> 0.07: tighter LiDAR obstacle inflation for narrow passages
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -366,18 +363,15 @@ global_costmap:
       plugins: ["static_layer", "wall_inflation_layer", "obstacle_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
-        # Listed AFTER inflation_layer: trash keeps only an inscribed-radius ring, not the 0.27-0.30 m inflation.
+        # Listed AFTER inflation_layer: trash keeps only a tight clearance ring, not wall inflation.
         plugin: "factrio_navigation::TrashMarkLayer"
         enabled: true
         targets_topic: /trash_search_node/targets
-        padding_m: 0.01
-        min_radius_m: 0.03
-        clearance_m: 0.10           # INSCRIBED ring around the disc. 0.18 was for Navfn (a point planner); with
-                                    # SmacPlannerLattice (footprint-checked) a wide ring only put the footprint on
-                                    # 253 cells along valid plans, which MPPI's CostCritic punishes (Isaac trace 2026-12-04)
-        gradient_m: 0.20            # cost slope past the ring: 252*exp(-5*(d-R)), ~113 at 26 cm from the disc edge
-        cost_scaling_factor: 5.0    # (2026-12-04): no slope = Navfn hugged the ring edge; 10 still let paths pass
-                                    # 21 cm from trash (cost ~84) where the robot could not turn (Isaac run_1796385917)
+        padding_m: 0.005
+        min_radius_m: 0.025
+        clearance_m: 0.03           # Tight INSCRIBED ring (0.10 -> 0.03): SmacPlannerLattice & MPPI already check full footprint
+        gradient_m: 0.08            # Tight cost slope (0.20 -> 0.08): avoids closing narrow corridors between obstacles
+        cost_scaling_factor: 10.0
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
@@ -389,12 +383,12 @@ global_costmap:
         targets_topic: /mission/bin_marks
         box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
-        padding_m: 0.01
+        padding_m: 0.005
         min_radius_m: 0.10
         clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
                                     # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
-        gradient_m: 0.15
-        cost_scaling_factor: 5.0
+        gradient_m: 0.08
+        cost_scaling_factor: 8.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
@@ -422,12 +416,12 @@ global_costmap:
         map_subscribe_transient_local: true
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 10.0
-        inflation_radius: 0.10        # LiDAR obstacles. 0.15 -> 0.10 (2026-12-06, can-bin pocket). 0.45 filled the bin fronts, 0.30 closed the gaps beside trash; 0.20 -> 0.15 (2026-12-04)
+        cost_scaling_factor: 12.0
+        inflation_radius: 0.07        # LiDAR obstacles: 0.10 -> 0.07 for tighter obstacle footprints
       wall_inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 10.0
-        inflation_radius: 0.10        # map walls only; 0.17 -> 0.10 (2026-12-06): planner and MPPI check the full footprint, inflation is cost only
+        inflation_radius: 0.08        # map walls only: 0.10 -> 0.08
       always_send_full_costmap: true
       introspection_mode: "disabled"
 

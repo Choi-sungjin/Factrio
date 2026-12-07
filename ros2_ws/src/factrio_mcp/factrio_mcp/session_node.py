@@ -779,7 +779,6 @@ class FreeRobot(Node):
         gy = np.clip(((obj[:, 1] - y_min) / cell).astype(int), 0, gh - 1)
         grid = np.zeros((gh, gw), dtype=np.uint8)
         grid[gy, gx] = 255
-        grid = cv2.dilate(grid, np.ones((3, 3), dtype=np.uint8), iterations=1)
         num_labels, labels, _, _ = cv2.connectedComponentsWithStats(grid, connectivity=8)
 
         added = 0
@@ -793,7 +792,7 @@ class FreeRobot(Node):
             dx = float(hi[0] - lo[0])
             dy = float(hi[1] - lo[1])
             dz = float(hi[2])
-            if dx > 0.36 or dy > 0.36 or dz < 0.030:
+            if dx > 0.24 or dy > 0.24 or dz < 0.030:
                 continue
             cx = float(0.5 * (lo[0] + hi[0]))
             cy = float(0.5 * (lo[1] + hi[1]))
@@ -857,9 +856,9 @@ class FreeRobot(Node):
         if matched is not None:
             matched['x'] = 0.5 * matched['x'] + 0.5 * mx
             matched['y'] = 0.5 * matched['y'] + 0.5 * my
-            matched['length_m'] = max(matched['length_m'], length_m)
-            matched['width_m'] = max(matched['width_m'], width_m)
-            matched['height_m'] = max(matched['height_m'], float(height))
+            matched['length_m'] = min(0.24, 0.6 * matched['length_m'] + 0.4 * length_m)
+            matched['width_m'] = min(0.24, 0.6 * matched['width_m'] + 0.4 * width_m)
+            matched['height_m'] = 0.6 * matched['height_m'] + 0.4 * float(height)
             matched['n_obs'] += 1
             matched['n_pts'] += int(pts_n)
             matched['range_m'] = min(matched['range_m'], rng)
