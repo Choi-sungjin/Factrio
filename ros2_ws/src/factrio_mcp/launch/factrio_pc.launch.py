@@ -52,7 +52,7 @@ def _start(context):
                     'd435_depth_url': f'rtsp://{pi_ip}:{rtsp_port}/d435/depth',
                     'pi_rgb_url': f'rtsp://{pi_ip}:{rtsp_port}/pi/rgb',
                     'pi_depth_url': '',
-                    'transport': 'tcp',
+                    'transport': 'udp',
                     'fps': 30,
                 }],
             )

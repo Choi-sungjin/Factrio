@@ -1147,6 +1147,10 @@ class FreeRobot(Node):
         grip = round(j[GRIPPER_JOINT], 4) if GRIPPER_JOINT in j else None
         return {'arm': arm, 'gripper': grip, 'ee_base_footprint': arm_fk(arm) if arm else None}
 
+    def _is_holding_item(self) -> bool:
+        grip = self.joint_summary().get('gripper')
+        return grip is not None and (-0.0034 < grip < 0.014)
+
     def observe(self, wait_sec: float = 10.0):
         deadline = time.monotonic() + wait_sec
         while time.monotonic() < deadline:
@@ -1175,15 +1179,19 @@ class FreeRobot(Node):
 
         now_m = time.monotonic()
         img_ts = {}
-        # Always return images in fixed order: 1) wrist_depth, 2) wrist (RGB), 3) pi (3rd-floor RGB), 4) costmap
-        if snap['wrist']['depth'] is not None:
+        holding = (not self.sim_time) and self._is_holding_item()
+        # When holding an item, rely ONLY on 3rd-floor pi camera + LiDAR/costmap (skip occluded wrist RGB/depth)
+        if not holding and snap['wrist']['depth'] is not None:
             dep = decode_depth_m(snap['wrist']['depth'])
             self._auto_scan_depth_to_costmap(snap['wrist']['depth'], snap['wrist']['depth_info'] or snap['wrist']['rgb_info'])
             st = _msg_stamp(snap['wrist']['depth'])
             age = round(max(0.0, now_m - snap['wrist']['depth_rx']), 2)
             images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
             img_ts['wrist_depth'] = {'stamp': st, 'age_s': age}
-        for cam in ('wrist', 'pi'):
+        rgb_cams = ('pi',) if holding else ('wrist', 'pi')
+        if holding:
+            tags['wrist'] = []
+        for cam in rgb_cams:
             if snap[cam]['rgb'] is not None:
                 rgb = decode_rgb(snap[cam]['rgb'])
                 tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
@@ -1221,6 +1229,7 @@ class FreeRobot(Node):
                 'sync_quality': {
                     'stationary_s': round(max(0.0, time.monotonic() - self.last_motion_t), 2),
                     'wifi_camera_synced': self._is_stationary(0.40),
+                    'holding_pi_lidar_only': holding,
                 },
             },
         }
@@ -1560,13 +1569,18 @@ class FreeRobot(Node):
         """Flush Wi-Fi RTSP camera buffer after robot stops so wrist RGB/depth and pi RGB match current pose_map TF."""
         if self.sim_time:
             return
+        holding = self._is_holding_item()
         min_rx = max(time.monotonic(), self.last_motion_t) + float(settle_s)
         deadline = time.monotonic() + max(0.6, float(timeout))
         while time.monotonic() < deadline:
             with self.lock:
-                got_w_rgb = self.cams['wrist']['rgb_rx'] >= min_rx
-                got_w_dep = self.cams['wrist']['depth_rx'] >= min_rx
                 got_pi = (self.cams['pi']['rgb'] is None) or (self.cams['pi']['rgb_rx'] >= min_rx)
+                if holding:
+                    got_w_rgb = True
+                    got_w_dep = True
+                else:
+                    got_w_rgb = self.cams['wrist']['rgb_rx'] >= min_rx
+                    got_w_dep = self.cams['wrist']['depth_rx'] >= min_rx
             if got_w_rgb and got_w_dep and got_pi:
                 break
             time.sleep(0.04)
