@@ -710,32 +710,48 @@ class FreeRobot(Node):
                         'tag_id': missing, 'kind': TAG_KINDS[missing], 'map_xy': c2,
                         'source': f'inferred_map_bounds_{tids[0]}_{tids[1]}',
                     }
-        # Compute front staging pose (0.55 m in front of each bin, facing straight into the bin with ample turn clearance)
-        pts = [(tid, b['map_xy']) for tid, b in sorted(self.bin_memory.items()) if 'map_xy' in b]
-        if len(pts) >= 2:
-            # Sort along principal line direction so endpoints span the full bin row
-            p0, p1 = pts[0][1], pts[-1][1]
-            dx, dy = p1[0] - p0[0], p1[1] - p0[1]
-            norm = math.hypot(dx, dy)
-            if norm > 0.20:
-                tx, ty = dx / norm, dy / norm
+        # Compute front staging pose (0.50 m in front of each bin, facing straight into the bin with ample turn clearance)
+        # Filter out noisy far-range (>1.8 m) observations when >=2 closer observations exist,
+        # and pick the geometrically farthest pair (NOT sorted tag-ID endpoints, since bin order can be any permutation!).
+        all_pts = [(tid, b['map_xy'], float(b.get('obs_dist_m', 0.5))) for tid, b in sorted(self.bin_memory.items()) if 'map_xy' in b]
+        good_pts = [p for p in all_pts if p[2] <= 1.80]
+        use_pts = good_pts if len(good_pts) >= 2 else all_pts
+        if len(use_pts) >= 2:
+            best_pair = None
+            best_d = -1.0
+            for i in range(len(use_pts)):
+                for j in range(i + 1, len(use_pts)):
+                    dd = math.hypot(use_pts[j][1][0] - use_pts[i][1][0], use_pts[j][1][1] - use_pts[i][1][1])
+                    if dd > best_d:
+                        best_d = dd
+                        best_pair = (use_pts[i][1], use_pts[j][1])
+            if best_pair is not None and best_d > 0.25:
+                p0, p1 = best_pair
+                dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+                tx, ty = dx / best_d, dy / best_d
                 nx, ny = -ty, tx
-                mid_x = sum(p[0] for _, p in pts) / len(pts)
-                mid_y = sum(p[1] for _, p in pts) / len(pts)
-                ref = robot_xy
-                if ref is None:
-                    for b in obs.values():
-                        if 'robot_xy' in b:
-                            ref = b['robot_xy']
-                            break
-                if ref is not None and ((ref[0] - mid_x) * nx + (ref[1] - mid_y) * ny) < 0.0:
+                mid_x = sum(p[1][0] for p in use_pts) / len(use_pts)
+                mid_y = sum(p[1][1] for p in use_pts) / len(use_pts)
+                # Prefer the normal side that is FREE in global_costmap (toward arena interior, never into wall!)
+                free_pos = self._map_xy_is_free(mid_x + 0.50 * nx, mid_y + 0.50 * ny)
+                free_neg = self._map_xy_is_free(mid_x - 0.50 * nx, mid_y - 0.50 * ny)
+                if free_neg is True and free_pos is False:
                     nx, ny = -nx, -ny
+                elif not (free_pos is True and free_neg is False):
+                    ref = robot_xy
+                    if ref is None:
+                        for b in obs.values():
+                            if 'robot_xy' in b:
+                                ref = b['robot_xy']
+                                break
+                    if ref is not None and ((ref[0] - mid_x) * nx + (ref[1] - mid_y) * ny) < 0.0:
+                        nx, ny = -nx, -ny
                 face_yaw = round(math.atan2(-ny, -nx), 3)
                 for tid, b in self.bin_memory.items():
                     bx, by = b['map_xy']
                     b['approach_map'] = {
-                        'x': round(bx + 0.55 * nx, 3),
-                        'y': round(by + 0.55 * ny, 3),
+                        'x': round(bx + 0.50 * nx, 3),
+                        'y': round(by + 0.50 * ny, 3),
                         'yaw': face_yaw,
                     }
         self._save_bin_memory()
@@ -781,6 +797,9 @@ class FreeRobot(Node):
             if mx is None or my is None:
                 continue
             obs_dist = math.hypot(mx - robot_xy[0], my - robot_xy[1]) if robot_xy is not None else 1.5
+            if obs_dist > 2.0:
+                # Far-range (>2.0 m) AprilTag PnP depth has large error (30-50 cm) that corrupts bin row normal
+                continue
             prev = self.bin_memory.get(tid)
             if prev is not None and prev.get('source') == 'observed' and 'map_xy' in prev:
                 prev_dist = float(prev.get('obs_dist_m', 1.5))
@@ -857,6 +876,9 @@ class FreeRobot(Node):
             return 0
         if not self.sim_time and not self._is_stationary(settle_s=0.40):
             return 0
+        # Disabled blind floor depth auto-marking: D435 floor tilt/noise & gripper edges created phantom
+        # LETHAL blobs in trash_layer (isClearable=false). Only explicit measure_pixel(u, v) marks real trash.
+        return 0
         try:
             tf = self.buf.lookup_transform(BASE_FRAME, dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.10))
             tf_base = tf_to_matrix(tf)
