@@ -2266,8 +2266,8 @@ class FreeRobot(Node):
                     'dist_m': rem_d,
                     'steps': steps,
                     'recommended_drop': {
-                        'x': 0.27, 'y': 0.0, 'z': 0.21, 'pitch': 0.25,
-                        'note': 'Real bin is 14x19.5x16 cm; stopped at standoff ~0.25m (bumper ~15.5cm clear). Move arm to (x=0.27, y=0.0, z=0.21, pitch=0.25) above the 16cm wall and open gripper (0.0192) to drop straight in.',
+                        'x': 0.26, 'y': 0.0, 'z': 0.28, 'pitch': 0.0,
+                        'note': 'Real bin is 14x19.5x16 cm; held bottle/can hangs 6-10 cm below gripper. True top-drop at (x=0.26, y=0.0, z=0.28..0.30, pitch=0.0) cleanly clears the 16 cm wall — open gripper (0.0192) to drop straight in from above.',
                     },
                 }
                 res['message'] = f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned via known_bins (dist={rem_d}m) — ready to drop immediately without re-detecting tag'
