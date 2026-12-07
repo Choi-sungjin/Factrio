@@ -769,30 +769,35 @@ class FreeRobot(Node):
         yv = (ys[m].astype(float) - k[1, 2]) / k[1, 1] * zv
         pts_b = (tf_base @ np.vstack((xv, yv, zv, np.ones_like(zv))))[:3].T
 
-        not_chassis = ~((pts_b[:, 0] < 0.155) & (np.abs(pts_b[:, 1]) < 0.175))
-        ee = self.joint_summary().get('ee_base_footprint')
+        not_chassis = ~((pts_b[:, 0] < 0.22) & (np.abs(pts_b[:, 1]) < 0.20))
+        js = self.joint_summary()
+        grip = js.get('gripper')
+        # Skip auto-scanning while holding an object (gripper closed on item) to avoid false marks from carried item
+        if grip is not None and -0.0034 < grip < 0.014:
+            return 0
+        ee = js.get('ee_base_footprint')
         if ee is not None:
             ee_xyz = np.array([ee['x'], ee['y'], ee['z']], dtype=float)
-            not_ee = np.linalg.norm(pts_b - ee_xyz, axis=1) > 0.080
+            not_ee = np.linalg.norm(pts_b - ee_xyz, axis=1) > 0.095
         else:
             not_ee = np.ones(len(pts_b), dtype=bool)
         keep = (
             not_chassis
             & not_ee
-            & (pts_b[:, 2] > 0.022)
+            & (pts_b[:, 2] > 0.042)
             & (pts_b[:, 2] < 0.22)
-            & (pts_b[:, 0] > 0.155)
-            & (pts_b[:, 0] < 1.45)
-            & (np.abs(pts_b[:, 1]) < 0.75)
+            & (pts_b[:, 0] > 0.22)
+            & (pts_b[:, 0] < 1.05)
+            & (np.abs(pts_b[:, 1]) < 0.65)
         )
         obj = pts_b[keep]
-        if len(obj) < 10:
+        if len(obj) < 25:
             return 0
 
         # 2D 4cm occupancy grid in base_footprint for fast connected-component clustering
         cell = 0.04
-        x_min, x_max = 0.15, 1.50
-        y_min, y_max = -0.80, 0.80
+        x_min, x_max = 0.20, 1.10
+        y_min, y_max = -0.70, 0.70
         gw = int(math.ceil((x_max - x_min) / cell))
         gh = int(math.ceil((y_max - y_min) / cell))
         gx = np.clip(((obj[:, 0] - x_min) / cell).astype(int), 0, gw - 1)
@@ -805,14 +810,16 @@ class FreeRobot(Node):
         pt_labels = labels[gy, gx]
         for lbl in range(1, num_labels):
             cpts = obj[pt_labels == lbl]
-            if len(cpts) < 10:
+            if len(cpts) < 25:
                 continue
             lo = np.percentile(cpts, 5, axis=0)
             hi = np.percentile(cpts, 95, axis=0)
             dx = float(hi[0] - lo[0])
             dy = float(hi[1] - lo[1])
             dz = float(hi[2])
-            if dx > 0.24 or dy > 0.24 or dz < 0.030:
+            if dx > 0.24 or dy > 0.24 or dx < 0.025 or dy < 0.025 or dz < 0.050:
+                continue
+            if float(np.percentile(cpts[:, 2], 80)) < 0.048:
                 continue
             cx = float(0.5 * (lo[0] + hi[0]))
             cy = float(0.5 * (lo[1] + hi[1]))
