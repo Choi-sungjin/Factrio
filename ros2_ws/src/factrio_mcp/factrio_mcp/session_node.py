@@ -1445,8 +1445,8 @@ class FreeRobot(Node):
         res['message'] = f'move_base ({" -> ".join(parts)})' if parts else 'move_base: no motion requested'
         return res
 
-    def _wheel_rotate(self, angle: float, speed: float = 1.40, stop_dist: float = 0.14, ignore_lidar: bool = False):
-        speed = max(0.1, min(1.80, abs(float(speed))))
+    def _wheel_rotate(self, angle: float, speed: float = 0.60, stop_dist: float = 0.14, ignore_lidar: bool = False):
+        speed = max(0.1, min(1.00, abs(float(speed))))
         use_lidar = (not bool(ignore_lidar)) and float(stop_dist) > 0.0
         guard = max(0.08, float(stop_dist)) if use_lidar else 0.0
         start = self._fresh_odom_pose() or self.lookup_pose('odom')
@@ -1456,12 +1456,13 @@ class FreeRobot(Node):
         prev_yaw = start['yaw_rad']
         acc = 0.0
         t0 = time.monotonic()
-        timeout = (abs(target) / max(speed, 0.15) * 1.45 + 0.45) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.2) * 2.5 + 3.0)
+        timeout = (abs(target) / max(speed, 0.15) * 1.65 + 0.80) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.2) * 2.5 + 3.0)
         reason = 'reached'
         stop_detail = ''
         cur_w = 0.0
         dt_loop = 0.04
-        dw_max = 1.60 * dt_loop
+        dw_max = 1.00 * dt_loop
+        lag_s = 0.14 if not self.sim_time else 0.0
         while time.monotonic() - t0 < timeout:
             if use_lidar:
                 near = self.lidar_min_in_cone('all')
@@ -1478,9 +1479,10 @@ class FreeRobot(Node):
             acc += wrap(cur['yaw_rad'] - prev_yaw)
             prev_yaw = cur['yaw_rad']
             rem = target - acc
-            if abs(rem) <= 0.02:
+            eff_rem = abs(rem) - abs(cur_w) * lag_s
+            if abs(rem) <= 0.025 or eff_rem <= 0.015:
                 break
-            w_des = speed if abs(rem) > 0.30 else max(0.15, speed * math.sqrt(abs(rem) / 0.30))
+            w_des = speed if eff_rem > 0.40 else max(0.12, speed * math.sqrt(max(0.0, eff_rem) / 0.40))
             w_cmd = math.copysign(w_des, rem)
             if w_cmd > cur_w + dw_max:
                 cur_w += dw_max
@@ -1490,10 +1492,10 @@ class FreeRobot(Node):
                 cur_w = w_cmd
             self._pub_twist(0.0, cur_w)
             time.sleep(dt_loop)
-        for _ in range(5):
+        for _ in range(6):
             self._pub_twist(0.0, 0.0)
             time.sleep(0.03)
-        time.sleep(0.12)
+        time.sleep(0.25 if not self.sim_time else 0.12)
         msg = (
             f'lidar_stop: {stop_detail} after turning {acc:.3f} rad (requested {target:.3f} rad)'
             if reason == 'lidar_stop'
@@ -1501,11 +1503,11 @@ class FreeRobot(Node):
         )
         return reason == 'reached', msg
 
-    def _wheel_drive(self, distance: float, speed: float = 0.26, stop_dist: float = 0.20, ignore_lidar: bool = False):
+    def _wheel_drive(self, distance: float, speed: float = 0.15, stop_dist: float = 0.20, ignore_lidar: bool = False):
         target = float(distance)
-        speed = max(0.03, min(0.26, abs(float(speed))))
+        speed = max(0.03, min(0.18, abs(float(speed))))
         if not self.sim_time and abs(target) < 0.06:
-            speed = min(speed, 0.07)
+            speed = min(speed, 0.06)
         direction = 1.0 if target >= 0 else -1.0
         cone = 'front' if direction > 0 else 'back'
         use_lidar = (not bool(ignore_lidar)) and float(stop_dist) > 0.0
@@ -1514,12 +1516,13 @@ class FreeRobot(Node):
         if start is None:
             return False, 'odom TF unavailable'
         t0 = time.monotonic()
-        timeout = (abs(target) / max(speed, 0.05) * 1.35 + 0.30) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.1) * 2.5 + 3.0)
+        timeout = (abs(target) / max(speed, 0.05) * 1.55 + 0.70) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.1) * 2.5 + 3.0)
         reason = 'reached'
         stop_detail = ''
         cur_v = 0.0
         dt_loop = 0.04
-        dv_max = 0.40 * dt_loop
+        dv_max = 0.28 * dt_loop
+        lag_s = 0.14 if not self.sim_time else 0.0
         while time.monotonic() - t0 < timeout:
             if use_lidar:
                 near = self.lidar_min_in_cone(cone)
@@ -1536,9 +1539,10 @@ class FreeRobot(Node):
             dx, dy = cur['x'] - start['x'], cur['y'] - start['y']
             signed = dx * math.cos(start['yaw_rad']) + dy * math.sin(start['yaw_rad'])
             rem = abs(target) - signed * direction
-            if rem <= 0.008:
+            eff_rem = rem - abs(cur_v) * lag_s
+            if rem <= 0.010 or eff_rem <= 0.008:
                 break
-            v_des = direction * (speed if rem > 0.10 else max(0.04, speed * math.sqrt(rem / 0.10)))
+            v_des = direction * (speed if eff_rem > 0.14 else max(0.035, speed * math.sqrt(max(0.0, eff_rem) / 0.14)))
             if v_des > cur_v + dv_max:
                 cur_v += dv_max
             elif v_des < cur_v - dv_max:
@@ -1547,10 +1551,10 @@ class FreeRobot(Node):
                 cur_v = v_des
             self._pub_twist(cur_v, 0.0)
             time.sleep(dt_loop)
-        for _ in range(5):
+        for _ in range(6):
             self._pub_twist(0.0, 0.0)
             time.sleep(0.03)
-        time.sleep(0.12)
+        time.sleep(0.25 if not self.sim_time else 0.12)
         cur = self.lookup_pose('odom')
         moved = ((cur['x'] - start['x']) * math.cos(start['yaw_rad']) + (cur['y'] - start['y']) * math.sin(start['yaw_rad'])) if cur else 0.0
         msg = (

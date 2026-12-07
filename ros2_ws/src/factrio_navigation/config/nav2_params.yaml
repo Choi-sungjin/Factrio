@@ -160,25 +160,25 @@ controller_server:
       plugin: "nav2_mppi_controller::MPPIController"
       time_steps: 56
       model_dt: 0.05
-      model_delay_vx: 0.0
+      model_delay_vx: 0.15
       model_delay_vy: 0.0
-      model_delay_wz: 0.0
+      model_delay_wz: 0.15
       batch_size: 1000  # 2000 dropped the controller to 7 Hz on the robot PC
       open_loop: false
-      ax_max: 0.26
-      ax_min: -0.30
+      ax_max: 0.22
+      ax_min: -0.28
       ay_max: 3.0
       ay_min: -3.0
-      az_max: 1.10
-      vx_std: 0.2
+      az_max: 0.85
+      vx_std: 0.15
       vy_std: 0.2
-      wz_std: 0.4
-      vx_max: 0.25
-      vx_min: -0.08        # limited reverse (2026-12-04): 0.0 left the robot trapped next to trash where it could
+      wz_std: 0.30
+      vx_max: 0.18
+      vx_min: -0.07        # limited reverse (2026-12-04): 0.0 left the robot trapped next to trash where it could
                            # not turn (Isaac runs 1-7); slow so the 360 deg LiDAR / collision_monitor and the
                            # TrashMarkLayer discs cover it (nothing else senses low objects behind)
       vy_max: 0.5
-      wz_max: 1.40
+      wz_max: 0.85
       iteration_count: 1
       temperature: 0.3
       gamma: 0.015
@@ -511,19 +511,19 @@ behavior_server:
     robot_base_frame: base_link
     transform_tolerance: 0.1
     simulate_ahead_time: 2.0
-    max_rotational_vel: 1.35
-    min_rotational_vel: 0.4
-    rotational_acc_lim: 1.50
+    max_rotational_vel: 0.85
+    min_rotational_vel: 0.30
+    rotational_acc_lim: 1.00
 
 velocity_smoother:
   ros__parameters:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.25, 0.0, 1.40]
-    min_velocity: [-0.08, 0.0, -1.40]    # limited reverse, same as MPPI vx_min
-    max_accel: [0.40, 0.0, 1.60]
-    max_decel: [-0.45, 0.0, -1.80]
+    max_velocity: [0.18, 0.0, 0.85]
+    min_velocity: [-0.07, 0.0, -0.85]    # limited reverse, latency-safe speeds over Wi-Fi DDS
+    max_accel: [0.28, 0.0, 1.00]
+    max_decel: [-0.35, 0.0, -1.20]
     odom_topic: "odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
@@ -551,7 +551,7 @@ collision_monitor:
       # monitor cannot be configured a second time ("parameter 'FootprintApproach.points' is not initialized"),
       # so a lifecycle RESET + STARTUP (nav_startup_watchdog_node) always failed on it.
       points: "[[0.100, 0.170], [0.100, -0.170], [-0.215, -0.170], [-0.215, 0.170]]"
-      time_before_collision: 1.2
+      time_before_collision: 1.5
       simulation_time_step: 0.1
       min_points: 6
       visualize: false
