@@ -12,7 +12,6 @@ docker exec "${CONTAINER}" bash -lc '
     --base-paths src/factrio_interfaces src/factrio_navigation src/factrio_mcp \
     --build-base /astra/build-factrio \
     --install-base /astra/install-exp \
-    --merge-install \
     --cmake-args -DCMAKE_BUILD_TYPE=Release
 '
 echo "[build_factrio_in_docker] Done."
