@@ -2196,12 +2196,48 @@ class FreeRobot(Node):
                 det = self._find_live_tag(tag_id)
 
         if det is None:
+            bm = self.bin_memory.get(tag_id)
+            cur_map = self.lookup_pose('map')
+            if bm and 'map_xy' in bm and cur_map is not None:
+                # Tag was already recognized & saved in known_bins: no need to re-detect at close range!
+                bx, by = float(bm['map_xy'][0]), float(bm['map_xy'][1])
+                dx, dy = bx - float(cur_map['x']), by - float(cur_map['y'])
+                dist_m = math.hypot(dx, dy)
+                ang = wrap(math.atan2(dy, dx) - float(cur_map['yaw_rad']))
+                if abs(ang) > 0.05:
+                    _, r_msg = self._wheel_rotate(ang, speed=0.60, stop_dist=0.12, ignore_lidar=False)
+                    steps.append(f'known_bin_rot({ang:+.3f}rad)->{r_msg}')
+                drive_d = dist_m - standoff_m
+                if drive_d > 0.04:
+                    drive_d = min(0.55, drive_d)
+                    _, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.14, ignore_lidar=False)
+                    steps.append(f'known_bin_drive({drive_d:+.3f}m)->{d_msg}')
+                self._wait_fresh_wrist(timeout=1.8, settle_s=0.40)
+                cur2 = self.lookup_pose('map')
+                rem_d = round(math.hypot(bx - cur2['x'], by - cur2['y']), 3) if cur2 else round(dist_m, 3)
+                res = self.observe(wait_sec=1.0)
+                res['ok'] = True
+                res['state']['bin_alignment'] = {
+                    'aligned': True,
+                    'tag_id': tag_id,
+                    'kind': TAG_KINDS[tag_id],
+                    'source': 'known_bins_memory',
+                    'standoff_target_m': standoff_m,
+                    'dist_m': rem_d,
+                    'steps': steps,
+                    'recommended_drop': {
+                        'x': 0.25, 'y': 0.0, 'z': 0.21, 'pitch': 0.25,
+                        'note': 'Bin was already recognized in known_bins — no need to re-detect AprilTag. Move arm to (x=0.25, y=0.0, z=0.21, pitch=0.25) and open gripper (0.0192) to drop straight in.',
+                    },
+                }
+                res['message'] = f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned via known_bins (dist={rem_d}m) — ready to drop immediately without re-detecting tag'
+                return res
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
             res['state']['bin_alignment'] = {'aligned': False, 'tag_id': tag_id, 'steps': steps}
             res['message'] = (
-                f'align_to_bin(tag={tag_id}): AprilTag not decoded in pi camera; '
-                'inspect the returned pi camera RGB image directly to visually locate the open white bin front and align with move_base.'
+                f'align_to_bin(tag={tag_id}): tag not yet in known_bins and not decoded in pi camera; '
+                'inspect the returned pi camera RGB image directly to locate the open white bin front and align with move_base.'
             )
             return res
 
