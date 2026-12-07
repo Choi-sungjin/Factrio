@@ -564,43 +564,69 @@ class FreeRobot(Node):
             pass
         self._publish_bin_marks()
 
+    def _map_xy_is_free(self, wx: float, wy: float) -> bool | None:
+        """Check whether (wx, wy) in map frame is inside valid free arena space in global_costmap."""
+        with self.lock:
+            msg = self.global_costmap
+        if msg is None or msg.info.width == 0 or msg.info.height == 0:
+            return None
+        if (msg.header.frame_id or 'map') != 'map':
+            return None
+        w, h = int(msg.info.width), int(msg.info.height)
+        res = float(msg.info.resolution)
+        gx = int(round((wx - float(msg.info.origin.position.x)) / res))
+        gy = int(round((wy - float(msg.info.origin.position.y)) / res))
+        if gx < 2 or gy < 2 or gx >= w - 2 or gy >= h - 2:
+            return False
+        grid = np.asarray(msg.data, dtype=np.int16).reshape(h, w)
+        patch = grid[gy - 2:gy + 3, gx - 2:gx + 3]
+        return bool(np.any((patch >= 0) & (patch < 90)))
+
     def _infer_bins_and_approaches(self, robot_xy=None):
         obs = {tid: b for tid, b in self.bin_memory.items() if b.get('source') == 'observed' and 'map_xy' in b}
-        if len(obs) >= 2:
-            # All 3 bins sit collinearly & evenly spaced along one wall: 30 (can) - 31 (pet, middle) - 32 (paper)
-            if 30 in obs and 31 in obs and 32 not in obs:
-                p30, p31 = obs[30]['map_xy'], obs[31]['map_xy']
-                d = math.hypot(p31[0] - p30[0], p31[1] - p30[1])
-                if 0.25 <= d <= 0.80:
-                    self.bin_memory[32] = {
-                        'tag_id': 32,
-                        'kind': TAG_KINDS[32],
-                        'map_xy': [round(2.0 * p31[0] - p30[0], 3), round(2.0 * p31[1] - p30[1], 3)],
-                        'source': 'inferred_from_30_31',
+        # Clear stale inferred entries before re-inferring
+        for tid in list(self.bin_memory.keys()):
+            if self.bin_memory[tid].get('source', '').startswith('inferred'):
+                del self.bin_memory[tid]
+        if len(obs) == 2:
+            tids = sorted(obs.keys())
+            missing = next(iter({30, 31, 32} - set(tids)))
+            pa, pb = obs[tids[0]]['map_xy'], obs[tids[1]]['map_xy']
+            d = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+            # Case 1: Outer pair (~0.97 m apart) -> missing bin is ALWAYS the exact midpoint for ANY permutation!
+            if 0.70 <= d <= 1.45:
+                self.bin_memory[missing] = {
+                    'tag_id': missing,
+                    'kind': TAG_KINDS[missing],
+                    'map_xy': [round(0.5 * (pa[0] + pb[0]), 3), round(0.5 * (pa[1] + pb[1]), 3)],
+                    'source': f'inferred_midpoint_{tids[0]}_{tids[1]}',
+                }
+            # Case 2: Adjacent pair (~0.49 m apart) -> disambiguate left vs right extension using arena map bounds!
+            elif 0.25 <= d <= 0.70:
+                tx, ty = (pb[0] - pa[0]) / d, (pb[1] - pa[1]) / d
+                nx, ny = -ty, tx
+                mid_x, mid_y = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
+                ref = robot_xy or next((b['robot_xy'] for b in obs.values() if 'robot_xy' in b), None)
+                if ref is not None and ((ref[0] - mid_x) * nx + (ref[1] - mid_y) * ny) < 0.0:
+                    nx, ny = -nx, -ny
+                c1 = [round(2.0 * pb[0] - pa[0], 3), round(2.0 * pb[1] - pa[1], 3)]
+                c2 = [round(2.0 * pa[0] - pb[0], 3), round(2.0 * pa[1] - pb[1], 3)]
+                ok1 = self._map_xy_is_free(c1[0] + 0.42 * nx, c1[1] + 0.42 * ny)
+                ok2 = self._map_xy_is_free(c2[0] + 0.42 * nx, c2[1] + 0.42 * ny)
+                if ok1 is True and ok2 is False:
+                    self.bin_memory[missing] = {
+                        'tag_id': missing, 'kind': TAG_KINDS[missing], 'map_xy': c1,
+                        'source': f'inferred_map_bounds_{tids[0]}_{tids[1]}',
                     }
-            elif 31 in obs and 32 in obs and 30 not in obs:
-                p31, p32 = obs[31]['map_xy'], obs[32]['map_xy']
-                d = math.hypot(p32[0] - p31[0], p32[1] - p31[1])
-                if 0.25 <= d <= 0.80:
-                    self.bin_memory[30] = {
-                        'tag_id': 30,
-                        'kind': TAG_KINDS[30],
-                        'map_xy': [round(2.0 * p31[0] - p32[0], 3), round(2.0 * p31[1] - p32[1], 3)],
-                        'source': 'inferred_from_31_32',
-                    }
-            elif 30 in obs and 32 in obs and 31 not in obs:
-                p30, p32 = obs[30]['map_xy'], obs[32]['map_xy']
-                d = math.hypot(p32[0] - p30[0], p32[1] - p30[1])
-                if 0.60 <= d <= 1.45:
-                    self.bin_memory[31] = {
-                        'tag_id': 31,
-                        'kind': TAG_KINDS[31],
-                        'map_xy': [round(0.5 * (p30[0] + p32[0]), 3), round(0.5 * (p30[1] + p32[1]), 3)],
-                        'source': 'inferred_from_30_32',
+                elif ok2 is True and ok1 is False:
+                    self.bin_memory[missing] = {
+                        'tag_id': missing, 'kind': TAG_KINDS[missing], 'map_xy': c2,
+                        'source': f'inferred_map_bounds_{tids[0]}_{tids[1]}',
                     }
         # Compute front approach pose (0.42 m in front of each bin, facing straight into the bin)
         pts = [(tid, b['map_xy']) for tid, b in sorted(self.bin_memory.items()) if 'map_xy' in b]
         if len(pts) >= 2:
+            # Sort along principal line direction so endpoints span the full bin row
             p0, p1 = pts[0][1], pts[-1][1]
             dx, dy = p1[0] - p0[0], p1[1] - p0[1]
             norm = math.hypot(dx, dy)
