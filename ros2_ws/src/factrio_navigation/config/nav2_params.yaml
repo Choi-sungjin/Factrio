@@ -299,12 +299,12 @@ local_costmap:
         targets_topic: /mission/bin_marks
         box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
-        padding_m: 0.005
+        padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
         min_radius_m: 0.10
         clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
                                     # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
-        gradient_m: 0.08
-        cost_scaling_factor: 8.0
+        gradient_m: 0.12
+        cost_scaling_factor: 6.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -381,12 +381,12 @@ global_costmap:
         targets_topic: /mission/bin_marks
         box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
-        padding_m: 0.005
+        padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
         min_radius_m: 0.10
         clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
                                     # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
-        gradient_m: 0.08
-        cost_scaling_factor: 8.0
+        gradient_m: 0.12
+        cost_scaling_factor: 6.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"

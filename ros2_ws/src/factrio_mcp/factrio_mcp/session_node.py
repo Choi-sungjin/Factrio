@@ -572,7 +572,7 @@ class FreeRobot(Node):
         return mx, my
 
     def _publish_bin_marks(self):
-        """Publish observed + inferred recycling bins to /mission/bin_marks for Nav2 bin_layer (246x196mm boxes)."""
+        """Publish observed + inferred recycling bins to /mission/bin_marks for Nav2 bin_layer (real 14x19.5x16 cm boxes)."""
         if self.bin_pub is None or TrashTargets is None or TrashTarget is None:
             return
         msg = TrashTargets()
@@ -588,8 +588,8 @@ class FreeRobot(Node):
             item.position.x = float(b['map_xy'][0])
             item.position.y = float(b['map_xy'][1])
             item.position.z = 0.08
-            item.length_m = 0.246
-            item.width_m = 0.196
+            item.length_m = 0.195
+            item.width_m = 0.140
             item.height_m = 0.160
             item.n_pts = 100
             msg.targets.append(item)
@@ -2191,12 +2191,12 @@ class FreeRobot(Node):
                     best = d_copy
         return best
 
-    def align_to_bin(self, tag_id: int, standoff_m: float = 0.28, auto_navigate: bool = True):
+    def align_to_bin(self, tag_id: int, standoff_m: float = 0.25, auto_navigate: bool = True):
         """2-stage bin front alignment: (1) optional Nav2 precise staging at 0.55 m, (2) AprilTag visual-servo centering & straight approach."""
         tag_id = int(tag_id)
         if tag_id not in TAG_KINDS:
             return {'ok': False, 'message': f'invalid bin tag_id={tag_id} (expected 30=can, 31=pet, 32=paper)', 'images': [], 'state': {}}
-        standoff_m = max(0.20, min(0.50, float(standoff_m)))
+        standoff_m = max(0.23, min(0.50, float(standoff_m)))
         steps = []
 
         det = self._find_live_tag(tag_id)
@@ -2224,7 +2224,7 @@ class FreeRobot(Node):
                 drive_d = dist_m - standoff_m
                 if drive_d > 0.04:
                     drive_d = min(0.55, drive_d)
-                    _, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.14, ignore_lidar=False)
+                    _, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.22, ignore_lidar=False)
                     steps.append(f'known_bin_drive({drive_d:+.3f}m)->{d_msg}')
                 self._wait_fresh_wrist(timeout=1.8, settle_s=0.40)
                 cur2 = self.lookup_pose('map')
@@ -2240,8 +2240,8 @@ class FreeRobot(Node):
                     'dist_m': rem_d,
                     'steps': steps,
                     'recommended_drop': {
-                        'x': 0.25, 'y': 0.0, 'z': 0.21, 'pitch': 0.25,
-                        'note': 'Bin was already recognized in known_bins — no need to re-detect AprilTag. Move arm to (x=0.25, y=0.0, z=0.21, pitch=0.25) and open gripper (0.0192) to drop straight in.',
+                        'x': 0.27, 'y': 0.0, 'z': 0.21, 'pitch': 0.25,
+                        'note': 'Real bin is 14x19.5x16 cm; stopped at standoff ~0.25m (bumper ~15.5cm clear). Move arm to (x=0.27, y=0.0, z=0.21, pitch=0.25) above the 16cm wall and open gripper (0.0192) to drop straight in.',
                     },
                 }
                 res['message'] = f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned via known_bins (dist={rem_d}m) — ready to drop immediately without re-detecting tag'
@@ -2284,7 +2284,7 @@ class FreeRobot(Node):
                 delta_x = dist - standoff_m
                 if abs(delta_x) > 0.04:
                     drive_d = max(-0.20, min(0.55, delta_x))
-                    d_ok, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.14, ignore_lidar=False)
+                    d_ok, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.22, ignore_lidar=False)
                     steps.append(f'pass{it+1}_drive({drive_d:+.3f}m)->{d_msg}')
                     self._wait_fresh_wrist(timeout=2.0, settle_s=0.45)
                 else:
