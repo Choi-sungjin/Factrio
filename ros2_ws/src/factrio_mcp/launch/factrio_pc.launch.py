@@ -110,6 +110,22 @@ def _start(context):
             )
         )
 
+    # 5. Static TF fallback for Pi 3rd-floor camera (Pi URDF lacks pi_camera_optical_frame)
+    actions.append(
+        Node(
+            package='tf2_ros',
+            executable='static_transform_publisher',
+            name='pi_camera_optical_static_tf',
+            arguments=[
+                '--x', '0.076', '--y', '0.0', '--z', '0.103',
+                '--roll', '-1.5707963', '--pitch', '0.0', '--yaw', '-1.5707963',
+                '--frame-id', 'base_footprint',
+                '--child-frame-id', 'pi_camera_optical_frame',
+            ],
+            output='screen',
+        )
+    )
+
     return actions
 
 
