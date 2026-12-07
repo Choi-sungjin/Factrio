@@ -1943,10 +1943,16 @@ private:
           msleep(500ms);
           json vd;
           const FrontObject fo = front_object(vd, std::make_pair(obj.cx, obj.cy));
-          still_on_floor = fo.ok && std::hypot(fo.cx - obj.cx, fo.cy - obj.cy) < 0.06 && (fo.top - fo.floor) < 0.09;
+          still_on_floor = fo.ok && std::hypot(fo.cx - obj.cx, fo.cy - obj.cy) < 0.09 && (fo.top - fo.floor) < 0.10;
+          if (fo.ok && still_on_floor) {
+            const Pose pw = pose();
+            it.x = pw.x + std::cos(pw.yaw) * fo.cx - std::sin(pw.yaw) * fo.cy;
+            it.y = pw.y + std::sin(pw.yaw) * fo.cx + std::cos(pw.yaw) * fo.cy;
+            it.lying = (fo.top - fo.floor) < 0.075;
+          }
           extra["verify"] = {{"seen", fo.ok}, {"dist_m", fo.ok ? std::hypot(fo.cx - obj.cx, fo.cy - obj.cy) : -1.0},
             {"height_m", fo.ok ? fo.top - fo.floor : -1.0}, {"still_on_floor", still_on_floor}};
-          event("GRASP_VERIFY", still_on_floor ? it.kind + " is still on the floor after the grasp - not held, retrying" :
+          event("GRASP_VERIFY", still_on_floor ? it.kind + " is still on the floor after the grasp (map updated) - not held, retrying" :
             it.kind + " is gone from the floor - held");
         }
         if (gr.holding && !still_on_floor) {carry(true);}
@@ -2003,8 +2009,21 @@ private:
         const double dd = std::hypot(bx - ebx, by - eby);
         if (dd < bd) {bd = dd; m = &c; mbx = bx; mby = by;}
       }
-      if (!m && !dry_run_) {info["not_there_" + std::to_string(attempts)] = true; missed(attempts, "not_there", t0, json{{"close_view", d.value("mode", std::string())}}); continue;}
-      if (!m) {mbx = ebx; mby = eby;}
+      if (!m && !dry_run_) {
+        drive_straight(-0.12);
+        info["not_there_" + std::to_string(attempts)] = true;
+        missed(attempts, "not_there", t0, json{{"close_view", d.value("mode", std::string())}});
+        continue;
+      }
+      if (m) {
+        it.x = m->x;
+        it.y = m->y;
+        it.height = m->height;
+        it.lying = m->height < 0.075;
+      } else {
+        mbx = ebx;
+        mby = eby;
+      }
       const double height = m ? m->height : it.height;
       // 물체가 손 앞(grasp_x, 0)에 오게 돌고 다가감
       rotate_to(q.yaw + std::atan2(mby, mbx));
@@ -2026,7 +2045,7 @@ private:
           std::lock_guard<std::mutex> l(mu_);
           gq = grip_q_;
         }
-        holding = dry_run_ ? done : (done && gq > grip_closed_ + hold_margin_);
+        holding = dry_run_ ? done : (done && gq > grip_closed_ + hold_margin_ && gq < grip_open_ - 0.0015);
       } else {
         // 손 기울기 후보마다 IK → 직전 자세(그리퍼 축을 따라 뒤로) → 잡기 경로가 간격 검사를 통과하는 첫 기울기.
         // 수평에 가까운 기울기로 선 물체를 잡으면 손목·그리퍼가 앞쪽 Pi 카메라 마운트를 지나간다(검사에서 걸러짐).
@@ -2066,7 +2085,38 @@ private:
         extra["gripper_contact"] = gr.contact;
       }
       if (dry_run_ && ++test_fails_[it.id] <= test_fail_attempts_) {holding = false; extra["test_fail"] = true;}
-      if (arm_mode_ != "smolvla") {carry(true);}
+      carry(true);
+      if (holding && !dry_run_) {
+        msleep(250ms);
+        json g_verify;
+        if (!still_holding(g_verify)) {
+          holding = false;
+          event("GHOST_HOLD_BLOCKED", it.kind + ": gripper slipped/empty after lift (" +
+            std::to_string(g_verify.value("gripper_m", 0.0)).substr(0, 7) + " m) - aborting bin trip");
+        } else {
+          // 들어 올린 뒤 바닥 잔류 확인: 밀려서 바닥에 남아있으면 좌표를 갱신하고 허위 파지를 차단
+          look();
+          msleep(450ms);
+          json vd;
+          auto after_items = detect_trash(vd, false);
+          const Pose qa = pose();
+          for (const auto & c : after_items) {
+            const double bx_a = std::cos(qa.yaw) * (c.x - qa.x) + std::sin(qa.yaw) * (c.y - qa.y);
+            const double by_a = -std::sin(qa.yaw) * (c.x - qa.x) + std::cos(qa.yaw) * (c.y - qa.y);
+            if (std::hypot(bx_a - grasp_x_, by_a) < 0.11 && c.height < 0.14) {
+              it.x = c.x;
+              it.y = c.y;
+              it.height = c.height;
+              it.lying = c.height < 0.075;
+              holding = false;
+              extra["ghost_hold_floor_item"] = {{"x", c.x}, {"y", c.y}, {"h", c.height}};
+              event("GHOST_HOLD_BLOCKED", it.kind + " still detected on floor after lift (pushed/missed) -> updated map & retrying");
+              break;
+            }
+          }
+          if (holding) {carry(true);}
+        }
+      }
       if (holding) {
         it.state = "held";
         holding_ = it.kind;
@@ -2076,7 +2126,8 @@ private:
         return "ok";
       }
       gripper(grip_open_);
-      drive_straight(-0.10);
+      travel();
+      drive_straight(-0.14);
       missed(attempts, "pick_failed", t0, extra);
     }
     attempts = std::min(attempts, max_pick_attempts_);
@@ -3650,7 +3701,7 @@ private:
     return false;
   }
 
-  // 아직 쥐고 있나: 쥐고 있으면 그리퍼가 물체 폭에서 멈추고(트윈 0.0085~0.014), 빈손이면 끝까지 닫힌다(−0.0075)
+  // 아직 쥐고 있나: 쥐고 있으면 그리퍼가 물체 폭에서 멈추고(트윈 0.0085~0.014), 빈손이면 끝까지 닫히거나(-0.0075) 완전히 열려 있다(0.019)
   bool still_holding(json & rep)
   {
     double gq;
@@ -3659,7 +3710,7 @@ private:
       gq = grip_q_;
     }
     rep["gripper_m"] = gq;
-    return gq > grip_empty_m_;
+    return gq > grip_empty_m_ && gq < (grip_open_ - 0.0015);
   }
 
   bool find_bin(int tag, json & info)
@@ -4041,9 +4092,9 @@ private:
 
   // A* 어프로치: 물체(오도메트리 위치, 긴 축)를 팔 옆 집기 자리(0.17, ±0.15)에 두는 로봇 자세 P(방향 ψ)를 구하고,
   // 물체를 가상 장애물로 넣은 라이다 코스트맵에서 P 뒤 0.25 m(P_pre)까지 A* 주행 → ψ로 돌기 → 곧게 전진.
-  bool approach_astar(const Item & it, json & rep, double & look_dir, double & side_out, int & estops, bool drive = true)
+  bool approach_astar(const Item & it, json & rep, double & look_dir, double & side_out, int & estops, bool drive = true, bool front_perp = false)
   {
-    const double gx = 0.17, gyabs = 0.15, pre = 0.25, len = 0.12;
+    const double gx = front_perp ? 0.26 : 0.17, gyabs = front_perp ? 0.0 : 0.15, pre = 0.25, len = 0.12;
     set_virtual({});
     {
       std::vector<std::pair<double, double>> v;
@@ -4083,10 +4134,11 @@ private:
     struct C {double side, psi, px, py, qx, qy, plen;};
     std::vector<C> cs;
     json cj = json::array();
-    for (double side : {1.0, -1.0}) {
+    const std::vector<double> sides = front_perp ? std::vector<double>{0.0} : std::vector<double>{1.0, -1.0};
+    for (double side : sides) {
       for (double flip : {0.0, M_PI}) {
         const double thg = std::atan2(side * gyabs, gx + 0.08);
-        const double psi = wrap(it.axis + flip - thg);
+        const double psi = front_perp ? wrap(it.axis + flip) : wrap(it.axis + flip - thg);
         const double c = std::cos(psi), sn = std::sin(psi);
         const double px = it.x - (c * gx - sn * side * gyabs), py = it.y - (sn * gx + c * side * gyabs);
         const double qx = px - pre * c, qy = py - pre * sn;
@@ -4436,6 +4488,46 @@ private:
           ap["why"] = aa.value("why", std::string("A* approach failed"));
         }
       }
+    } else if (r0.value("front_astar", false)) {
+      // lk로 찍고 물체 장축에 정면(라이다=2D바디캠) 수직으로 A* 어프로치 → 재측정 → 집기
+      json dbg;
+      if (arm_to(look_toward(look_dir), 1.5)) {
+        msleep(600ms);
+        obj = front_object(dbg);
+      }
+      ap["detect"] = dbg;
+      if (!obj.ok) {
+        ok = false;
+        ap["why"] = "front_astar: " + dbg.value("error", std::string("no object"));
+      } else {
+        const Pose p0 = pose();
+        Item it;
+        it.kind = "carton";
+        it.x = p0.x + std::cos(p0.yaw) * obj.cx - std::sin(p0.yaw) * obj.cy;
+        it.y = p0.y + std::sin(p0.yaw) * obj.cx + std::cos(p0.yaw) * obj.cy;
+        it.axis = wrap(p0.yaw + obj.axis);
+        it.height = obj.top - obj.floor;
+        it.lying = it.height < 0.075;
+        int estops = 0;
+        double sd = 0.0;
+        json aa;
+        ok = approach_astar(it, aa, look_dir, sd, estops, stop_after != "plan", true);
+        ap["astar"] = aa;
+        if (ok) {
+          look_dir = 0.0;
+          arm_to(look_toward(0.0), 1.5);
+          msleep(600ms);
+          json dbg2, pj2;
+          obj = front_object(dbg2);
+          plan = obj.ok ? plan_grasp(obj, pj2) : GraspPlan{};
+          ap["post_detect"] = dbg2;
+          ap["plan"] = pj2;
+          ok = obj.ok && plan.ok;
+          if (!ok) {ap["why"] = obj.ok ? plan.why : dbg2.value("error", std::string("no object after astar"));}
+        } else {
+          ap["why"] = aa.value("why", std::string("front_astar failed"));
+        }
+      }
     } else if (approach) {
       ok = approach_for_pick(ap, look_dir, obj, plan, side);
     } else {
@@ -4514,13 +4606,15 @@ private:
             " after (" + (why.empty() ? "not holding" : why) + "): returning to lk and re-looking");
           rok = true;
           why.clear();
-          gripper(grip_open_);
+          // 놓쳤을 때: 먼저 높게(lk) 들어 올린 뒤 그리퍼를 열고, 카메라로 다시 찍어 장축에 수직(팔 방향=장축)으로 정렬 어프로치
           arm_to(L, 1.5);
+          gripper(grip_open_);
           msleep(600ms);
           json rdbg, rpj;
           obj = front_object(rdbg, obj.ok ? std::make_optional(std::make_pair(obj.cx, obj.cy)) : std::nullopt);
           plan = obj.ok ? plan_grasp(obj, rpj) : GraspPlan{};
-          if (obj.ok && !plan.ok && (approach || scan)) {
+          const bool need_align = obj.ok && (!plan.ok || plan.axis_off > 12.0 * M_PI / 180.0);
+          if (need_align && (approach || scan)) {
             json rap;
             if (!approach_for_pick(rap, look_dir, obj, plan, side, std::make_pair(obj.cx, obj.cy))) {
               why = "retry re-approach failed"; rok = false; continue;
@@ -4548,7 +4642,64 @@ private:
       const double t_pick = std::chrono::duration<double>(mnow() - t_cycle).count();
       phase("hold", [&] {sleep_for_s(hold_s); return true;});
       const auto t_place0 = mnow();
-      if (place_back) {
+      if (r0.value("throw", false) && rok && holding) {
+        phase("throw", [&] {
+          // 정면 오버헤드 와인드업 → 고속 5차 스윙 + 스냅 오픈 투척
+          const std::array<double, 4> qw = {0.0, -1.35, 0.25, -0.45};
+          const std::array<double, 4> qe = {0.0, 0.45, -0.50, -0.50};
+          {
+            trajectory_msgs::msg::JointTrajectory tw;
+            tw.joint_names = {"joint1", "joint2", "joint3", "joint4"};
+            trajectory_msgs::msg::JointTrajectoryPoint pw;
+            pw.positions = {qw[0], qw[1], qw[2], qw[3]};
+            pw.velocities = {0.0, 0.0, 0.0, 0.0};
+            pw.time_from_start = rclcpp::Duration::from_seconds(1.0);
+            tw.points.push_back(pw);
+            arm_pub_->publish(tw);
+            msleep(1100ms);
+          }
+          const double t_sw = r0.value("throw_s", 0.35);
+          const double rel_frac = r0.value("throw_rel", 0.55);
+          trajectory_msgs::msg::JointTrajectory ts;
+          ts.joint_names = {"joint1", "joint2", "joint3", "joint4"};
+          constexpr int kPts = 12;
+          for (int i = 1; i <= kPts; ++i) {
+            const double st = static_cast<double>(i) / kPts;
+            const double u = st * st * st * (10.0 - 15.0 * st + 6.0 * st * st);
+            const double du = 30.0 * st * st * (1.0 - 2.0 * st + st * st) / std::max(0.10, t_sw);
+            trajectory_msgs::msg::JointTrajectoryPoint pt;
+            pt.positions.resize(4); pt.velocities.resize(4);
+            for (int j = 0; j < 4; ++j) {
+              pt.positions[j] = qw[j] + (qe[j] - qw[j]) * u;
+              pt.velocities[j] = (i == kPts) ? 0.0 : (qe[j] - qw[j]) * du;
+            }
+            pt.time_from_start = rclcpp::Duration::from_seconds(st * t_sw);
+            ts.points.push_back(pt);
+          }
+          const auto sw0 = mnow();
+          arm_pub_->publish(ts);
+          bool opened = false;
+          while (!cancel_) {
+            const double el = std::chrono::duration<double>(mnow() - sw0).count();
+            if (!opened && el >= rel_frac * t_sw) {
+              trajectory_msgs::msg::JointTrajectory tg;
+              tg.joint_names = {"gripper_left_joint"};
+              trajectory_msgs::msg::JointTrajectoryPoint pg;
+              pg.positions = {grip_open_};
+              pg.time_from_start = rclcpp::Duration::from_seconds(0.04);
+              tg.points.push_back(pg);
+              grip_pub_->publish(tg);
+              opened = true;
+            }
+            if (el >= t_sw + 0.20) {break;}
+            msleep(4ms);
+          }
+          if (!opened) {gripper(grip_open_, 0.05);}
+          msleep(500ms);
+          arm_ref_ = {qe[0], qe[1], qe[2], qe[3]};
+          return true;
+        });
+      } else if (place_back) {
         phase("lower", [&] {return arm_to(plan.qg, 1.5, true);});
         phase("release", [&] {gripper(grip_open_); return true;});
         phase("retreat", [&] {return arm_to(plan.qp, 1.5, true);});

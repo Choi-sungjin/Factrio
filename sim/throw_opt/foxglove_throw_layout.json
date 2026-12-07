@@ -1,0 +1,109 @@
+{
+  "configById": {
+    "3D!arena": {
+      "cameraState": {
+        "distance": 2.55,
+        "perspective": true,
+        "phi": 50,
+        "thetaOffset": 180,
+        "targetOffset": [0.0, 0.15, 0.08],
+        "target": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "fovy": 45,
+        "near": 0.01,
+        "far": 100
+      },
+      "followMode": "follow-none",
+      "followTf": "map",
+      "scene": {
+        "enableStats": false,
+        "backgroundColor": "#151922",
+        "transforms": {
+          "showLabel": false,
+          "axisScale": 0.2
+        }
+      },
+      "transforms": {},
+      "topics": {
+        "/throw_viz/markers": {
+          "visible": true
+        },
+        "/scan": {
+          "visible": true,
+          "pointSize": 4,
+          "colorMode": "flat",
+          "flatColor": "#ff453a"
+        }
+      },
+      "layers": {
+        "grid": {
+          "layerId": "foxglove.Grid",
+          "visible": true,
+          "frameId": "map",
+          "size": 3,
+          "divisions": 12
+        },
+        "urdf": {
+          "layerId": "foxglove.Urdf",
+          "visible": true,
+          "sourceType": "url",
+          "url": "file:///home/pa12/.cache/factrio/twin/factrio_foxglove.urdf",
+          "framePrefix": "",
+          "displayMode": "auto",
+          "fallbackColor": "#e0e6f0"
+        }
+      }
+    },
+    "Image!pi": {
+      "imageMode": {
+        "imageTopic": "/pi_camera/image_raw"
+      }
+    },
+    "Image!wrist": {
+      "imageMode": {
+        "imageTopic": "/camera/color/image_raw"
+      }
+    },
+    "Plot!arm": {
+      "paths": [
+        {"value": "/joint_states.position[0]", "enabled": true, "label": "joint1 (조준 yaw)"},
+        {"value": "/joint_states.position[1]", "enabled": true, "label": "joint2 (오버헤드 스윙)"},
+        {"value": "/joint_states.velocity[1]", "enabled": true, "label": "qd2 (스윙 각속도 rad/s)"},
+        {"value": "/joint_states.position[4]", "enabled": true, "label": "gripper (개방 트리거)"}
+      ],
+      "xAxisVal": "timestamp",
+      "showLegend": true,
+      "followingViewWidth": 15,
+      "title": "매니퓰레이터 스윙 각도 · 각속도 · 그리퍼 릴리즈"
+    },
+    "RawMessages!status": {
+      "topicPath": "/throw_viz/status",
+      "diffEnabled": false,
+      "expansion": "all"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {"speed": 1},
+  "layout": {
+    "direction": "row",
+    "first": "3D!arena",
+    "second": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": "Image!pi",
+        "second": "Image!wrist",
+        "splitPercentage": 50
+      },
+      "second": {
+        "direction": "column",
+        "first": "Plot!arm",
+        "second": "RawMessages!status",
+        "splitPercentage": 58
+      },
+      "splitPercentage": 42
+    },
+    "splitPercentage": 54
+  }
+}
