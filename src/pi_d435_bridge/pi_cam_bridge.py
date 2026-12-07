@@ -23,7 +23,7 @@ class PiCamBridge(Node):
         self.info.height = H
         self.info.distortion_model = "plumb_bob"
         self.info.d = [0.0, 0.0, 0.0, 0.0, 0.0]
-        fx = fy = 510.0
+        fx = fy = 528.7  # IMX219 full-sensor 1640x1232 (62.2 deg HFOV) scaled to 640x480
         cx, cy = W / 2.0, H / 2.0
         self.info.k = [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
         self.info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
@@ -33,6 +33,7 @@ class PiCamBridge(Node):
             [
                 "rpicam-vid",
                 "--codec", "yuv420",
+                "--mode", "1640:1232:10:P",
                 "--width", str(W),
                 "--height", str(H),
                 "--framerate", str(FPS),
