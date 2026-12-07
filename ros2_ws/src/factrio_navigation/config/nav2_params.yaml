@@ -174,7 +174,7 @@ controller_server:
       vy_std: 0.2
       wz_std: 0.30
       vx_max: 0.18
-      vx_min: 0.0          # forward only: never back up blindly without rear camera observation
+      vx_min: -0.12        # controlled reverse allowed for tight corner / bin escape (PreferForwardCritic keeps forward preferred)
       vy_max: 0.5
       wz_max: 0.85
       iteration_count: 1
@@ -460,7 +460,7 @@ planner_server:
       # unknown, and its 33 inner unknown specks (96 cells) all sit within 1 cell of a wall (inside the
       # wall inflation), so arena goals are unaffected.
       allow_unknown: false
-      allow_reverse_expansion: false   # forward only: forbid blind Nav2 reverse without rear observation
+      allow_reverse_expansion: true    # allow clean reverse cusps to escape bins/walls; reverse_penalty keeps forward preferred
       max_iterations: 1000000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
@@ -519,7 +519,7 @@ velocity_smoother:
     scale_velocities: false
     feedback: "OPEN_LOOP"
     max_velocity: [0.18, 0.0, 0.85]
-    min_velocity: [0.0, 0.0, -0.85]      # forward only: no blind Nav2 reverse
+    min_velocity: [-0.12, 0.0, -0.85]    # allow controlled reverse (-0.12 m/s) for tight spaces & bin escape
     max_accel: [0.28, 0.0, 1.00]
     max_decel: [-0.35, 0.0, -1.20]
     odom_topic: "odom"
