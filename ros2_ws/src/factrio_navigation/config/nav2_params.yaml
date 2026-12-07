@@ -544,7 +544,7 @@ collision_monitor:
     cmd_vel_out_topic: "cmd_vel_safe"   # -> cmd_vel_hold_node (/mission/hold gate) -> /cmd_vel
     state_topic: "collision_monitor_state"
     transform_tolerance: 1.0   # Wi-Fi TF lag tolerance
-    source_timeout: 120.0      # Tolerate Pi-vs-Laptop wall-clock skew up to 120s without dropping /scan
+    source_timeout: 0.0        # 0.0 disables wall-clock age rejection (Pi has no RTC battery -> clock can drift across reboots)
     base_shift_correction: false
     stop_pub_timeout: 2.0
     # Polygons represent zone around the robot for "stop", "slowdown" and "limit" action types,
