@@ -19,6 +19,7 @@
         "backgroundColor": "#0b0f17",
         "enableStats": false,
         "labelScaleFactor": 0.85,
+        "meshUpAxis": "z_up",
         "transforms": {
           "editable": false,
           "enablePreloading": true,
