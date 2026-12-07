@@ -982,7 +982,7 @@ class FreeRobot(Node):
         return reason == 'reached', msg
 
     def _send_smooth_arm(self, target_q, duration: float = 0.70, steps: int = 16):
-        if not self.arm_client.wait_for_server(timeout_sec=5.0):
+        if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return False, 'arm_controller unavailable'
         with self.lock:
             q0 = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
@@ -1027,7 +1027,7 @@ class FreeRobot(Node):
     def _send_gripper(self, position: float, duration: float = 0.55):
         max_open = 0.0195 if not self.sim_time else 0.020
         pos = max(-0.010, min(max_open, float(position)))
-        if not self.gripper_client.wait_for_server(timeout_sec=5.0):
+        if not self.gripper_client.wait_for_server(timeout_sec=10.0):
             return False, None
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = [GRIPPER_JOINT]
@@ -1098,7 +1098,7 @@ class FreeRobot(Node):
         return qs, 'ok'
 
     def _send_cartesian_line(self, p0, p1, pitch: float, duration: float = 0.65, steps: int = 8, preplanned=None):
-        if not self.arm_client.wait_for_server(timeout_sec=5.0):
+        if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return False, 'arm_controller unavailable'
         if preplanned is not None:
             qs = preplanned
@@ -1134,7 +1134,7 @@ class FreeRobot(Node):
 
     def _send_joint_waypoints(self, waypoints, duration: float = 1.45):
         """Send an explicit multi-waypoint joint trajectory (e.g. cuRobo 20Hz dome-arc keyframes)."""
-        if not self.arm_client.wait_for_server(timeout_sec=5.0):
+        if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return False, 'arm_controller unavailable'
         wps = [[float(v) for v in q] for q in waypoints]
         if not wps:
@@ -1334,7 +1334,7 @@ class FreeRobot(Node):
         if angles is None:
             angles = [2.2, 1.1, 0.0, -1.1, -2.2]
         angles = [max(-2.7, min(2.7, float(a))) for a in angles]
-        if not self.arm_client.wait_for_server(timeout_sec=5.0):
+        if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
         cur_grip = self.joint_summary().get('gripper')
         if cur_grip is None or cur_grip <= 0.0005:
