@@ -56,6 +56,7 @@ TOOLS = [
                 'yaw': {'type': 'number', 'minimum': -3.15, 'maximum': 3.15},
                 'frame': {'type': 'string', 'enum': ['map', 'base_footprint']},
                 'timeout': {'type': 'number', 'minimum': 5.0, 'maximum': 120.0},
+                'precise': {'type': 'boolean', 'description': 'Use precise_bin_goal_checker (5 cm xy tolerance) when staging at bins'},
             },
             'required': ['x', 'y'],
             'additionalProperties': False,
@@ -133,6 +134,20 @@ TOOLS = [
                 'angles': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 9},
                 'stow_after': {'type': 'boolean'},
             },
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'align_to_bin',
+        'description': '2-stage recycling bin front alignment: (1) if tag not visible and known_bins has approach_map, stages at 0.55m with precise_bin_goal_checker (5cm tol); (2) runs AprilTag visual-servo centering & straight approach to standoff_m (default 0.28m) dead-ahead of the open bin front.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'tag_id': {'type': 'integer', 'enum': [30, 31, 32], 'description': '30=can, 31=pet, 32=paper'},
+                'standoff_m': {'type': 'number', 'minimum': 0.20, 'maximum': 0.50},
+                'auto_navigate': {'type': 'boolean'},
+            },
+            'required': ['tag_id'],
             'additionalProperties': False,
         },
     },

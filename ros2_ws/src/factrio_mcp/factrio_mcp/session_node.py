@@ -48,6 +48,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState, LaserScan
+from std_msgs.msg import String as RosString
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
 
@@ -430,6 +431,7 @@ class FreeRobot(Node):
         latched_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.trash_pub = self.create_publisher(TrashTargets, '/trash_search_node/targets', latched_qos) if TrashTargets is not None else None
         self.bin_pub = self.create_publisher(TrashTargets, '/mission/bin_marks', latched_qos) if TrashTargets is not None else None
+        self.goal_checker_pub = self.create_publisher(RosString, '/goal_checker_selector', latched_qos)
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
@@ -437,7 +439,7 @@ class FreeRobot(Node):
         self.bin_memory_path = Path('/tmp/factrio_bin_memory.json')
         self.bin_memory: dict[int, dict] = {}
         try:
-            if self.bin_memory_path.is_file():
+            if self.bin_memory_path.is_file() and (time.time() - self.bin_memory_path.stat().st_mtime) <= 600.0:
                 raw = json.loads(self.bin_memory_path.read_text(encoding='utf-8'))
                 if isinstance(raw, dict):
                     self.bin_memory = {int(k): v for k, v in raw.items() if int(k) in TAG_KINDS}
@@ -644,8 +646,8 @@ class FreeRobot(Node):
                     nx, ny = -nx, -ny
                 c1 = [round(2.0 * pb[0] - pa[0], 3), round(2.0 * pb[1] - pa[1], 3)]
                 c2 = [round(2.0 * pa[0] - pb[0], 3), round(2.0 * pa[1] - pb[1], 3)]
-                ok1 = self._map_xy_is_free(c1[0] + 0.42 * nx, c1[1] + 0.42 * ny)
-                ok2 = self._map_xy_is_free(c2[0] + 0.42 * nx, c2[1] + 0.42 * ny)
+                ok1 = self._map_xy_is_free(c1[0] + 0.55 * nx, c1[1] + 0.55 * ny)
+                ok2 = self._map_xy_is_free(c2[0] + 0.55 * nx, c2[1] + 0.55 * ny)
                 if ok1 is True and ok2 is False:
                     self.bin_memory[missing] = {
                         'tag_id': missing, 'kind': TAG_KINDS[missing], 'map_xy': c1,
@@ -656,7 +658,7 @@ class FreeRobot(Node):
                         'tag_id': missing, 'kind': TAG_KINDS[missing], 'map_xy': c2,
                         'source': f'inferred_map_bounds_{tids[0]}_{tids[1]}',
                     }
-        # Compute front approach pose (0.42 m in front of each bin, facing straight into the bin)
+        # Compute front staging pose (0.55 m in front of each bin, facing straight into the bin with ample turn clearance)
         pts = [(tid, b['map_xy']) for tid, b in sorted(self.bin_memory.items()) if 'map_xy' in b]
         if len(pts) >= 2:
             # Sort along principal line direction so endpoints span the full bin row
@@ -680,8 +682,8 @@ class FreeRobot(Node):
                 for tid, b in self.bin_memory.items():
                     bx, by = b['map_xy']
                     b['approach_map'] = {
-                        'x': round(bx + 0.42 * nx, 3),
-                        'y': round(by + 0.42 * ny, 3),
+                        'x': round(bx + 0.55 * nx, 3),
+                        'y': round(by + 0.55 * ny, 3),
                         'yaw': face_yaw,
                     }
         self._save_bin_memory()
@@ -724,16 +726,21 @@ class FreeRobot(Node):
                     mx, my = float(pm[0]), float(pm[1])
             if mx is None or my is None:
                 continue
+            obs_dist = math.hypot(mx - robot_xy[0], my - robot_xy[1]) if robot_xy is not None else 1.5
             prev = self.bin_memory.get(tid)
             if prev is not None and prev.get('source') == 'observed' and 'map_xy' in prev:
-                # Smooth running average if within 0.35 m; otherwise replace with fresher measurement
-                if math.hypot(mx - prev['map_xy'][0], my - prev['map_xy'][1]) <= 0.35:
-                    mx = 0.6 * prev['map_xy'][0] + 0.4 * mx
-                    my = 0.6 * prev['map_xy'][1] + 0.4 * my
+                prev_dist = float(prev.get('obs_dist_m', 1.5))
+                if math.hypot(mx - prev['map_xy'][0], my - prev['map_xy'][1]) <= 0.45:
+                    # Trust closer observations (< 1.0 m) much more strongly than noisy far-range (> 1.3 m) PnP
+                    w_new = 0.85 if obs_dist < prev_dist - 0.20 else (0.15 if obs_dist > prev_dist + 0.30 else 0.45)
+                    mx = (1.0 - w_new) * prev['map_xy'][0] + w_new * mx
+                    my = (1.0 - w_new) * prev['map_xy'][1] + w_new * my
+                    obs_dist = min(obs_dist, prev_dist)
             entry = {
                 'tag_id': tid,
                 'kind': TAG_KINDS[tid],
                 'map_xy': [round(mx, 3), round(my, 3)],
+                'obs_dist_m': round(obs_dist, 3),
                 'source': 'observed',
             }
             if robot_xy is not None:
@@ -1311,11 +1318,15 @@ class FreeRobot(Node):
         res['message'] = 'stopped'
         return res
 
-    def navigate_to(self, x: float, y: float, yaw=None, frame: str = 'map', timeout: float = 45.0):
+    def navigate_to(self, x: float, y: float, yaw=None, frame: str = 'map', timeout: float = 45.0, precise: bool = False):
         if self.nav_client is None:
             return {'ok': False, 'message': 'nav2_msgs not installed in this container', 'images': [], 'state': {}}
         if not self.nav_client.wait_for_server(timeout_sec=5.0):
             return {'ok': False, 'message': 'Nav2 /navigate_to_pose action server unavailable (is factrio_navigation running?)', 'images': [], 'state': {}}
+        gc_msg = RosString()
+        gc_msg.data = 'precise_bin_goal_checker' if precise else 'general_goal_checker'
+        self.goal_checker_pub.publish(gc_msg)
+        time.sleep(0.05)
         tx, ty = float(x), float(y)
         frame = str(frame or 'map')
         cur_map = self.lookup_pose('map')
@@ -1969,6 +1980,125 @@ class FreeRobot(Node):
             },
         }
 
+    def _find_live_tag(self, tag_id: int):
+        """Return best live detection dict for tag_id across wrist & pi cameras (prefers 3D point_base_footprint)."""
+        with self.lock:
+            snap = {c: dict(self.cams[c]) for c in ('wrist', 'pi')}
+        best = None
+        for cam in ('pi', 'wrist'):
+            if snap[cam]['rgb'] is None:
+                continue
+            rgb = decode_rgb(snap[cam]['rgb'])
+            dets = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
+            for d in dets:
+                if int(d.get('id', -1)) != int(tag_id):
+                    continue
+                d_copy = dict(d)
+                d_copy['camera'] = cam
+                if best is None or ('point_base_footprint' in d_copy and 'point_base_footprint' not in best):
+                    best = d_copy
+        return best
+
+    def align_to_bin(self, tag_id: int, standoff_m: float = 0.28, auto_navigate: bool = True):
+        """2-stage bin front alignment: (1) optional Nav2 precise staging at 0.55 m, (2) AprilTag visual-servo centering & straight approach."""
+        tag_id = int(tag_id)
+        if tag_id not in TAG_KINDS:
+            return {'ok': False, 'message': f'invalid bin tag_id={tag_id} (expected 30=can, 31=pet, 32=paper)', 'images': [], 'state': {}}
+        standoff_m = max(0.20, min(0.50, float(standoff_m)))
+        steps = []
+
+        det = self._find_live_tag(tag_id)
+        if det is None and auto_navigate:
+            bm = self.bin_memory.get(tag_id)
+            if bm and 'approach_map' in bm:
+                ap = bm['approach_map']
+                nav_res = self.navigate_to(ap['x'], ap['y'], yaw=ap['yaw'], frame='map', timeout=45.0, precise=True)
+                steps.append(f'stage_nav2({ap["x"]},{ap["y"]},yaw={ap["yaw"]})->ok={nav_res.get("ok")}')
+                time.sleep(0.25)
+                det = self._find_live_tag(tag_id)
+
+        if det is None:
+            res = self.observe(wait_sec=1.0)
+            res['ok'] = False
+            res['state']['bin_alignment'] = {'aligned': False, 'tag_id': tag_id, 'steps': steps}
+            res['message'] = f'align_to_bin(tag={tag_id}): tag not visible in pi/wrist cameras; move closer or scan_panorama first'
+            return res
+
+        # Visual-servo loop (up to 2 passes): center yaw -> straight drive to standoff_m -> final yaw trim
+        final_det = det
+        for it in range(2):
+            det = self._find_live_tag(tag_id)
+            if det is None:
+                break
+            final_det = det
+            pb = det.get('point_base_footprint')
+            if pb is not None:
+                tx, ty = float(pb[0]), float(pb[1])
+                ang = math.atan2(ty, max(0.08, tx))
+                dist = tx
+            else:
+                ang = (0.5 - float(det.get('u', 0.5))) * 0.95
+                dist = None
+            if abs(ang) > 0.04:
+                r_ok, r_msg = self._wheel_rotate(ang, speed=0.75, stop_dist=0.12, ignore_lidar=False)
+                steps.append(f'pass{it+1}_rot({ang:+.3f}rad)->{r_msg}')
+                time.sleep(0.25)
+                det2 = self._find_live_tag(tag_id)
+                if det2 is not None:
+                    final_det = det2
+                    pb2 = det2.get('point_base_footprint')
+                    if pb2 is not None:
+                        dist = float(pb2[0])
+            if dist is not None:
+                delta_x = dist - standoff_m
+                if abs(delta_x) > 0.04:
+                    drive_d = max(-0.20, min(0.55, delta_x))
+                    d_ok, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.14, ignore_lidar=False)
+                    steps.append(f'pass{it+1}_drive({drive_d:+.3f}m)->{d_msg}')
+                    time.sleep(0.25)
+                else:
+                    break
+            else:
+                break
+
+        # Final yaw trim if still slightly off-center
+        det_end = self._find_live_tag(tag_id) or final_det
+        if det_end is not None:
+            pb_e = det_end.get('point_base_footprint')
+            ang_e = math.atan2(float(pb_e[1]), max(0.08, float(pb_e[0]))) if pb_e is not None else (0.5 - float(det_end.get('u', 0.5))) * 0.95
+            if abs(ang_e) > 0.045:
+                r_ok, r_msg = self._wheel_rotate(ang_e, speed=0.65, stop_dist=0.12, ignore_lidar=False)
+                steps.append(f'final_rot({ang_e:+.3f}rad)->{r_msg}')
+                time.sleep(0.20)
+                det_end = self._find_live_tag(tag_id) or det_end
+
+        pb_f = det_end.get('point_base_footprint') if det_end else None
+        dist_f = round(float(pb_f[0]), 3) if pb_f is not None else None
+        lat_f = round(float(pb_f[1]), 3) if pb_f is not None else None
+        ang_f = round(math.atan2(float(pb_f[1]), max(0.08, float(pb_f[0]))), 3) if pb_f is not None else None
+        aligned = (
+            det_end is not None
+            and (ang_f is None or abs(ang_f) <= 0.09)
+            and (dist_f is None or abs(dist_f - standoff_m) <= 0.08)
+        )
+        res = self.observe(wait_sec=1.0)
+        res['ok'] = aligned
+        res['state']['bin_alignment'] = {
+            'aligned': aligned,
+            'tag_id': tag_id,
+            'kind': TAG_KINDS[tag_id],
+            'standoff_target_m': standoff_m,
+            'dist_m': dist_f,
+            'lateral_y_m': lat_f,
+            'angle_rad': ang_f,
+            'steps': steps,
+        }
+        res['message'] = (
+            f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned={aligned}, '
+            f'dist={dist_f}m, lateral_y={lat_f}m, angle={ang_f}rad'
+        )
+        return res
+
     def dispatch(self, req: dict):
         op = req.get('op')
         if op == 'observe':
@@ -1982,6 +2112,13 @@ class FreeRobot(Node):
                 yaw=req.get('yaw'),
                 frame=str(req.get('frame', 'map')),
                 timeout=float(req.get('timeout', 45.0)),
+                precise=bool(req.get('precise', False)),
+            )
+        if op == 'align_to_bin':
+            return self.align_to_bin(
+                tag_id=int(req['tag_id']),
+                standoff_m=float(req.get('standoff_m', 0.28)),
+                auto_navigate=bool(req.get('auto_navigate', True)),
             )
         if op == 'move_base':
             return self.move_base(
