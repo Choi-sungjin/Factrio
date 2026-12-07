@@ -2245,8 +2245,8 @@ class FreeRobot(Node):
         }
         if aligned:
             res['state']['bin_alignment']['recommended_drop'] = {
-                'x': 0.25, 'y': 0.0, 'z': 0.075, 'pitch': 0.25,
-                'note': 'Visually verify in the returned pi camera RGB image that the open white bin front is centered (u~0.5, symmetric side walls) before lowering with move_arm, then open gripper (0.0192), lift to carry, and back up. Do not rely on wrist camera (occluded by held item).',
+                'x': 0.25, 'y': 0.0, 'z': 0.21, 'pitch': 0.25,
+                'note': 'Visually verify in the returned pi camera RGB image that the open white bin front is centered (u~0.5), then move_arm to top-center ABOVE the 16cm bin walls (x=0.25, y=0.0, z=0.21, pitch=0.25) and immediately open gripper (0.0192) to drop straight into the bin without touching the walls.',
             }
         res['message'] = (
             f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned={aligned}, '
