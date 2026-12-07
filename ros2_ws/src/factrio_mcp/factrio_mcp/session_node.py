@@ -314,10 +314,23 @@ def detect_tags(rgb: np.ndarray, info_msg=None, tag_size: float = 0.060):
                 camera_params=cam_params,
                 tag_size=float(tag_size),
             )
+            scale_used = 1.0
+            if not dets:
+                # Pass 2: CLAHE contrast boost + 2x upscale for small/distant/dimly-lit 60mm tags
+                clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(gray)
+                up2 = cv2.resize(clahe, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                cam2 = tuple(c * 2.0 for c in cam_params) if cam_params is not None else None
+                dets = pupil.detect(
+                    up2,
+                    estimate_tag_pose=(cam2 is not None),
+                    camera_params=cam2,
+                    tag_size=float(tag_size),
+                )
+                scale_used = 2.0
             found = []
             for d in dets:
                 tid = int(d.tag_id)
-                cx, cy = float(d.center[0]), float(d.center[1])
+                cx, cy = float(d.center[0]) / scale_used, float(d.center[1]) / scale_used
                 item = {
                     'id': tid,
                     'kind': TAG_KINDS.get(tid, 'unknown'),
@@ -713,6 +726,96 @@ class FreeRobot(Node):
     def _known_bins_summary(self):
         return {str(tid): {k: v for k, v in b.items() if k != 'robot_xy'} for tid, b in sorted(self.bin_memory.items())}
 
+    def _auto_scan_depth_to_costmap(self, dep_msg, info_msg):
+        """Automatically detect floor trash/obstacles in D435 depth during observe()/scan_panorama() and mark them in Nav2 TrashMarkLayer."""
+        if dep_msg is None or info_msg is None or len(info_msg.k) < 9:
+            return 0
+        try:
+            tf = self.buf.lookup_transform(BASE_FRAME, dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.10))
+            tf_base = tf_to_matrix(tf)
+        except Exception:
+            return 0
+        depth = decode_depth_m(dep_msg)
+        h, w = depth.shape
+        stride = 4
+        roi = depth[::stride, ::stride]
+        ys, xs = np.mgrid[0:h:stride, 0:w:stride]
+        m = np.isfinite(roi) & (roi > 0.16) & (roi < 1.65)
+        if int(m.sum()) < 25:
+            return 0
+        k = np.array(info_msg.k, dtype=float).reshape(3, 3)
+        zv = roi[m].astype(float)
+        xv = (xs[m].astype(float) - k[0, 2]) / k[0, 0] * zv
+        yv = (ys[m].astype(float) - k[1, 2]) / k[1, 1] * zv
+        pts_b = (tf_base @ np.vstack((xv, yv, zv, np.ones_like(zv))))[:3].T
+
+        not_chassis = ~((pts_b[:, 0] < 0.155) & (np.abs(pts_b[:, 1]) < 0.175))
+        ee = self.joint_summary().get('ee_base_footprint')
+        if ee is not None:
+            ee_xyz = np.array([ee['x'], ee['y'], ee['z']], dtype=float)
+            not_ee = np.linalg.norm(pts_b - ee_xyz, axis=1) > 0.080
+        else:
+            not_ee = np.ones(len(pts_b), dtype=bool)
+        keep = (
+            not_chassis
+            & not_ee
+            & (pts_b[:, 2] > 0.022)
+            & (pts_b[:, 2] < 0.22)
+            & (pts_b[:, 0] > 0.155)
+            & (pts_b[:, 0] < 1.45)
+            & (np.abs(pts_b[:, 1]) < 0.75)
+        )
+        obj = pts_b[keep]
+        if len(obj) < 10:
+            return 0
+
+        # 2D 4cm occupancy grid in base_footprint for fast connected-component clustering
+        cell = 0.04
+        x_min, x_max = 0.15, 1.50
+        y_min, y_max = -0.80, 0.80
+        gw = int(math.ceil((x_max - x_min) / cell))
+        gh = int(math.ceil((y_max - y_min) / cell))
+        gx = np.clip(((obj[:, 0] - x_min) / cell).astype(int), 0, gw - 1)
+        gy = np.clip(((obj[:, 1] - y_min) / cell).astype(int), 0, gh - 1)
+        grid = np.zeros((gh, gw), dtype=np.uint8)
+        grid[gy, gx] = 255
+        grid = cv2.dilate(grid, np.ones((3, 3), dtype=np.uint8), iterations=1)
+        num_labels, labels, _, _ = cv2.connectedComponentsWithStats(grid, connectivity=8)
+
+        added = 0
+        pt_labels = labels[gy, gx]
+        for lbl in range(1, num_labels):
+            cpts = obj[pt_labels == lbl]
+            if len(cpts) < 10:
+                continue
+            lo = np.percentile(cpts, 5, axis=0)
+            hi = np.percentile(cpts, 95, axis=0)
+            dx = float(hi[0] - lo[0])
+            dy = float(hi[1] - lo[1])
+            dz = float(hi[2])
+            if dx > 0.36 or dy > 0.36 or dz < 0.030:
+                continue
+            cx = float(0.5 * (lo[0] + hi[0]))
+            cy = float(0.5 * (lo[1] + hi[1]))
+            mp = self._base_xy_to_map(cx, cy)
+            if mp is None:
+                continue
+            # Skip static arena walls (if map says this cell is not free space, don't double-mark wall as trash)
+            if self._map_xy_is_free(mp[0], mp[1]) is False:
+                continue
+            # Skip known bins (already published to /mission/bin_marks)
+            if any(math.hypot(mp[0] - b['map_xy'][0], mp[1] - b['map_xy'][1]) < 0.22 for b in self.bin_memory.values() if 'map_xy' in b):
+                continue
+            tid = self._register_trash_cluster(cx, cy, max(0.04, dx), max(0.04, dy), dz, int(len(cpts) * stride))
+            if tid is not None:
+                if dx > 0.11 or dy > 0.11 or dz > 0.19:
+                    for tr in self.trash_registry:
+                        if tr['id'] == tid:
+                            tr['status'] = 'obstacle'
+                    self._publish_trash_targets()
+                added += 1
+        return added
+
     def _publish_trash_targets(self):
         if self.trash_pub is None or TrashTargets is None or TrashTarget is None:
             return
@@ -941,6 +1044,7 @@ class FreeRobot(Node):
         # Always return images in fixed order: 1) wrist_depth, 2) wrist (RGB), 3) pi (3rd-floor RGB), 4) costmap
         if snap['wrist']['depth'] is not None:
             dep = decode_depth_m(snap['wrist']['depth'])
+            self._auto_scan_depth_to_costmap(snap['wrist']['depth'], snap['wrist']['depth_info'] or snap['wrist']['rgb_info'])
             st = _msg_stamp(snap['wrist']['depth'])
             age = round(max(0.0, now_m - snap['wrist']['depth_rx']), 2)
             images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
@@ -1769,6 +1873,7 @@ class FreeRobot(Node):
             rgb = decode_rgb(rgb_msg)
             tags = self._get_tags('wrist', rgb, info_msg)
             self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
+            self._auto_scan_depth_to_costmap(dep_msg, dep_info)
             tile = cv2.resize(rgb, (384, 288), interpolation=cv2.INTER_AREA)
             deg = math.degrees(j1)
             label = f'j1={j1:+.2f}rad ({deg:+.0f}deg)'
