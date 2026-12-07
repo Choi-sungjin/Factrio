@@ -1439,10 +1439,14 @@ class FreeRobot(Node):
             step_d = min(dist, 0.85)
             d_ok, dmsg = self._wheel_drive(step_d, speed=0.14, stop_dist=0.14, ignore_lidar=False)
             steps.append(f'drive({step_d:+.2f})->{dmsg}')
-            # If immediately blocked in front, try a small backup to unstick from costmap inflation
+            # Never back up blindly on lidar_stop; instead turn slightly toward the more open side
             if not d_ok and 'lidar_stop' in dmsg:
-                _, bmsg = self._wheel_drive(-0.14, speed=0.10, stop_dist=0.18, ignore_lidar=False)
-                steps.append(f'unstick_back(-0.14)->{bmsg}')
+                sec = self.scan_sectors() or {}
+                l_d = sec.get('left') or 0.0
+                r_d = sec.get('right') or 0.0
+                turn_side = 0.65 if l_d >= r_d else -0.65
+                _, smsg = self._wheel_rotate(turn_side, speed=0.50, stop_dist=0.10, ignore_lidar=False)
+                steps.append(f'turn_open({turn_side:+.2f})->{smsg}')
         cur2 = self.lookup_pose('map')
         rem_dist = math.hypot(gx - cur2['x'], gy - cur2['y']) if cur2 else dist
         if yaw_requested and cur2 is not None and rem_dist <= 0.35:

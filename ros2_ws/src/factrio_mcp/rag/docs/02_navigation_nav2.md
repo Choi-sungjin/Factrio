@@ -4,7 +4,8 @@
 - 경기장 일반 이동·탐색·통 접근은 **Nav2 `navigate_to(x, y, yaw?, frame="map"|"base_footprint")`**를 기본 주행으로 사용한다.
 - `factrio_navigation` 스택은 `map_server`(`project3_arena_real`), AMCL(`pose_map`), MPPI 제한후진 컨트롤러, `collision_monitor`(`/scan_cm >= 0.12 m`), **`TrashMarkLayer`**를 포함한다.
 - `measure_pixel(u, v)`로 바닥 물체를 측정하면 `free_session.py`가 자동으로 `/trash_search_node/targets`에 등록해 Nav2 코스트맵(`TrashMarkLayer`)에 원반 장애물로 표시한다. `navigate_to` 목표 반경 `0.38 m` 이내 대상만 일시 `approaching`으로 열어 주고, `grasp_at` 성공 시 `picked`로 자동 제거한다.
-- **`move_base(angle?, distance?, ...)` 강제 폴백 및 극근접 정렬:** Nav2 코스트맵 인플레이션 안쪽의 극근접 정렬·후진뿐만 아니라, **`navigate_to`가 `aborted`/`rejected`/타임아웃으로 막히거나 코스트맵에 갇혀 움직이지 못할 때는 Nav2를 반복 재시도하지 말고 즉시 `move_base`로 회전·전진·후진해 억지로라도 빠져나와 목표 방향으로 이동한다.** (`navigate_to` 내부에도 실패 시 자동 `move_base` 폴백이 내장돼 있으며, 거리가 남았으면 `move_base`로 직접 이어서 주행한다.)
+- **뒤를 관측하지 않은 상태 후진 절대 금지:** Nav2는 전진 전용(`allow_reverse_expansion: false`, `vx_min: 0.0`)으로 동작한다. `move_base(distance < 0)` 후진은 **직전에 `scan_panorama` 등으로 뒤쪽 바닥이 완전히 비어 있음을 직접 확인했거나, 방금 전진해 들어온 직선 경로를 그대로 되돌아 나올 때만** 허용하며, 미관측 후방으로의 맹목적 후진은 절대 금지한다.
+- **`move_base(angle?, distance?, ...)` 강제 폴백 및 극근접 정렬:** Nav2 코스트맵 인플레이션 안쪽의 극근접 정렬뿐만 아니라, **`navigate_to`가 `aborted`/`rejected`/타임아웃으로 막히거나 코스트맵에 갇혀 움직이지 못할 때는 Nav2를 반복 재시도하지 말고 즉시 `move_base`로 열린 방향을 향해 회전·전진해 빠져나와 목표 방향으로 이동한다.** (`navigate_to` 내부에도 실패 시 자동 `move_base` 전진/회전 폴백이 내장돼 있다.)
 
 ## 전방 바닥 카메라(`pi`·`wrist`) + 8방향 LiDAR(`scan_m`) 융합 주행
 - **LiDAR 단독 주행의 한계:** LDS-03 LiDAR(`base_scan`)는 지상 `z = 0.138 m` 단일 수평면만 스캔한다. 벽·칸막이·통·사람·서 있는 키 큰 병은 감지되지만, **바닥에 누워 있는 물체(누운 페트병·캔 `65 mm`, 종이팩 `40~70 mm`, 낮은 장애물)는 LiDAR 평면 아래에 있어 `scan_m`에 안 잡힐 수 있다.**
