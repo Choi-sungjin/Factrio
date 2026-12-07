@@ -547,10 +547,10 @@ class FreeRobot(Node):
             item.position.x = float(b['map_xy'][0])
             item.position.y = float(b['map_xy'][1])
             item.position.z = 0.08
-            item.size_x = 0.246
-            item.size_y = 0.196
-            item.size_z = 0.160
-            item.points = 100
+            item.length_m = 0.246
+            item.width_m = 0.196
+            item.height_m = 0.160
+            item.n_pts = 100
             msg.targets.append(item)
         self.bin_pub.publish(msg)
 
@@ -936,7 +936,7 @@ class FreeRobot(Node):
             images.append({'camera': 'costmap', 'jpeg': cm_b64, 'stamp': cm_summary['stamp'], 'age_s': cm_summary['age_s']})
             img_ts['costmap'] = {'stamp': cm_summary['stamp'], 'age_s': cm_summary['age_s']}
         obstacles = [
-            {'id': t['id'], 'status': t['status'], 'map_xy': [round(t['x'], 3), round(t['y'], 3)], 'size_xy': [round(t['sx'], 3), round(t['sy'], 3)]}
+            {'id': t['id'], 'status': t['status'], 'map_xy': [round(t['x'], 3), round(t['y'], 3)], 'size_xy': [round(t['length_m'], 3), round(t['width_m'], 3)]}
             for t in self.trash_registry
             if t.get('status') in ('candidate', 'approaching', 'obstacle')
         ]
