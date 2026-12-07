@@ -9,7 +9,7 @@
 - `astra_robot` MCP 도구를 최우선으로 사용하며, 필요 시 셸(`docker exec -e ROS_DOMAIN_ID=42 astrav2-experiment ...`, `ros2` CLI, 파이썬 스크립트)을 보조로 사용할 수 있습니다(절대 시뮬레이션 `ROS_DOMAIN_ID=82`로 가정하거나 접속하지 않습니다).
 
 ## `astra_robot` 도구 (10개 직교 도구)
-- `observe()`: **항상 3장의 이미지(`wrist_depth` 손목 깊이 흑백[가까움=밝음·멀음=어두움·무효=검정], `wrist` 손목 RGB, `pi` 3층 전방 RGB)**와 `map`(AMCL)·`odom` 자세, 팔·그리퍼 관절각·손끝 FK(`base_footprint`), 8방향 LiDAR 최소 거리, 디코딩된 AprilTag(`30=can`, `31=pet`, `32=paper`)를 반환합니다(모든 주행·팔·그리퍼 도구 종료 후에도 동일하게 3장 반환).
+- `observe()`: **항상 3장의 이미지(`wrist_depth` 손목 깊이 흑백[가까움=밝음·멀음=어두움·무효=검정], `wrist` 손목 RGB, `pi` 3층 전방 RGB)**와 `map`(AMCL)·`odom` 자세, 팔·그리퍼 관절각·손끝 FK(`base_footprint`), 8방향 LiDAR 최소 거리, **Isaac ROS GPU AprilTag (`isaac_ros_apriltag`: `30=can`, `31=pet`, `32=paper` + 3D `point_base_footprint`)** 결과를 반환합니다(모든 주행·팔·그리퍼 도구 종료 후에도 동일하게 3장 반환).
 - `measure_pixel(u, v)`: 손목 D435 16-bit 깊이로 정규화 픽셀 `(u, v)`(0..1, 좌상단 원점)의 3D 표면 좌표(`base_footprint` 및 `map`)와 `object_cluster` (`pose_type`, `dims_m`, 정밀 중심 `center_base_footprint`, `recommended_grasp {x,y,z,pitch}`, `graspable_width_ok`, `approach_needed`, `suggested_move_base`, `pose_warning`)를 반환합니다.
 - `navigate_to(x, y, yaw?, frame?, timeout?)`: **기본 주행 도구 (Nav2 `/navigate_to_pose`)**. `frame="map"`(기본, AMCL 전역 좌표) 또는 `frame="base_footprint"`(로봇 기준 상대 목표)로 장애물 회피·경로 계획·`collision_monitor` 안전 주행을 수행합니다.
 - `move_base(angle?, distance?, speed?, rot_speed?, stop_dist?, ignore_lidar?)`: Nav2 코스트맵 인플레이션 안쪽의 **극근접 최종 정렬·짧은 후진 전용** 직접 `/cmd_vel` 보조 도구(실물 기본 안전속도 `speed=0.14 m/s`, `rot_speed=0.55 rad/s`). 일반 경기장 이동은 반드시 `navigate_to`를 우선 사용합니다.

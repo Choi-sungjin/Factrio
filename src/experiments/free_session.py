@@ -30,6 +30,10 @@ try:
     from nav2_msgs.action import NavigateToPose
 except ImportError:
     NavigateToPose = None
+try:
+    from isaac_ros_apriltag_interfaces.msg import AprilTagDetectionArray
+except ImportError:
+    AprilTagDetectionArray = None
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
@@ -301,6 +305,7 @@ class FreeRobot(Node):
         self.tl = TransformListener(self.buf, self, spin_thread=False)
 
         self.cams = {c: {'rgb': None, 'rgb_info': None, 'depth': None, 'depth_info': None} for c in CAMERAS}
+        self.isaac_tags = {c: (None, 0.0) for c in CAMERAS}
         self.odom = None
         self.odom_wall_t = 0.0
         self.scan = None
@@ -319,6 +324,15 @@ class FreeRobot(Node):
         self.create_subscription(Odometry, '/odom', self._on_odom, rel_qos, callback_group=self.group)
         self.create_subscription(LaserScan, '/scan', self._on_scan, sensor_qos, callback_group=self.group)
         self.create_subscription(JointState, '/joint_states', self._on_joints, rel_qos, callback_group=self.group)
+        if AprilTagDetectionArray is not None:
+            for cam in CAMERAS:
+                self.create_subscription(
+                    AprilTagDetectionArray,
+                    f'/apriltag/{cam}/detections',
+                    lambda m, c=cam: self._on_isaac_tags(c, m),
+                    sensor_qos,
+                    callback_group=self.group,
+                )
 
         self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
@@ -329,6 +343,46 @@ class FreeRobot(Node):
     def _set_cam(self, cam, key, msg):
         with self.lock:
             self.cams[cam][key] = msg
+
+    def _on_isaac_tags(self, cam, msg):
+        with self.lock:
+            self.isaac_tags[cam] = (msg, time.monotonic())
+
+    def _get_tags(self, cam: str, rgb: np.ndarray, info_msg=None, max_age: float = 2.0):
+        with self.lock:
+            det_msg, det_t = self.isaac_tags.get(cam, (None, 0.0))
+        if det_msg is not None and (time.monotonic() - det_t) <= max_age:
+            h, w = rgb.shape[:2]
+            iw = int(info_msg.width) if info_msg is not None and info_msg.width > 0 else w
+            ih = int(info_msg.height) if info_msg is not None and info_msg.height > 0 else h
+            frame_id = det_msg.header.frame_id or (info_msg.header.frame_id if info_msg is not None else '')
+            tf_base = None
+            if frame_id:
+                try:
+                    tf = self.buf.lookup_transform(BASE_FRAME, frame_id, Time(), timeout=Duration(seconds=0.1))
+                    tf_base = tf_to_matrix(tf)
+                except Exception:
+                    tf_base = None
+            found = []
+            for det in det_msg.detections:
+                tid = int(det.id)
+                item = {
+                    'id': tid,
+                    'kind': TAG_KINDS.get(tid, 'unknown'),
+                    'u': round(float(det.center.x) / max(1, iw - 1), 4),
+                    'v': round(float(det.center.y) / max(1, ih - 1), 4),
+                    'source': 'isaac_ros_apriltag',
+                }
+                pos = det.pose.pose.pose.position
+                if math.isfinite(pos.x) and math.isfinite(pos.y) and math.isfinite(pos.z) and (pos.x or pos.y or pos.z):
+                    p_cam = np.array([float(pos.x), float(pos.y), float(pos.z), 1.0])
+                    item['point_camera'] = [round(float(c), 4) for c in p_cam[:3]]
+                    if tf_base is not None:
+                        pb = tf_base @ p_cam
+                        item['point_base_footprint'] = [round(float(c), 4) for c in pb[:3]]
+                found.append(item)
+            return found
+        return detect_tags(rgb)
 
     def _on_odom(self, msg):
         with self.lock:
@@ -420,7 +474,7 @@ class FreeRobot(Node):
         for cam in ('wrist', 'pi'):
             if snap[cam]['rgb'] is not None:
                 rgb = decode_rgb(snap[cam]['rgb'])
-                tags[cam] = detect_tags(rgb)
+                tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
                 small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
                 images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75)})
             else:
@@ -1039,10 +1093,11 @@ class FreeRobot(Node):
                     time.sleep(0.03)
             with self.lock:
                 rgb_msg = self.cams['wrist']['rgb']
+                info_msg = self.cams['wrist']['rgb_info']
             if rgb_msg is None:
                 continue
             rgb = decode_rgb(rgb_msg)
-            tags = detect_tags(rgb)
+            tags = self._get_tags('wrist', rgb, info_msg)
             tile = cv2.resize(rgb, (384, 288), interpolation=cv2.INTER_AREA)
             deg = math.degrees(j1)
             label = f'j1={j1:+.2f}rad ({deg:+.0f}deg)'

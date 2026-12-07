@@ -33,6 +33,18 @@ if ! docker exec astrav2-experiment pgrep -x rtsp_client >/dev/null 2>&1; then
   docker exec -d -e ROS_DOMAIN_ID="${DOMAIN_ID}" -e ROS_LOCALHOST_ONLY=0 -e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET -e FASTDDS_DEFAULT_PROFILES_FILE=/tmp/astra_fastdds_peers.xml astrav2-experiment bash -c "source /opt/ros/lyrical/setup.bash; source /astra/install-exp/setup.bash; exec ros2 run astra_camera rtsp_client --ros-args --params-file /tmp/rtsp_client_real.yaml >/tmp/rtsp_client_real.log 2>&1"
 fi
 
+# Auto-start Isaac ROS GPU AprilTag detector (wrist D435 + 3rd-floor Pi camera)
+START_APRILTAG="${ASTRA_START_APRILTAG:-1}"
+APRILTAG_SIZE="${ASTRA_APRILTAG_SIZE:-0.06}"
+if [[ "${START_APRILTAG}" == "1" ]] && ! docker exec astrav2-experiment pgrep -f "apriltag_container" >/dev/null 2>&1; then
+  if docker exec astrav2-experiment bash -c "source /opt/ros/lyrical/setup.bash; [ -f /astra/install-exp/setup.bash ] && source /astra/install-exp/setup.bash; ros2 pkg prefix isaac_ros_apriltag >/dev/null 2>&1"; then
+    echo "[start_real_on_laptop] Starting isaac_ros_apriltag (size=${APRILTAG_SIZE}m)" >&2
+    docker exec -d -e ROS_DOMAIN_ID="${DOMAIN_ID}" -e ROS_LOCALHOST_ONLY=0 -e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET -e FASTDDS_DEFAULT_PROFILES_FILE=/tmp/astra_fastdds_peers.xml astrav2-experiment bash -c "source /opt/ros/lyrical/setup.bash; source /astra/install-exp/setup.bash; exec ros2 launch /astra/astra_console/isaac_apriltag.launch.py tag_size:=${APRILTAG_SIZE} use_sim_time:=false >/tmp/isaac_apriltag_real.log 2>&1"
+  else
+    echo "[start_real_on_laptop] WARN: isaac_ros_apriltag not installed in container; falling back to OpenCV detector." >&2
+  fi
+fi
+
 # Auto-start Factrio Nav2 stack (map_server + AMCL + MPPI + collision_monitor + scan_range_filter + cmd_vel_hold)
 START_NAV2="${ASTRA_START_NAV2:-1}"
 NAV2_MAP="${ASTRA_NAV2_MAP:-/astra/ros2_ws/src/factrio_navigation/maps/project3_arena_real.yaml}"
