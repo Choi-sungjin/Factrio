@@ -160,9 +160,9 @@ controller_server:
       plugin: "nav2_mppi_controller::MPPIController"
       time_steps: 56
       model_dt: 0.05
-      model_delay_vx: 0.15
+      model_delay_vx: 0.0
       model_delay_vy: 0.0
-      model_delay_wz: 0.15
+      model_delay_wz: 0.0
       batch_size: 1000  # 2000 dropped the controller to 7 Hz on the robot PC
       open_loop: false
       ax_max: 0.22
@@ -194,7 +194,7 @@ controller_server:
       TrajectoryValidator:
         # The validator can be configured with additional parameters if needed.
         plugin: "mppi::DefaultOptimalTrajectoryValidator"
-        collision_lookahead_time: 2.0  # Time to look ahead to check for collisions
+        collision_lookahead_time: 1.0  # 2.0 -> 1.0: avoids false Optimizer fail near bins/walls while staying collision-safe
         consider_footprint: true  # Whether to consider the full robot's footprint (or circle) in trajectory validation collision checks
       critics:
         [
@@ -277,7 +277,7 @@ local_costmap:
       width: 2
       height: 2
       resolution: 0.025
-      footprint: "[[-0.215,-0.170],[0.100,-0.170],[0.100,0.170],[-0.215,0.170]]"   # 315 x 340 mm (+1.5 cm safety padding on all sides over 285 x 310 mm URDF)
+      footprint: "[[-0.210,-0.165],[0.095,-0.165],[0.095,0.165],[-0.210,0.165]]"   # 305 x 330 mm (+1.0 cm safety padding over 285 x 310 mm URDF)
       plugins: ["voxel_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
@@ -314,7 +314,7 @@ local_costmap:
         # 2026-12-04: 0.27 -> 0.20 -> 0.15 (paths may run closer to walls). Below the footprint's circumscribed radius
         # (0.26 m) MPPI checks the full footprint on every trajectory point instead of its shortcut: still
         # collision-safe, a bit more CPU (it logs an "inflation ... not set sufficiently" warning once).
-        inflation_radius: 0.07   # 0.10 -> 0.07: tighter LiDAR obstacle inflation for narrow passages
+        inflation_radius: 0.12   # 0.07 -> 0.12 with steep cost_scaling_factor=12: smooth gradient for MPPI without blocking narrow gaps
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -355,7 +355,7 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      footprint: "[[-0.215,-0.170],[0.100,-0.170],[0.100,0.170],[-0.215,0.170]]"   # 315 x 340 mm (+1.5 cm safety padding on all sides over 285 x 310 mm URDF)
+      footprint: "[[-0.210,-0.165],[0.095,-0.165],[0.095,0.165],[-0.210,0.165]]"   # 305 x 330 mm (+1.0 cm safety padding over 285 x 310 mm URDF)
       resolution: 0.05            # 0.025 -> 0.05 (2026-12-04): SmacPlannerLattice needs the primitives' grid (5 cm)
       track_unknown_space: true
       # wall_inflation_layer sees only static_layer (map walls) -> 0.17 m; inflation_layer after obstacle_layer
@@ -470,11 +470,11 @@ planner_server:
       analytic_expansion_max_length: 1.0
       analytic_expansion_max_cost: 200.0
       analytic_expansion_max_cost_override: false
-      reverse_penalty: 3.0             # allow short backup arcs rather than in-place spin
+      reverse_penalty: 2.5             # allow short clean backup arcs in tight arena
       change_penalty: 0.05
       non_straight_penalty: 1.05
       cost_penalty: 2.0
-      rotation_penalty: 25.0           # 5.0 -> 25.0: robot struggles to rotate in place on carpet; prefer smooth curved arcs
+      rotation_penalty: 4.0            # 25.0 caused 3x giant 0.8m loops with 0.5m lattice; 4.0 keeps paths short & direct
       retrospective_penalty: 0.015
       lookup_table_size: 20.0
       cache_obstacle_heuristic: false   # trash marks change between legs
@@ -550,7 +550,7 @@ collision_monitor:
       # Fixed points = the costmap footprint, instead of footprint_topic: with footprint_topic the collision
       # monitor cannot be configured a second time ("parameter 'FootprintApproach.points' is not initialized"),
       # so a lifecycle RESET + STARTUP (nav_startup_watchdog_node) always failed on it.
-      points: "[[0.100, 0.170], [0.100, -0.170], [-0.215, -0.170], [-0.215, 0.170]]"
+      points: "[[0.095, 0.165], [0.095, -0.165], [-0.210, -0.165], [-0.210, 0.165]]"
       time_before_collision: 1.5
       simulation_time_step: 0.1
       min_points: 6
@@ -565,7 +565,7 @@ collision_monitor:
     PolygonStop:
       type: "polygon"
       action_type: "stop"
-      points: "[[0.110, 0.180], [0.110, -0.180], [-0.225, -0.180], [-0.225, 0.180]]"
+      points: "[[0.105, 0.175], [0.105, -0.175], [-0.220, -0.175], [-0.220, 0.175]]"
       min_points: 4
       visualize: true
       polygon_pub_topic: "polygon_stop"
