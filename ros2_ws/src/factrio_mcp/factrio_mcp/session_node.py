@@ -2167,7 +2167,10 @@ class FreeRobot(Node):
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
             res['state']['bin_alignment'] = {'aligned': False, 'tag_id': tag_id, 'steps': steps}
-            res['message'] = f'align_to_bin(tag={tag_id}): tag not visible in pi camera; move closer or rotate toward known bin first'
+            res['message'] = (
+                f'align_to_bin(tag={tag_id}): AprilTag not decoded in pi camera; '
+                'inspect the returned pi camera RGB image directly to visually locate the open white bin front and align with move_base.'
+            )
             return res
 
         # Visual-servo loop (up to 2 passes): center yaw -> straight drive to standoff_m -> final yaw trim
@@ -2243,7 +2246,7 @@ class FreeRobot(Node):
         if aligned:
             res['state']['bin_alignment']['recommended_drop'] = {
                 'x': 0.25, 'y': 0.0, 'z': 0.075, 'pitch': 0.25,
-                'note': 'Do NOT judge bin interior/drop with wrist camera (occluded by held item). Lower directly with move_arm, open gripper (0.0192), lift to carry, then back up.',
+                'note': 'Visually verify in the returned pi camera RGB image that the open white bin front is centered (u~0.5, symmetric side walls) before lowering with move_arm, then open gripper (0.0192), lift to carry, and back up. Do not rely on wrist camera (occluded by held item).',
             }
         res['message'] = (
             f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned={aligned}, '
