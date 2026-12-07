@@ -1,0 +1,590 @@
+[
+  {
+    "task_id": "T01_pack_narrow_22g",
+    "label_ko": "종이팩 빈팩 (좁은면 파지, 22g)",
+    "prop": "paper_pack",
+    "deform": "clean",
+    "true_mass_g": 22.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": 0.0,
+    "bin_name": "BinPaper",
+    "bin_type": "paper",
+    "bin_dist_m": 0.48,
+    "bin_angle_deg": 35.0,
+    "measured_torques": {
+      "grip_force_n": 28.86,
+      "grip_torque_nm": 0.40403,
+      "grip_finger_pos_mm": 15.65,
+      "delta_tau_j2_nm": 0.00656,
+      "delta_tau_j3_nm": 0.00797,
+      "delta_tau_j4_nm": 0.00032,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 20.5
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 0.44,
+      "grip_load_pct": 26.94,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 4.81,
+      "mean_release_speed_mps": 1.14
+    },
+    "best_params": {
+      "q1_aim": 0.5005,
+      "q2_wind": -1.2896,
+      "q2_end": 0.6641,
+      "q3_wind": -0.2135,
+      "q3_end": -0.6929,
+      "q4_wind": -0.1385,
+      "q4_end": 0.2279,
+      "t_swing": 0.2138,
+      "rel_frac": 0.5482
+    },
+    "wall_s": 42.5
+  },
+  {
+    "task_id": "T02_pack_wide_32g",
+    "label_ko": "종이팩 표준 (넓은면 파지, 32g)",
+    "prop": "paper_pack",
+    "deform": "clean",
+    "true_mass_g": 32.0,
+    "grasp_yaw_deg": 90.0,
+    "grasp_dz_m": 0.0,
+    "bin_name": "BinPaper",
+    "bin_type": "paper",
+    "bin_dist_m": 0.44,
+    "bin_angle_deg": 22.0,
+    "measured_torques": {
+      "grip_force_n": 20.46,
+      "grip_torque_nm": 0.2864,
+      "grip_finger_pos_mm": 8.65,
+      "delta_tau_j2_nm": 0.00991,
+      "delta_tau_j3_nm": 0.01289,
+      "delta_tau_j4_nm": 0.00049,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 31.0
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 0.66,
+      "grip_load_pct": 19.09,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 3.27,
+      "mean_release_speed_mps": 1.18
+    },
+    "best_params": {
+      "q1_aim": 0.315,
+      "q2_wind": -0.939,
+      "q2_end": 0.4801,
+      "q3_wind": -0.1295,
+      "q3_end": -0.6089,
+      "q4_wind": -0.3183,
+      "q4_end": 0.0709,
+      "t_swing": 0.1692,
+      "rel_frac": 0.4505
+    },
+    "wall_s": 40.3
+  },
+  {
+    "task_id": "T03_pack_rem_offset_75g",
+    "label_ko": "종이팩 음료잔여 (상단 편심파지, 75g)",
+    "prop": "paper_pack",
+    "deform": "clean",
+    "true_mass_g": 75.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": -0.018,
+    "bin_name": "BinPaper",
+    "bin_type": "paper",
+    "bin_dist_m": 0.5,
+    "bin_angle_deg": 38.0,
+    "measured_torques": {
+      "grip_force_n": 28.98,
+      "grip_torque_nm": 0.40571,
+      "grip_finger_pos_mm": 15.75,
+      "delta_tau_j2_nm": 0.02282,
+      "delta_tau_j3_nm": 0.02847,
+      "delta_tau_j4_nm": 0.00113,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 71.3
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 1.52,
+      "grip_load_pct": 27.05,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 3.96,
+      "mean_release_speed_mps": 0.925
+    },
+    "best_params": {
+      "q1_aim": 0.6034,
+      "q2_wind": -1.2966,
+      "q2_end": 0.6264,
+      "q3_wind": -0.3741,
+      "q3_end": -0.8887,
+      "q4_wind": -0.0365,
+      "q4_end": 0.1701,
+      "t_swing": 0.2,
+      "rel_frac": 0.4229
+    },
+    "wall_s": 40.2
+  },
+  {
+    "task_id": "T04_pet_empty_30g",
+    "label_ko": "페트병 빈병 (중앙 파지, 30g)",
+    "prop": "pet_bottle",
+    "deform": "clean",
+    "true_mass_g": 30.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": 0.0,
+    "bin_name": "BinPet",
+    "bin_type": "pet",
+    "bin_dist_m": 0.45,
+    "bin_angle_deg": 0.0,
+    "measured_torques": {
+      "grip_force_n": 25.43,
+      "grip_torque_nm": 0.35601,
+      "grip_finger_pos_mm": 12.79,
+      "delta_tau_j2_nm": 0.0089,
+      "delta_tau_j3_nm": 0.011,
+      "delta_tau_j4_nm": 0.00043,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 27.8
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 0.59,
+      "grip_load_pct": 23.73,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 29,
+      "success_rate": 0.906,
+      "mean_dist_cm": 42.53,
+      "mean_release_speed_mps": 1.631
+    },
+    "best_params": {
+      "q1_aim": -0.0059,
+      "q2_wind": -1.1742,
+      "q2_end": 0.5382,
+      "q3_wind": -0.2161,
+      "q3_end": -0.1757,
+      "q4_wind": -0.2457,
+      "q4_end": 0.326,
+      "t_swing": 0.1984,
+      "rel_frac": 0.5771
+    },
+    "wall_s": 41.4
+  },
+  {
+    "task_id": "T05_pet_dented_neck_38g",
+    "label_ko": "페트병 찌그러짐 (상단 목 파지, 38g)",
+    "prop": "pet_bottle",
+    "deform": "dented_squeeze",
+    "true_mass_g": 38.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": -0.022,
+    "bin_name": "BinPet",
+    "bin_type": "pet",
+    "bin_dist_m": 0.47,
+    "bin_angle_deg": -20.0,
+    "measured_torques": {
+      "grip_force_n": 25.97,
+      "grip_torque_nm": 0.36361,
+      "grip_finger_pos_mm": 13.24,
+      "delta_tau_j2_nm": 0.0136,
+      "delta_tau_j3_nm": 0.01879,
+      "delta_tau_j4_nm": 0.00075,
+      "wrist_to_shoulder_ratio": 0.06,
+      "estimated_mass_g": 42.5
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 0.91,
+      "grip_load_pct": 24.24,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 30,
+      "success_rate": 0.938,
+      "mean_dist_cm": 16.45,
+      "mean_release_speed_mps": 1.452
+    },
+    "best_params": {
+      "q1_aim": -0.2766,
+      "q2_wind": -1.0358,
+      "q2_end": 0.5876,
+      "q3_wind": -0.2191,
+      "q3_end": -0.4717,
+      "q4_wind": -0.2034,
+      "q4_end": 0.2027,
+      "t_swing": 0.2394,
+      "rel_frac": 0.4365
+    },
+    "wall_s": 41.1
+  },
+  {
+    "task_id": "T06_pet_quarter_105g",
+    "label_ko": "페트병 물 1/4 잔여 (105g)",
+    "prop": "pet_bottle",
+    "deform": "clean",
+    "true_mass_g": 105.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": -0.01,
+    "bin_name": "BinPet",
+    "bin_type": "pet",
+    "bin_dist_m": 0.48,
+    "bin_angle_deg": 18.0,
+    "measured_torques": {
+      "grip_force_n": 25.34,
+      "grip_torque_nm": 0.35473,
+      "grip_finger_pos_mm": 12.72,
+      "delta_tau_j2_nm": 0.03452,
+      "delta_tau_j3_nm": 0.04629,
+      "delta_tau_j4_nm": 0.00184,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 107.9
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 2.3,
+      "grip_load_pct": 23.65,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 6.96,
+      "mean_release_speed_mps": 1.397
+    },
+    "best_params": {
+      "q1_aim": 0.3114,
+      "q2_wind": -1.2679,
+      "q2_end": 0.3704,
+      "q3_wind": -0.1211,
+      "q3_end": -0.4348,
+      "q4_wind": -0.3968,
+      "q4_end": 0.4687,
+      "t_swing": 0.236,
+      "rel_frac": 0.5289
+    },
+    "wall_s": 41.4
+  },
+  {
+    "task_id": "T07_pet_heavy_165g",
+    "label_ko": "페트병 물 고중량 잔여 (165g)",
+    "prop": "pet_bottle",
+    "deform": "clean",
+    "true_mass_g": 165.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": 0.0,
+    "bin_name": "BinPet",
+    "bin_type": "pet",
+    "bin_dist_m": 0.44,
+    "bin_angle_deg": -10.0,
+    "measured_torques": {
+      "grip_force_n": 25.99,
+      "grip_torque_nm": 0.36386,
+      "grip_finger_pos_mm": 13.26,
+      "delta_tau_j2_nm": 0.05211,
+      "delta_tau_j3_nm": 0.06945,
+      "delta_tau_j4_nm": 0.00278,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 162.8
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 3.47,
+      "grip_load_pct": 24.26,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 30,
+      "success_rate": 0.938,
+      "mean_dist_cm": 20.84,
+      "mean_release_speed_mps": 1.511
+    },
+    "best_params": {
+      "q1_aim": -0.1548,
+      "q2_wind": -1.0515,
+      "q2_end": 0.4791,
+      "q3_wind": -0.0408,
+      "q3_end": -0.4611,
+      "q4_wind": -0.5839,
+      "q4_end": 0.338,
+      "t_swing": 0.2688,
+      "rel_frac": 0.5732
+    },
+    "wall_s": 41.9
+  },
+  {
+    "task_id": "T08_can_empty_18g",
+    "label_ko": "알루미늄 캔 초경량 빈캔 (18g)",
+    "prop": "can_slim",
+    "deform": "clean",
+    "true_mass_g": 18.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": 0.0,
+    "bin_name": "BinCan",
+    "bin_type": "can",
+    "bin_dist_m": 0.5,
+    "bin_angle_deg": -35.0,
+    "measured_torques": {
+      "grip_force_n": 24.59,
+      "grip_torque_nm": 0.3442,
+      "grip_finger_pos_mm": 12.09,
+      "delta_tau_j2_nm": 0.00576,
+      "delta_tau_j3_nm": 0.00795,
+      "delta_tau_j4_nm": 0.0003,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 18.0
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 0.38,
+      "grip_load_pct": 22.95,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 5.61,
+      "mean_release_speed_mps": 1.776
+    },
+    "best_params": {
+      "q1_aim": -0.5385,
+      "q2_wind": -0.9791,
+      "q2_end": 0.4603,
+      "q3_wind": -0.3102,
+      "q3_end": -0.512,
+      "q4_wind": -0.3019,
+      "q4_end": 0.4087,
+      "t_swing": 0.2053,
+      "rel_frac": 0.6279
+    },
+    "wall_s": 40.4
+  },
+  {
+    "task_id": "T09_can_crushed_28g",
+    "label_ko": "알루미늄 캔 측면찌그러짐 (28g)",
+    "prop": "can_slim",
+    "deform": "crushed_side",
+    "true_mass_g": 28.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": 0.0,
+    "bin_name": "BinCan",
+    "bin_type": "can",
+    "bin_dist_m": 0.48,
+    "bin_angle_deg": -38.0,
+    "measured_torques": {
+      "grip_force_n": 24.02,
+      "grip_torque_nm": 0.33621,
+      "grip_finger_pos_mm": 11.61,
+      "delta_tau_j2_nm": 0.00881,
+      "delta_tau_j3_nm": 0.01136,
+      "delta_tau_j4_nm": 0.00043,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 27.5
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 0.59,
+      "grip_load_pct": 22.41,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 9.36,
+      "mean_release_speed_mps": 1.585
+    },
+    "best_params": {
+      "q1_aim": -0.5917,
+      "q2_wind": -1.0795,
+      "q2_end": 0.5251,
+      "q3_wind": -0.4053,
+      "q3_end": -0.6018,
+      "q4_wind": -0.1899,
+      "q4_end": 0.3339,
+      "t_swing": 0.2183,
+      "rel_frac": 0.5756
+    },
+    "wall_s": 40.9
+  },
+  {
+    "task_id": "T10_can_dented_68g",
+    "label_ko": "알루미늄 캔 소량잔여+눌림 (68g)",
+    "prop": "can_slim",
+    "deform": "dented_squeeze",
+    "true_mass_g": 68.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": -0.008,
+    "bin_name": "BinCan",
+    "bin_type": "can",
+    "bin_dist_m": 0.51,
+    "bin_angle_deg": -33.0,
+    "measured_torques": {
+      "grip_force_n": 24.01,
+      "grip_torque_nm": 0.33619,
+      "grip_finger_pos_mm": 11.61,
+      "delta_tau_j2_nm": 0.02464,
+      "delta_tau_j3_nm": 0.03444,
+      "delta_tau_j4_nm": 0.00138,
+      "wrist_to_shoulder_ratio": 0.06,
+      "estimated_mass_g": 77.0
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 1.64,
+      "grip_load_pct": 22.41,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 4.75,
+      "mean_release_speed_mps": 1.837
+    },
+    "best_params": {
+      "q1_aim": -0.4649,
+      "q2_wind": -1.0714,
+      "q2_end": 0.5996,
+      "q3_wind": -0.3485,
+      "q3_end": -0.5028,
+      "q4_wind": -0.4372,
+      "q4_end": 0.3253,
+      "t_swing": 0.2842,
+      "rel_frac": 0.5832
+    },
+    "wall_s": 40.0
+  },
+  {
+    "task_id": "T11_can_half_offset_115g",
+    "label_ko": "알루미늄 캔 반잔여 (상단 편심파지, 115g)",
+    "prop": "can_slim",
+    "deform": "clean",
+    "true_mass_g": 115.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": -0.015,
+    "bin_name": "BinCan",
+    "bin_type": "can",
+    "bin_dist_m": 0.5,
+    "bin_angle_deg": -35.0,
+    "measured_torques": {
+      "grip_force_n": 25.07,
+      "grip_torque_nm": 0.35093,
+      "grip_finger_pos_mm": 12.49,
+      "delta_tau_j2_nm": 0.03698,
+      "delta_tau_j3_nm": 0.04857,
+      "delta_tau_j4_nm": 0.00193,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 115.6
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 2.47,
+      "grip_load_pct": 23.4,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 5.8,
+      "mean_release_speed_mps": 1.422
+    },
+    "best_params": {
+      "q1_aim": -0.5881,
+      "q2_wind": -1.1814,
+      "q2_end": 0.2921,
+      "q3_wind": -0.2976,
+      "q3_end": -0.1534,
+      "q4_wind": -0.2432,
+      "q4_end": -0.0721,
+      "t_swing": 0.218,
+      "rel_frac": 0.5325
+    },
+    "wall_s": 41.7
+  },
+  {
+    "task_id": "T12_can_heavy_far_150g",
+    "label_ko": "알루미늄 캔 고중량 원거리 (150g, 54cm)",
+    "prop": "can_slim",
+    "deform": "clean",
+    "true_mass_g": 150.0,
+    "grasp_yaw_deg": 0.0,
+    "grasp_dz_m": 0.0,
+    "bin_name": "BinCan",
+    "bin_type": "can",
+    "bin_dist_m": 0.54,
+    "bin_angle_deg": -32.0,
+    "measured_torques": {
+      "grip_force_n": 24.86,
+      "grip_torque_nm": 0.34804,
+      "grip_finger_pos_mm": 12.32,
+      "delta_tau_j2_nm": 0.05085,
+      "delta_tau_j3_nm": 0.06791,
+      "delta_tau_j4_nm": 0.0027,
+      "wrist_to_shoulder_ratio": 0.05,
+      "estimated_mass_g": 158.9
+    },
+    "stall_check": {
+      "xl430_limit_nm": 1.5,
+      "hold_j2_load_pct": 3.39,
+      "grip_load_pct": 23.2,
+      "stall_incidents_in_val": 0,
+      "stall_free": true
+    },
+    "validation": {
+      "n": 32,
+      "success": 32,
+      "success_rate": 1.0,
+      "mean_dist_cm": 6.91,
+      "mean_release_speed_mps": 1.666
+    },
+    "best_params": {
+      "q1_aim": -0.503,
+      "q2_wind": -1.1188,
+      "q2_end": 0.3524,
+      "q3_wind": -0.332,
+      "q3_end": -0.5762,
+      "q4_wind": -0.3869,
+      "q4_end": 0.6659,
+      "t_swing": 0.3137,
+      "rel_frac": 0.4734
+    },
+    "wall_s": 41.9
+  }
+]

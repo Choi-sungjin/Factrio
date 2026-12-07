@@ -325,8 +325,10 @@ class Brain:
     def rag_throw(self, req):
         """실측 그리퍼·팔 토크 + 수거함 거리·방위각으로 최적 오버헤드 스로우인 궤적·개방 트리거를 보간 반환."""
         import sys as _sys
-        if '/home/pa12/factory/throw_rag' not in _sys.path:
-            _sys.path.insert(0, '/home/pa12/factory/throw_rag')
+        _repo_rag = str(Path(__file__).resolve().parents[2] / 'sim/throw_opt/rag')
+        for _p in (_repo_rag, '/home/pa12/factory/throw_rag'):
+            if Path(_p).exists() and _p not in _sys.path:
+                _sys.path.insert(0, _p)
         from query_rag import query_throw_policy
         kind_to_prop = {'can': 'can_slim', 'bottle': 'pet_bottle', 'carton': 'paper_pack'}
         prop = req.get('prop') or kind_to_prop.get(str(req.get('kind', '')), None)

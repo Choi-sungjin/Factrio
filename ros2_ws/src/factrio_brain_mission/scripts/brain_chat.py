@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""두뇌 대화 창(터미널): 한국어로 입력하면 /brain/instruction으로 보내고, 두뇌의 답(/brain/reply)과 진행(/brain_mission/events)을 보여 준다.
+"""
+두뇌 대화 창(터미널).
+
+한국어로 입력하면 /brain/instruction으로 보내고,
+두뇌의 답(/brain/reply)과 진행(/brain_mission/events)을 보여 준다.
 사용: python3 brain_chat.py      (ros_env를 불러온 셸에서. 끝내기: Ctrl-D 또는 '끝')
 """
 import sys
@@ -14,10 +18,12 @@ try:
 except ImportError:
     RunEvent = None
 
-SHOW = {'BRAIN': '두뇌', 'SKILL_DONE': '수행', 'NAV_PLAN': '경로', 'NAV_STOP': '멈춤', 'NAV_WAIT': '대기', 'CANCELLED': '취소'}
+SHOW = {'BRAIN': '두뇌', 'SKILL_DONE': '수행', 'NAV_PLAN': '경로', 'NAV_STOP': '멈춤',
+        'NAV_WAIT': '대기', 'CANCELLED': '취소'}
 
 
 class Chat(Node):
+
     def __init__(self):
         super().__init__('brain_chat')
         self.pub = self.create_publisher(String, '/brain/instruction', 10)
@@ -30,7 +36,7 @@ class Chat(Node):
             why = e.reason
             if e.state == 'BRAIN' and 'thought=' in why:
                 head, thought = why.split('thought=', 1)
-                why = f"{head.strip()} | {thought.strip()}"
+                why = f'{head.strip()} | {thought.strip()}'
             self.say(f'   ({SHOW[e.state]}) {why[:200]}')
 
     def say(self, text):
