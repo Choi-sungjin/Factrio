@@ -400,6 +400,7 @@ class FreeRobot(Node):
         self.local_costmap_rx = 0.0
         self.global_costmap = None
         self.global_costmap_rx = 0.0
+        self.static_map = None
 
         sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         rel_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
@@ -417,6 +418,7 @@ class FreeRobot(Node):
         cm_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, '/local_costmap/costmap', self._on_local_costmap, rel_qos, callback_group=self.group)
         self.create_subscription(OccupancyGrid, '/global_costmap/costmap', self._on_global_costmap, cm_qos, callback_group=self.group)
+        self.create_subscription(OccupancyGrid, '/map', self._on_static_map, cm_qos, callback_group=self.group)
         if AprilTagDetectionArray is not None:
             for cam in CAMERAS:
                 self.create_subscription(
@@ -461,6 +463,27 @@ class FreeRobot(Node):
         with self.lock:
             self.global_costmap = msg
             self.global_costmap_rx = time.monotonic()
+
+    def _on_static_map(self, msg):
+        with self.lock:
+            self.static_map = msg
+
+    def _map_xy_is_static_wall(self, wx: float, wy: float) -> bool:
+        """Return True only if (wx, wy) is a permanent static arena wall/outside in /map (ignores dynamic LiDAR/trash costmap)."""
+        with self.lock:
+            msg = self.static_map
+        if msg is None or msg.info.width == 0 or msg.info.height == 0:
+            return False
+        w, h = int(msg.info.width), int(msg.info.height)
+        res = float(msg.info.resolution)
+        gx = int(round((wx - float(msg.info.origin.position.x)) / res))
+        gy = int(round((wy - float(msg.info.origin.position.y)) / res))
+        if gx < 1 or gy < 1 or gx >= w - 1 or gy >= h - 1:
+            return True
+        grid = np.asarray(msg.data, dtype=np.int16).reshape(h, w)
+        patch = grid[gy - 1:gy + 2, gx - 1:gx + 2]
+        # Static map: -1=unknown(outside), 0=free arena, 100=permanent wall
+        return bool(np.all((patch < 0) | (patch >= 50)))
 
     def _render_costmap(self):
         with self.lock:
@@ -837,21 +860,21 @@ class FreeRobot(Node):
         keep = (
             not_chassis
             & not_ee
-            & (pts_b[:, 2] > 0.042)
-            & (pts_b[:, 2] < 0.22)
-            & (pts_b[:, 0] > 0.22)
-            & (pts_b[:, 0] < 1.05)
-            & (np.abs(pts_b[:, 1]) < 0.65)
+            & (pts_b[:, 2] > 0.036)
+            & (pts_b[:, 2] < 0.24)
+            & (pts_b[:, 0] > 0.20)
+            & (pts_b[:, 0] < 1.25)
+            & (np.abs(pts_b[:, 1]) < 0.70)
         )
         obj = pts_b[keep]
-        if len(obj) < 25:
+        if len(obj) < 20:
             self._reconcile_visible_trash_with_depth(pts_b, set())
             return 0
 
         # 2D 4cm occupancy grid in base_footprint for fast connected-component clustering
         cell = 0.04
-        x_min, x_max = 0.20, 1.10
-        y_min, y_max = -0.70, 0.70
+        x_min, x_max = 0.18, 1.30
+        y_min, y_max = -0.75, 0.75
         gw = int(math.ceil((x_max - x_min) / cell))
         gh = int(math.ceil((y_max - y_min) / cell))
         gx = np.clip(((obj[:, 0] - x_min) / cell).astype(int), 0, gw - 1)
@@ -865,24 +888,24 @@ class FreeRobot(Node):
         pt_labels = labels[gy, gx]
         for lbl in range(1, num_labels):
             cpts = obj[pt_labels == lbl]
-            if len(cpts) < 25:
+            if len(cpts) < 20:
                 continue
             lo = np.percentile(cpts, 5, axis=0)
             hi = np.percentile(cpts, 95, axis=0)
             dx = float(hi[0] - lo[0])
             dy = float(hi[1] - lo[1])
             dz = float(hi[2])
-            if dx > 0.24 or dy > 0.24 or dx < 0.025 or dy < 0.025 or dz < 0.050:
+            if dx > 0.35 or dy > 0.35 or dx < 0.020 or dy < 0.020 or dz < 0.042:
                 continue
-            if float(np.percentile(cpts[:, 2], 80)) < 0.048:
+            if float(np.percentile(cpts[:, 2], 80)) < 0.040:
                 continue
             cx = float(0.5 * (lo[0] + hi[0]))
             cy = float(0.5 * (lo[1] + hi[1]))
             mp = self._base_xy_to_map(cx, cy)
             if mp is None:
                 continue
-            # Skip static arena walls (if map says this cell is not free space, don't double-mark wall as trash)
-            if self._map_xy_is_free(mp[0], mp[1]) is False:
+            # Skip permanent static arena walls in /map (do NOT reject dynamic obstacles in global_costmap!)
+            if self._map_xy_is_static_wall(mp[0], mp[1]):
                 continue
             # Skip known bins (already published to /mission/bin_marks)
             if any(math.hypot(mp[0] - b['map_xy'][0], mp[1] - b['map_xy'][1]) < 0.22 for b in self.bin_memory.values() if 'map_xy' in b):
