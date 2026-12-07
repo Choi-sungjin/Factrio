@@ -517,10 +517,12 @@ class FreeRobot(Node):
                         cv2.circle(canvas, (bx, by), max(4, scale * 2), (40, 200, 60), -1)
                         cv2.putText(canvas, str(tid), (bx + 4, by - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 110, 0), 1, cv2.LINE_AA)
             for tr in self.trash_registry:
-                if tr.get('status') in ('candidate', 'approaching'):
+                if tr.get('status') in ('candidate', 'approaching', 'obstacle'):
                     tx, ty = world_to_px(tr['x'], tr['y'])
                     if 0 <= tx < canvas.shape[1] and 0 <= ty < canvas.shape[0]:
-                        cv2.circle(canvas, (tx, ty), max(3, scale * 2), (220, 40, 220), -1)
+                        col = (180, 70, 20) if tr.get('status') == 'obstacle' else (220, 40, 220)
+                        cv2.circle(canvas, (tx, ty), max(3, scale * 2), col, -1)
+                        cv2.putText(canvas, f"#{tr['id']}", (tx + 4, ty - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.36, col, 1, cv2.LINE_AA)
 
         summary = {
             'source': source,
@@ -753,6 +755,50 @@ class FreeRobot(Node):
     def _known_bins_summary(self):
         return {str(tid): {k: v for k, v in b.items() if k != 'robot_xy'} for tid, b in sorted(self.bin_memory.items())}
 
+    def _map_xy_to_base(self, mx: float, my: float):
+        cur_map = self.lookup_pose('map')
+        if cur_map is None:
+            return None
+        dx, dy = mx - cur_map['x'], my - cur_map['y']
+        cyaw = cur_map['yaw_rad']
+        bx = dx * math.cos(cyaw) + dy * math.sin(cyaw)
+        by = -dx * math.sin(cyaw) + dy * math.cos(cyaw)
+        return bx, by
+
+    def _reconcile_visible_trash_with_depth(self, pts_b: np.ndarray, seen_ids: set[int]):
+        """When an existing tracked trash/obstacle ID is squarely inside D435 FOV and shows bare floor twice, mark it 'gone' to clear costmap."""
+        if not self.trash_registry or len(pts_b) < 20:
+            return
+        changed = False
+        for tr in self.trash_registry:
+            if tr.get('status') not in ('candidate', 'approaching', 'obstacle'):
+                continue
+            if tr['id'] in seen_ids:
+                tr['miss_count'] = 0
+                continue
+            bp = self._map_xy_to_base(tr['x'], tr['y'])
+            if bp is None:
+                continue
+            bx, by = bp
+            # Only verify items squarely inside the high-confidence D435 FOV cone
+            if not (0.25 <= bx <= 0.95 and abs(by) <= 0.42 * bx):
+                continue
+            near = np.hypot(pts_b[:, 0] - bx, pts_b[:, 1] - by) <= 0.10
+            if int(near.sum()) < 8:
+                continue
+            near_z = pts_b[near, 2]
+            floor_pts = int(np.sum(near_z <= 0.032))
+            obj_pts = int(np.sum((near_z > 0.042) & (near_z < 0.24)))
+            if floor_pts >= 8 and obj_pts < 5:
+                tr['miss_count'] = int(tr.get('miss_count', 0)) + 1
+                if tr['miss_count'] >= 2:
+                    tr['status'] = 'gone'
+                    changed = True
+            elif obj_pts >= 8:
+                tr['miss_count'] = 0
+        if changed:
+            self._publish_trash_targets()
+
     def _auto_scan_depth_to_costmap(self, dep_msg, info_msg):
         """Automatically detect floor trash/obstacles in D435 depth during observe()/scan_panorama() and mark them in Nav2 TrashMarkLayer."""
         if dep_msg is None or info_msg is None or len(info_msg.k) < 9:
@@ -799,6 +845,7 @@ class FreeRobot(Node):
         )
         obj = pts_b[keep]
         if len(obj) < 25:
+            self._reconcile_visible_trash_with_depth(pts_b, set())
             return 0
 
         # 2D 4cm occupancy grid in base_footprint for fast connected-component clustering
@@ -814,6 +861,7 @@ class FreeRobot(Node):
         num_labels, labels, _, _ = cv2.connectedComponentsWithStats(grid, connectivity=8)
 
         added = 0
+        seen_ids: set[int] = set()
         pt_labels = labels[gy, gx]
         for lbl in range(1, num_labels):
             cpts = obj[pt_labels == lbl]
@@ -841,12 +889,14 @@ class FreeRobot(Node):
                 continue
             tid = self._register_trash_cluster(cx, cy, max(0.04, dx), max(0.04, dy), dz, int(len(cpts) * stride))
             if tid is not None:
-                if dx > 0.11 or dy > 0.11 or dz > 0.19:
+                seen_ids.add(tid)
+                if dx > 0.13 or dy > 0.13 or dz > 0.19:
                     for tr in self.trash_registry:
                         if tr['id'] == tid:
                             tr['status'] = 'obstacle'
                     self._publish_trash_targets()
                 added += 1
+        self._reconcile_visible_trash_with_depth(pts_b, seen_ids)
         return added
 
     def _publish_trash_targets(self):
@@ -883,20 +933,27 @@ class FreeRobot(Node):
         width_m = max(0.05, min(float(depth_x), float(width_y)))
         rng = math.hypot(cx, cy)
         matched = None
+        best_d = 0.22
         for t in self.trash_registry:
-            if t['status'] != 'picked' and math.hypot(t['x'] - mx, t['y'] - my) <= 0.14:
+            if t['status'] in ('picked', 'gone'):
+                continue
+            d_m = math.hypot(t['x'] - mx, t['y'] - my)
+            if d_m <= best_d:
+                best_d = d_m
                 matched = t
-                break
         if matched is not None:
-            matched['x'] = 0.5 * matched['x'] + 0.5 * mx
-            matched['y'] = 0.5 * matched['y'] + 0.5 * my
-            matched['length_m'] = min(0.24, 0.6 * matched['length_m'] + 0.4 * length_m)
-            matched['width_m'] = min(0.24, 0.6 * matched['width_m'] + 0.4 * width_m)
-            matched['height_m'] = 0.6 * matched['height_m'] + 0.4 * float(height)
+            # Weight fresher/closer observation more strongly so nudged or re-observed items update their costmap position accurately
+            w_new = 0.75 if (rng < matched['range_m'] - 0.10 or best_d > 0.05) else 0.55
+            matched['x'] = (1.0 - w_new) * matched['x'] + w_new * mx
+            matched['y'] = (1.0 - w_new) * matched['y'] + w_new * my
+            matched['length_m'] = min(0.24, 0.5 * matched['length_m'] + 0.5 * length_m)
+            matched['width_m'] = min(0.24, 0.5 * matched['width_m'] + 0.5 * width_m)
+            matched['height_m'] = 0.5 * matched['height_m'] + 0.5 * float(height)
             matched['n_obs'] += 1
             matched['n_pts'] += int(pts_n)
             matched['range_m'] = min(matched['range_m'], rng)
-            if matched['status'] != 'approaching':
+            matched['miss_count'] = 0
+            if matched['status'] not in ('approaching', 'obstacle'):
                 matched['status'] = 'candidate'
             tid = matched['id']
         else:
@@ -913,6 +970,7 @@ class FreeRobot(Node):
                 'n_obs': 1,
                 'n_pts': int(pts_n),
                 'range_m': rng,
+                'miss_count': 0,
             })
         self._publish_trash_targets()
         return tid
