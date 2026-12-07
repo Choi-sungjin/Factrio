@@ -2254,6 +2254,81 @@ class FreeRobot(Node):
         )
         return res
 
+    def toss_item(self, power: float = 0.8, yaw: float = 0.0, release_ratio: float = 0.52):
+        """Experimental underhand toss (low-to-high forward arc) with synchronized gripper release on Pi."""
+        if not self.arm_client.wait_for_server(timeout_sec=5.0) or not self.gripper_client.wait_for_server(timeout_sec=5.0):
+            return {'ok': False, 'message': 'arm_controller or gripper_controller unavailable', 'images': [], 'state': {}}
+        power = max(0.3, min(1.0, float(power)))
+        yaw = max(-1.2, min(1.2, float(yaw)))
+        release_ratio = max(0.30, min(0.75, float(release_ratio)))
+
+        q_windup = [yaw, -0.35, 0.95, 0.25]
+        q_mid    = [yaw,  0.10, 0.25, -0.15]
+        q_rel    = [yaw,  0.25, -0.25, -0.45]
+        q_follow = [yaw,  0.15, -0.55, -0.55]
+
+        # 1. Move smoothly to low-front windup pose (clear of chassis/LiDAR/floor)
+        ok_w, msg_w = self._send_smooth_arm(q_windup, duration=0.65, steps=12)
+        if not ok_w:
+            res = self.observe(wait_sec=0.8)
+            res['ok'] = False
+            res['message'] = f'toss_item windup failed: {msg_w}'
+            return res
+        time.sleep(0.12)
+
+        # 2. Build brisk low-to-high underhand swing trajectory
+        dur = max(0.36, 0.72 - 0.32 * power)
+        arm_goal = FollowJointTrajectory.Goal()
+        arm_goal.trajectory.joint_names = ARM_JOINTS
+        wps = [(0.35 * dur, q_mid), (0.68 * dur, q_rel), (dur, q_follow)]
+        pts = []
+        for idx, (t, q) in enumerate(wps):
+            pt = JointTrajectoryPoint()
+            pt.positions = q
+            if idx < len(wps) - 1:
+                t_prev = 0.0 if idx == 0 else wps[idx - 1][0]
+                q_prev = q_windup if idx == 0 else wps[idx - 1][1]
+                t_next, q_next = wps[idx + 1]
+                dt = max(0.05, t_next - t_prev)
+                pt.velocities = [(q_next[k] - q_prev[k]) / dt for k in range(4)]
+            else:
+                pt.velocities = [0.0] * 4
+            pt.time_from_start = BuiltinDuration(sec=int(t), nanosec=int((t - int(t)) * 1e9))
+            pts.append(pt)
+        arm_goal.trajectory.points = pts
+
+        # 3. Schedule synchronized gripper release on Pi timer (minimizes Wi-Fi jitter)
+        with self.lock:
+            cur_g = float(self.joints.get(GRIPPER_JOINT, -0.005))
+        t_rel = max(0.08, dur * release_ratio)
+        t_open = t_rel + 0.08
+        grip_goal = FollowJointTrajectory.Goal()
+        grip_goal.trajectory.joint_names = [GRIPPER_JOINT]
+        gp1 = JointTrajectoryPoint()
+        gp1.positions = [cur_g]
+        gp1.time_from_start = BuiltinDuration(sec=int(t_rel), nanosec=int((t_rel - int(t_rel)) * 1e9))
+        gp2 = JointTrajectoryPoint()
+        gp2.positions = [0.0192]
+        gp2.time_from_start = BuiltinDuration(sec=int(t_open), nanosec=int((t_open - int(t_open)) * 1e9))
+        grip_goal.trajectory.points = [gp1, gp2]
+
+        # Fire arm & gripper trajectories back-to-back
+        arm_f = self.arm_client.send_goal_async(arm_goal)
+        grip_f = self.gripper_client.send_goal_async(grip_goal)
+        arm_gh = wait_future(arm_f, 3.0)
+        grip_gh = wait_future(grip_f, 3.0)
+        arm_res = wait_future(arm_gh.get_result_async(), dur + 4.0) if (arm_gh and arm_gh.accepted) else None
+        if grip_gh and grip_gh.accepted:
+            wait_future(grip_gh.get_result_async(), t_open + 3.0)
+        time.sleep(0.25)
+        self._send_smooth_arm([0.0, -0.747, 0.648, 0.099], duration=0.70, steps=12)
+        self._wait_fresh_wrist(timeout=1.8, settle_s=0.35)
+        res = self.observe(wait_sec=1.0)
+        ok = arm_res is not None and int(arm_res.status) == 4
+        res['ok'] = ok
+        res['message'] = f'toss_item(power={power:.2f}, yaw={yaw:.2f}, release_ratio={release_ratio:.2f}, dur={dur:.2f}s, t_rel={t_rel:.2f}s) ok={ok}'
+        return res
+
     def dispatch(self, req: dict):
         op = req.get('op')
         if op == 'observe':
@@ -2274,6 +2349,12 @@ class FreeRobot(Node):
                 tag_id=int(req['tag_id']),
                 standoff_m=float(req.get('standoff_m', 0.28)),
                 auto_navigate=bool(req.get('auto_navigate', True)),
+            )
+        if op == 'toss_item':
+            return self.toss_item(
+                power=float(req.get('power', 0.8)),
+                yaw=float(req.get('yaw', 0.0)),
+                release_ratio=float(req.get('release_ratio', 0.52)),
             )
         if op == 'move_base':
             return self.move_base(

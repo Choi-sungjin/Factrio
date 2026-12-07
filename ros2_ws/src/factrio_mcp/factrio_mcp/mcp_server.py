@@ -152,6 +152,19 @@ TOOLS = [
         },
     },
     {
+        'name': 'toss_item',
+        'description': 'Experimental underhand toss (low-to-high forward arc) with synchronized gripper release on Pi timer. Use for testing tossing light items into a bin ahead of the robot.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'power': {'type': 'number', 'minimum': 0.3, 'maximum': 1.0, 'description': 'Swing speed/power (default 0.8)'},
+                'yaw': {'type': 'number', 'minimum': -1.2, 'maximum': 1.2, 'description': 'Joint1 aim yaw in rad (default 0.0 straight ahead)'},
+                'release_ratio': {'type': 'number', 'minimum': 0.30, 'maximum': 0.75, 'description': 'Fraction of swing duration at which gripper snaps open (default 0.52)'},
+            },
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'stop',
         'description': 'Cancel active Nav2 goal and wheel motion, publishing zero velocity immediately. Returns 3 images + state.',
         'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
