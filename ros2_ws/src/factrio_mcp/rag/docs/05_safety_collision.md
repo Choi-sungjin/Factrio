@@ -18,3 +18,8 @@
 - **회전 스윕 예측:** 회전 전 차체 후방 모서리(`x = -0.21 m, y = ±0.16 m`, 회전 반경 `0.264 m`)가 지나갈 영역에 물체·벽이 없는지 `pi` 카메라·`scan_m`으로 미리 확인한다.
 - **통 이동 경로 예측:** 물체를 잡기 전부터 남은 바닥 물체 위치를 `measure_pixel`(`TrashMarkLayer` 자동 등록)로 인지해, 들고 빠져나갈 출구 방향과 다음 물체 접근 순서까지 미리 예측해 움직인다.
 - **접촉·전복 예측:** 가벼운 PET병·캔은 옆면을 스치면 쓰러지므로, 진입 전 `object_cluster` 중심과 그리퍼 패드 폭(`68.2 mm` vs 물체 `65 mm`)이 일직선인지 확인한다.
+
+## Docker · 셸 · 소스코드 직접 접근 금지 (MCP 도구 전용 원칙)
+- **절대 금지:** 로봇 미션 수행 중 `docker exec`, `ros2 topic/node/param` CLI, 임시 파이썬 스크립트 실행, 또는 `session_node.py` / `urdf` / 런치 파일 등 소스코드를 셸로 들여다보지 않는다.
+- **이유:** 셸/Docker 내부 탐색은 미션 시간을 불필요하게 낭비하고(수 분 지연), 중복 ROS 노드나 DDS 간섭을 유발할 수 있다.
+- **올바른 행동:** 모든 관측·주행·파지·정렬·지식 조회는 오직 **`astra_robot` MCP 도구**(`observe`, `measure_pixel`, `navigate_to`, `align_to_bin`, `move_base`, `move_arm`, `grasp_at`, `set_gripper`, `scan_panorama`, `stop`, `search_knowledge`)만 사용한다. 센서/TF/하드웨어 이상이 의심되면 Docker를 파고들지 말고 `stop()` 후 사용자에게 증상만 간결히 보고한다.
