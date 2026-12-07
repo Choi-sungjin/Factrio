@@ -4548,7 +4548,64 @@ private:
       const double t_pick = std::chrono::duration<double>(mnow() - t_cycle).count();
       phase("hold", [&] {sleep_for_s(hold_s); return true;});
       const auto t_place0 = mnow();
-      if (place_back) {
+      if (r0.value("throw", false) && rok && holding) {
+        phase("throw", [&] {
+          // 정면 오버헤드 와인드업 → 고속 5차 스윙 + 스냅 오픈 투척
+          const std::array<double, 4> qw = {0.0, -1.35, 0.25, -0.45};
+          const std::array<double, 4> qe = {0.0, 0.45, -0.50, -0.50};
+          {
+            trajectory_msgs::msg::JointTrajectory tw;
+            tw.joint_names = {"joint1", "joint2", "joint3", "joint4"};
+            trajectory_msgs::msg::JointTrajectoryPoint pw;
+            pw.positions = {qw[0], qw[1], qw[2], qw[3]};
+            pw.velocities = {0.0, 0.0, 0.0, 0.0};
+            pw.time_from_start = rclcpp::Duration::from_seconds(1.0);
+            tw.points.push_back(pw);
+            arm_pub_->publish(tw);
+            msleep(1100ms);
+          }
+          const double t_sw = r0.value("throw_s", 0.35);
+          const double rel_frac = r0.value("throw_rel", 0.55);
+          trajectory_msgs::msg::JointTrajectory ts;
+          ts.joint_names = {"joint1", "joint2", "joint3", "joint4"};
+          constexpr int kPts = 12;
+          for (int i = 1; i <= kPts; ++i) {
+            const double st = static_cast<double>(i) / kPts;
+            const double u = st * st * st * (10.0 - 15.0 * st + 6.0 * st * st);
+            const double du = 30.0 * st * st * (1.0 - 2.0 * st + st * st) / std::max(0.10, t_sw);
+            trajectory_msgs::msg::JointTrajectoryPoint pt;
+            pt.positions.resize(4); pt.velocities.resize(4);
+            for (int j = 0; j < 4; ++j) {
+              pt.positions[j] = qw[j] + (qe[j] - qw[j]) * u;
+              pt.velocities[j] = (i == kPts) ? 0.0 : (qe[j] - qw[j]) * du;
+            }
+            pt.time_from_start = rclcpp::Duration::from_seconds(st * t_sw);
+            ts.points.push_back(pt);
+          }
+          const auto sw0 = mnow();
+          arm_pub_->publish(ts);
+          bool opened = false;
+          while (!cancel_) {
+            const double el = std::chrono::duration<double>(mnow() - sw0).count();
+            if (!opened && el >= rel_frac * t_sw) {
+              trajectory_msgs::msg::JointTrajectory tg;
+              tg.joint_names = {"gripper_left_joint"};
+              trajectory_msgs::msg::JointTrajectoryPoint pg;
+              pg.positions = {grip_open_};
+              pg.time_from_start = rclcpp::Duration::from_seconds(0.04);
+              tg.points.push_back(pg);
+              grip_pub_->publish(tg);
+              opened = true;
+            }
+            if (el >= t_sw + 0.20) {break;}
+            msleep(4ms);
+          }
+          if (!opened) {gripper(grip_open_, 0.05);}
+          msleep(500ms);
+          arm_ref_ = {qe[0], qe[1], qe[2], qe[3]};
+          return true;
+        });
+      } else if (place_back) {
         phase("lower", [&] {return arm_to(plan.qg, 1.5, true);});
         phase("release", [&] {gripper(grip_open_); return true;});
         phase("retreat", [&] {return arm_to(plan.qp, 1.5, true);});

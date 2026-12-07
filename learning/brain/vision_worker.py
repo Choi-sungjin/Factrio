@@ -107,7 +107,9 @@ def main():
                     lp = torch.log_softmax(model(**enc).logits[0, -1].float(), -1)
                     vals = lp.index_select(0, cand_id_tensor).cpu().tolist()
                 scores = {k: round(float(v), 3) for k, v in zip(cand_keys, vals)}
-                kind = max(scores, key=scores.get)
+                best_trash = max(('can', 'bottle', 'carton'), key=lambda k: scores[k])
+                # SmolVLM2는 ' can' 사전 확률이 ' nothing'보다 높아, nothing 대비 마진(1.5) 이상일 때만 쓰레기로 판정
+                kind = best_trash if (scores[best_trash] - scores['none']) > 1.5 else 'none'
                 resp = dict(kind=kind, scores=scores, ms=round((time.monotonic() - t0) * 1000))
                 resp.update(meta)
             except Exception as exc:
