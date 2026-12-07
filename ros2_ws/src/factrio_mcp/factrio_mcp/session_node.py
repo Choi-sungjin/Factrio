@@ -840,7 +840,7 @@ class FreeRobot(Node):
                 break
             time.sleep(0.04)
 
-    def move_base(self, angle: float = 0.0, distance: float = 0.0, speed: float = 0.14, rot_speed: float = 0.55,
+    def move_base(self, angle: float = 0.0, distance: float = 0.0, speed: float = 0.22, rot_speed: float = 0.95,
                   stop_dist: float = 0.20, ignore_lidar: bool = False):
         angle = float(angle)
         distance = float(distance)
@@ -880,6 +880,9 @@ class FreeRobot(Node):
         timeout = (abs(target) / max(speed, 0.15) * 1.45 + 0.45) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.2) * 2.5 + 3.0)
         reason = 'reached'
         stop_detail = ''
+        cur_w = 0.0
+        dt_loop = 0.04
+        dw_max = 1.60 * dt_loop
         while time.monotonic() - t0 < timeout:
             if use_lidar:
                 near = self.lidar_min_in_cone('all')
@@ -889,17 +892,25 @@ class FreeRobot(Node):
                     break
             cur = self._fresh_odom_pose()
             if cur is None:
+                cur_w = 0.0
                 self._pub_twist(0.0, 0.0)
-                time.sleep(0.04)
+                time.sleep(dt_loop)
                 continue
             acc += wrap(cur['yaw_rad'] - prev_yaw)
             prev_yaw = cur['yaw_rad']
             rem = target - acc
             if abs(rem) <= 0.02:
                 break
-            w_mag = speed if abs(rem) > 0.25 else max(0.18, speed * (abs(rem) / 0.25))
-            self._pub_twist(0.0, math.copysign(w_mag, rem))
-            time.sleep(0.04)
+            w_des = speed if abs(rem) > 0.30 else max(0.15, speed * math.sqrt(abs(rem) / 0.30))
+            w_cmd = math.copysign(w_des, rem)
+            if w_cmd > cur_w + dw_max:
+                cur_w += dw_max
+            elif w_cmd < cur_w - dw_max:
+                cur_w -= dw_max
+            else:
+                cur_w = w_cmd
+            self._pub_twist(0.0, cur_w)
+            time.sleep(dt_loop)
         for _ in range(5):
             self._pub_twist(0.0, 0.0)
             time.sleep(0.03)
@@ -927,6 +938,9 @@ class FreeRobot(Node):
         timeout = (abs(target) / max(speed, 0.05) * 1.35 + 0.30) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.1) * 2.5 + 3.0)
         reason = 'reached'
         stop_detail = ''
+        cur_v = 0.0
+        dt_loop = 0.04
+        dv_max = 0.40 * dt_loop
         while time.monotonic() - t0 < timeout:
             if use_lidar:
                 near = self.lidar_min_in_cone(cone)
@@ -936,17 +950,24 @@ class FreeRobot(Node):
                     break
             cur = self._fresh_odom_pose()
             if cur is None:
+                cur_v = 0.0
                 self._pub_twist(0.0, 0.0)
-                time.sleep(0.04)
+                time.sleep(dt_loop)
                 continue
             dx, dy = cur['x'] - start['x'], cur['y'] - start['y']
             signed = dx * math.cos(start['yaw_rad']) + dy * math.sin(start['yaw_rad'])
             rem = abs(target) - signed * direction
             if rem <= 0.008:
                 break
-            v = direction * (speed if rem > 0.08 else max(0.05, speed * (rem / 0.08)))
-            self._pub_twist(v, 0.0)
-            time.sleep(0.04)
+            v_des = direction * (speed if rem > 0.10 else max(0.04, speed * math.sqrt(rem / 0.10)))
+            if v_des > cur_v + dv_max:
+                cur_v += dv_max
+            elif v_des < cur_v - dv_max:
+                cur_v -= dv_max
+            else:
+                cur_v = v_des
+            self._pub_twist(cur_v, 0.0)
+            time.sleep(dt_loop)
         for _ in range(5):
             self._pub_twist(0.0, 0.0)
             time.sleep(0.03)
@@ -960,7 +981,7 @@ class FreeRobot(Node):
         )
         return reason == 'reached', msg
 
-    def _send_smooth_arm(self, target_q, duration: float = 0.85, steps: int = 8):
+    def _send_smooth_arm(self, target_q, duration: float = 0.70, steps: int = 16):
         if not self.arm_client.wait_for_server(timeout_sec=5.0):
             return False, 'arm_controller unavailable'
         with self.lock:
@@ -969,12 +990,12 @@ class FreeRobot(Node):
         dur = max(0.25, float(duration))
         if not self.sim_time:
             if q0 is not None:
-                # Protect gravity-loaded shoulder (joint2) strictly (<=0.65 rad/s) while allowing brisk short yaw/nudge sweeps
+                # Brisk yet silky minimum-jerk quintic scaling (16 pts): protect shoulder <=1.15 rad/s, other <=1.75 rad/s
                 dq_j2 = abs(q1[1] - q0[1])
                 dq_other = max(abs(q1[0] - q0[0]), abs(q1[2] - q0[2]), abs(q1[3] - q0[3]))
-                dur = max(dur, 0.55, dq_j2 / 0.65, dq_other / 1.15)
+                dur = max(dur, 0.40, dq_j2 / 1.15, dq_other / 1.75)
             else:
-                dur = max(dur, 1.35)
+                dur = max(dur, 0.90)
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ARM_JOINTS
         if q0 is None or steps <= 1:
@@ -1019,7 +1040,7 @@ class FreeRobot(Node):
         if gh is None or not gh.accepted:
             return False, None
         wait_future(gh.get_result_async(), dur + 4.0)
-        time.sleep(0.55 if not self.sim_time else 0.18)
+        time.sleep(0.30 if not self.sim_time else 0.15)
         return True, self.joint_summary()['gripper']
 
     def move_joints(self, joints, duration: float = 0.85):
@@ -1087,7 +1108,7 @@ class FreeRobot(Node):
                 return False, err
         dur = max(0.3, float(duration))
         if not self.sim_time:
-            dur = max(dur, 1.25)
+            dur = max(dur, 0.85)
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ARM_JOINTS
         pts = []
@@ -1124,9 +1145,9 @@ class FreeRobot(Node):
             if max(abs(wps[0][k] - cur[k]) for k in range(4)) > 0.04:
                 wps = [[float(v) for v in cur]] + wps
         n = len(wps)
-        dur = max(0.6, float(duration))
+        dur = max(0.55, float(duration))
         if not self.sim_time:
-            dur = max(dur, 1.50)
+            dur = max(dur, 0.95)
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ARM_JOINTS
         pts = []
@@ -1198,22 +1219,22 @@ class FreeRobot(Node):
                         max(JOINT_LOWER[k], min(JOINT_UPPER[k], approach_wps[i][k] + dq[k] * w))
                         for k in range(4)
                     ]
-            self._send_gripper(0.0192, duration=0.55)
-            ok_arc, det_arc = self._send_joint_waypoints(approach_wps, duration=1.55 if not self.sim_time else 1.15)
+            self._send_gripper(0.0192, duration=0.40)
+            ok_arc, det_arc = self._send_joint_waypoints(approach_wps, duration=1.05 if not self.sim_time else 0.90)
             if not ok_arc:
                 res = self.observe(wait_sec=1.0)
                 res['ok'] = False
                 res['message'] = f'grasp_at curobo_arc failed ({det_arc}){sag_note}'
                 return res
-            _, measured = self._send_gripper(-0.0084, duration=0.95)
+            _, measured = self._send_gripper(-0.0084, duration=0.70)
             min_jaw = -0.0034
             grasped = measured is not None and measured > min_jaw
             if grasped:
                 if raw_lift:
-                    self._send_joint_waypoints(raw_lift, duration=1.10 if not self.sim_time else 0.85)
+                    self._send_joint_waypoints(raw_lift, duration=0.75 if not self.sim_time else 0.65)
                 q_tuck, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
                 if q_tuck is not None:
-                    self._send_smooth_arm(q_tuck, duration=0.75)
+                    self._send_smooth_arm(q_tuck, duration=0.55)
                 post_jaw = self.joint_summary()['gripper']
                 if post_jaw is not None and post_jaw <= min_jaw:
                     grasped = False

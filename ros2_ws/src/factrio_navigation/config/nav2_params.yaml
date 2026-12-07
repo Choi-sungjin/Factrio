@@ -173,12 +173,12 @@ controller_server:
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
-      vx_max: 0.21
-      vx_min: -0.06        # limited reverse (2026-12-04): 0.0 left the robot trapped next to trash where it could
+      vx_max: 0.25
+      vx_min: -0.08        # limited reverse (2026-12-04): 0.0 left the robot trapped next to trash where it could
                            # not turn (Isaac runs 1-7); slow so the 360 deg LiDAR / collision_monitor and the
                            # TrashMarkLayer discs cover it (nothing else senses low objects behind)
       vy_max: 0.5
-      wz_max: 1.10
+      wz_max: 1.40
       iteration_count: 1
       temperature: 0.3
       gamma: 0.015
@@ -517,19 +517,19 @@ behavior_server:
     robot_base_frame: base_link
     transform_tolerance: 0.1
     simulate_ahead_time: 2.0
-    max_rotational_vel: 1.0
+    max_rotational_vel: 1.35
     min_rotational_vel: 0.4
-    rotational_acc_lim: 1.10
+    rotational_acc_lim: 1.50
 
 velocity_smoother:
   ros__parameters:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.21, 0.0, 1.10]
-    min_velocity: [-0.06, 0.0, -1.10]    # limited reverse, same as MPPI vx_min
-    max_accel: [0.26, 0.0, 1.10]
-    max_decel: [-0.30, 0.0, -1.40]
+    max_velocity: [0.25, 0.0, 1.40]
+    min_velocity: [-0.08, 0.0, -1.40]    # limited reverse, same as MPPI vx_min
+    max_accel: [0.40, 0.0, 1.60]
+    max_decel: [-0.45, 0.0, -1.80]
     odom_topic: "odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
