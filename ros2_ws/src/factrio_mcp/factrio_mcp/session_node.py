@@ -394,6 +394,7 @@ class FreeRobot(Node):
         self._next_trash_id = 1
         self.odom = None
         self.odom_wall_t = 0.0
+        self.last_motion_t = 0.0
         self.scan = None
         self.joints = {}
         self.local_costmap = None
@@ -716,6 +717,8 @@ class FreeRobot(Node):
     def _record_tags_to_bin_memory(self, cam: str, tags: list, dep_msg, info_msg):
         if not tags:
             return
+        if not self.sim_time and not self._is_stationary(settle_s=0.40):
+            return
         cur_map = self.lookup_pose('map')
         robot_xy = [round(cur_map['x'], 3), round(cur_map['y'], 3)] if cur_map is not None else None
         depth = decode_depth_m(dep_msg) if dep_msg is not None else None
@@ -825,6 +828,8 @@ class FreeRobot(Node):
     def _auto_scan_depth_to_costmap(self, dep_msg, info_msg):
         """Automatically detect floor trash/obstacles in D435 depth during observe()/scan_panorama() and mark them in Nav2 TrashMarkLayer."""
         if dep_msg is None or info_msg is None or len(info_msg.k) < 9:
+            return 0
+        if not self.sim_time and not self._is_stationary(settle_s=0.40):
             return 0
         try:
             tf = self.buf.lookup_transform(BASE_FRAME, dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.10))
@@ -1066,9 +1071,21 @@ class FreeRobot(Node):
         return dets
 
     def _on_odom(self, msg):
+        now_m = time.monotonic()
+        tw = msg.twist.twist
+        moving = abs(float(tw.linear.x)) > 0.015 or abs(float(tw.angular.z)) > 0.04
         with self.lock:
             self.odom = msg
-            self.odom_wall_t = time.monotonic()
+            self.odom_wall_t = now_m
+            if moving:
+                self.last_motion_t = now_m
+
+    def _is_stationary(self, settle_s: float = 0.45) -> bool:
+        if self.sim_time:
+            return True
+        with self.lock:
+            dt = time.monotonic() - self.last_motion_t
+        return dt >= float(settle_s)
 
     def _fresh_odom_pose(self, max_age: float = 0.45):
         if self.sim_time:
@@ -1198,6 +1215,10 @@ class FreeRobot(Node):
                 'known_obstacles': obstacles,
                 'costmap': cm_summary,
                 'image_timestamps': img_ts,
+                'sync_quality': {
+                    'stationary_s': round(max(0.0, time.monotonic() - self.last_motion_t), 2),
+                    'wifi_camera_synced': self._is_stationary(0.40),
+                },
             },
         }
 
@@ -1525,18 +1546,18 @@ class FreeRobot(Node):
             m = valid
         return float(ranges[m].min()) if np.any(m) else None
 
-    def _wait_fresh_wrist(self, timeout: float = 1.5):
+    def _wait_fresh_wrist(self, timeout: float = 2.2, settle_s: float = 0.42):
+        """Flush Wi-Fi RTSP camera buffer after robot stops so wrist RGB/depth and pi RGB match current pose_map TF."""
         if self.sim_time:
             return
-        with self.lock:
-            prev_rgb = self.cams['wrist']['rgb']
-            prev_dep = self.cams['wrist']['depth']
-        deadline = time.monotonic() + max(0.2, float(timeout))
+        min_rx = max(time.monotonic(), self.last_motion_t) + float(settle_s)
+        deadline = time.monotonic() + max(0.6, float(timeout))
         while time.monotonic() < deadline:
             with self.lock:
-                got_rgb = self.cams['wrist']['rgb'] is not prev_rgb
-                got_dep = self.cams['wrist']['depth'] is not prev_dep
-            if got_rgb and got_dep:
+                got_w_rgb = self.cams['wrist']['rgb_rx'] >= min_rx
+                got_w_dep = self.cams['wrist']['depth_rx'] >= min_rx
+                got_pi = (self.cams['pi']['rgb'] is None) or (self.cams['pi']['rgb_rx'] >= min_rx)
+            if got_w_rgb and got_w_dep and got_pi:
                 break
             time.sleep(0.04)
 
@@ -2139,7 +2160,7 @@ class FreeRobot(Node):
                 ap = bm['approach_map']
                 nav_res = self.navigate_to(ap['x'], ap['y'], yaw=ap['yaw'], frame='map', timeout=45.0, precise=True)
                 steps.append(f'stage_nav2({ap["x"]},{ap["y"]},yaw={ap["yaw"]})->ok={nav_res.get("ok")}')
-                time.sleep(0.25)
+                self._wait_fresh_wrist(timeout=2.0, settle_s=0.45)
                 det = self._find_live_tag(tag_id)
 
         if det is None:
@@ -2167,7 +2188,7 @@ class FreeRobot(Node):
             if abs(ang) > 0.04:
                 r_ok, r_msg = self._wheel_rotate(ang, speed=0.75, stop_dist=0.12, ignore_lidar=False)
                 steps.append(f'pass{it+1}_rot({ang:+.3f}rad)->{r_msg}')
-                time.sleep(0.25)
+                self._wait_fresh_wrist(timeout=2.0, settle_s=0.45)
                 det2 = self._find_live_tag(tag_id)
                 if det2 is not None:
                     final_det = det2
@@ -2180,7 +2201,7 @@ class FreeRobot(Node):
                     drive_d = max(-0.20, min(0.55, delta_x))
                     d_ok, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.14, ignore_lidar=False)
                     steps.append(f'pass{it+1}_drive({drive_d:+.3f}m)->{d_msg}')
-                    time.sleep(0.25)
+                    self._wait_fresh_wrist(timeout=2.0, settle_s=0.45)
                 else:
                     break
             else:
