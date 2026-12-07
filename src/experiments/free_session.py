@@ -24,8 +24,12 @@ import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration as BuiltinDuration
 from control_msgs.action import FollowJointTrajectory
-from geometry_msgs.msg import TwistStamped
+from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav_msgs.msg import Odometry
+try:
+    from nav2_msgs.action import NavigateToPose
+except ImportError:
+    NavigateToPose = None
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
@@ -319,6 +323,8 @@ class FreeRobot(Node):
         self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
+        self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
+        self._active_nav_goal = None
 
     def _set_cam(self, cam, key, msg):
         with self.lock:
@@ -424,6 +430,7 @@ class FreeRobot(Node):
             'message': 'observed',
             'images': images,
             'state': {
+                'pose_map': self.lookup_pose('map'),
                 'pose_odom': self.lookup_pose('odom'),
                 'joints': self.joint_summary(),
                 'scan_m': self.scan_sectors(),
@@ -464,6 +471,12 @@ class FreeRobot(Node):
             out[f'point_{BASE_FRAME}'] = [round(float(c), 4) for c in p[:3]]
         except Exception as e:
             out[f'point_{BASE_FRAME}_error'] = str(e)
+        try:
+            tf_map = self.buf.lookup_transform('map', dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.15))
+            pm = tf_to_matrix(tf_map) @ p_cam
+            out['point_map'] = [round(float(c), 4) for c in pm[:3]]
+        except Exception:
+            pass
 
         # 3D object cluster estimation in base_footprint around the clicked surface point
         if tf_base is not None and 'point_base_footprint' in out:
@@ -535,11 +548,82 @@ class FreeRobot(Node):
         self.cmd_pub.publish(msg)
 
     def stop(self):
+        gh = self._active_nav_goal
+        if gh is not None:
+            try:
+                wait_future(gh.cancel_goal_async(), 2.0)
+            except Exception:
+                pass
+            self._active_nav_goal = None
         for _ in range(8):
             self._pub_twist(0.0, 0.0)
             time.sleep(0.04)
         res = self.observe(wait_sec=0.5)
         res['message'] = 'stopped'
+        return res
+
+    def navigate_to(self, x: float, y: float, yaw=None, frame: str = 'map', timeout: float = 45.0):
+        if self.nav_client is None:
+            return {'ok': False, 'message': 'nav2_msgs not installed in this container', 'images': [], 'state': {}}
+        if not self.nav_client.wait_for_server(timeout_sec=5.0):
+            return {'ok': False, 'message': 'Nav2 /navigate_to_pose action server unavailable (is factrio_navigation running?)', 'images': [], 'state': {}}
+        tx, ty = float(x), float(y)
+        frame = str(frame or 'map')
+        cur_map = self.lookup_pose('map')
+        if frame == BASE_FRAME:
+            if cur_map is None:
+                return {'ok': False, 'message': 'map TF unavailable (AMCL not localized yet)', 'images': [], 'state': {}}
+            cyaw = cur_map['yaw_rad']
+            gx = cur_map['x'] + tx * math.cos(cyaw) - ty * math.sin(cyaw)
+            gy = cur_map['y'] + tx * math.sin(cyaw) + ty * math.cos(cyaw)
+            gyaw = wrap(cyaw + float(yaw)) if yaw is not None else math.atan2(gy - cur_map['y'], gx - cur_map['x'])
+        else:
+            gx, gy = tx, ty
+            if yaw is not None:
+                gyaw = float(yaw)
+            elif cur_map is not None and math.hypot(gx - cur_map['x'], gy - cur_map['y']) > 0.05:
+                gyaw = math.atan2(gy - cur_map['y'], gx - cur_map['x'])
+            elif cur_map is not None:
+                gyaw = cur_map['yaw_rad']
+            else:
+                gyaw = 0.0
+
+        goal = NavigateToPose.Goal()
+        goal.pose = PoseStamped()
+        goal.pose.header.frame_id = 'map'
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x = gx
+        goal.pose.pose.position.y = gy
+        goal.pose.pose.position.z = 0.0
+        goal.pose.pose.orientation.z = math.sin(gyaw * 0.5)
+        goal.pose.pose.orientation.w = math.cos(gyaw * 0.5)
+
+        gh = wait_future(self.nav_client.send_goal_async(goal), 5.0)
+        if gh is None or not gh.accepted:
+            res = self.observe(wait_sec=1.0)
+            res['ok'] = False
+            res['message'] = f'navigate_to rejected for map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
+            return res
+        self._active_nav_goal = gh
+        result = wait_future(gh.get_result_async(), max(5.0, float(timeout)))
+        self._active_nav_goal = None
+        if result is None:
+            try:
+                wait_future(gh.cancel_goal_async(), 2.0)
+            except Exception:
+                pass
+            self._wait_fresh_wrist(1.5)
+            res = self.observe(wait_sec=1.0)
+            res['ok'] = False
+            res['message'] = f'navigate_to timeout ({timeout:.1f}s) toward map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
+            return res
+        status = int(result.status)
+        ok = status == 4  # SUCCEEDED
+        self._wait_fresh_wrist(1.5)
+        res = self.observe(wait_sec=1.0)
+        res['ok'] = ok
+        status_names = {4: 'succeeded', 5: 'canceled', 6: 'aborted'}
+        res['message'] = f'navigate_to {status_names.get(status, f"status={status}")} target map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
         return res
 
     def lidar_min_in_cone(self, mode: str):
@@ -981,6 +1065,7 @@ class FreeRobot(Node):
             'message': f'panorama captured across {len(tiles)} angles ({angles[0]:+.2f} to {angles[-1]:+.2f} rad)',
             'images': [{'camera': 'wrist_panorama', 'jpeg': pano_b64}],
             'state': {
+                'pose_map': self.lookup_pose('map'),
                 'pose_odom': self.lookup_pose('odom'),
                 'joints': self.joint_summary(),
                 'scan_m': self.scan_sectors(),
@@ -994,6 +1079,14 @@ class FreeRobot(Node):
             return self.observe()
         if op == 'measure_pixel':
             return self.measure_pixel(float(req['u']), float(req['v']), str(req.get('camera', 'wrist')))
+        if op == 'navigate_to':
+            return self.navigate_to(
+                x=float(req['x']),
+                y=float(req['y']),
+                yaw=req.get('yaw'),
+                frame=str(req.get('frame', 'map')),
+                timeout=float(req.get('timeout', 45.0)),
+            )
         if op == 'move_base':
             return self.move_base(
                 angle=float(req.get('angle', 0.0)),

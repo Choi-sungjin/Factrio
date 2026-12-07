@@ -1,0 +1,27 @@
+<launch>
+  <arg name="config_file" default="$(find-pkg-share factrio_navigation)/config/motor_tuner.yaml"/>
+  <arg name="profile_mode" default="linear_trapezoid"/>
+  <arg name="target_linear_mps" default="0.235"/>
+  <arg name="accel_linear_mps2" default="0.22"/>
+  <arg name="decel_linear_mps2" default="0.26"/>
+  <arg name="target_angle_deg" default="90.0"/>
+  <arg name="target_angular_rps" default="0.80"/>
+  <arg name="slalom_turn_deg" default="55.0"/>
+  <arg name="slalom_radius_m" default="0.26"/>
+  <arg name="cruise_s" default="2.0"/>
+  <arg name="csv_path" default="logs/motor_tune_latest.csv"/>
+
+  <node pkg="factrio_navigation" exec="motor_accel_tuner_node" name="motor_accel_tuner_node" output="screen">
+    <param from="$(var config_file)"/>
+    <param name="profile_mode" value="$(var profile_mode)"/>
+    <param name="target_linear_mps" value="$(var target_linear_mps)"/>
+    <param name="accel_linear_mps2" value="$(var accel_linear_mps2)"/>
+    <param name="decel_linear_mps2" value="$(var decel_linear_mps2)"/>
+    <param name="target_angle_deg" value="$(var target_angle_deg)"/>
+    <param name="target_angular_rps" value="$(var target_angular_rps)"/>
+    <param name="slalom_turn_deg" value="$(var slalom_turn_deg)"/>
+    <param name="slalom_radius_m" value="$(var slalom_radius_m)"/>
+    <param name="cruise_s" value="$(var cruise_s)"/>
+    <param name="csv_path" value="$(var csv_path)"/>
+  </node>
+</launch>

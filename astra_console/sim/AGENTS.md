@@ -4,14 +4,15 @@
 사용자에게는 한국어로 답합니다.
 
 ## 자율 권한
-- Nav2, 코스트맵, 사전 아이템 지도(`/known_items`), 미션 레일이 모두 제거되어 있습니다.
-- 주행은 `/cmd_vel`에 직접 명령하며, LiDAR 근접 정지(`lidar_stop`)만 안전 장치로 동작합니다. 나머지는 모두 AI가 실제 카메라·깊이·LiDAR를 보고 자율적으로 판단·실행·복구합니다.
+- 사전 아이템 지도(`/known_items`)와 고정 미션 레일 없이, **Nav2 (`factrio_navigation`: `map_server` + AMCL + MPPI 제한후진 컨트롤러 + `TrashMarkLayer` + `collision_monitor`)**를 기본 주행 엔진으로 사용합니다.
+- 모든 경기장 이동·탐색·통 접근은 **`navigate_to` (Nav2 `/navigate_to_pose`)**로 수행하고, 물체/통 바로 앞의 극근접 정렬·후진만 보조로 `move_base`를 사용합니다. 나머지는 모두 AI가 실제 카메라·깊이·LiDAR를 보고 자율적으로 판단·실행·복구합니다.
 - `astra_robot` MCP 도구를 최우선으로 사용하며, 필요 시 셸(`docker exec -e ROS_DOMAIN_ID=42 astrav2-experiment ...`, `ros2` CLI, 파이썬 스크립트)을 보조로 사용할 수 있습니다(절대 시뮬레이션 `ROS_DOMAIN_ID=82`로 가정하거나 접속하지 않습니다).
 
-## `astra_robot` 도구 (9개 직교 도구)
-- `observe()`: **항상 3장의 이미지(`wrist_depth` 손목 깊이 흑백[가까움=밝음·멀음=어두움·무효=검정], `wrist` 손목 RGB, `pi` 3층 전방 RGB)**와 `odom` 자세, 팔·그리퍼 관절각·손끝 FK(`base_footprint`), 8방향 LiDAR 최소 거리, 디코딩된 AprilTag(`30=can`, `31=pet`, `32=paper`)를 반환합니다(모든 주행·팔·그리퍼 도구 종료 후에도 동일하게 3장 반환).
-- `measure_pixel(u, v)`: 손목 D435 16-bit 깊이로 정규화 픽셀 `(u, v)`(0..1, 좌상단 원점)의 3D 표면 좌표와 `object_cluster` (`pose_type`, `dims_m`, 정밀 중심 `center_base_footprint`, `recommended_grasp {x,y,z,pitch}`, `graspable_width_ok`, `approach_needed`, `suggested_move_base`, `pose_warning`)를 반환합니다.
-- `move_base(angle?, distance?, speed?, rot_speed?, stop_dist?, ignore_lidar?)`: `/cmd_vel` 회전(`angle` rad, `+` 왼쪽) 및/또는 직진·후진(`distance` m, `+` 전진)을 한 번에 수행합니다(실물 기본 안전속도 `speed=0.14 m/s`, `rot_speed=0.55 rad/s`). 진행 방향 LiDAR가 `stop_dist`(기본 전방 `0.20 m`, 후방 `0.24 m`) 이내면 즉시 정지(`lidar_stop`)하며, 종료 후 새 프레임 3장을 반환합니다.
+## `astra_robot` 도구 (10개 직교 도구)
+- `observe()`: **항상 3장의 이미지(`wrist_depth` 손목 깊이 흑백[가까움=밝음·멀음=어두움·무효=검정], `wrist` 손목 RGB, `pi` 3층 전방 RGB)**와 `map`(AMCL)·`odom` 자세, 팔·그리퍼 관절각·손끝 FK(`base_footprint`), 8방향 LiDAR 최소 거리, 디코딩된 AprilTag(`30=can`, `31=pet`, `32=paper`)를 반환합니다(모든 주행·팔·그리퍼 도구 종료 후에도 동일하게 3장 반환).
+- `measure_pixel(u, v)`: 손목 D435 16-bit 깊이로 정규화 픽셀 `(u, v)`(0..1, 좌상단 원점)의 3D 표면 좌표(`base_footprint` 및 `map`)와 `object_cluster` (`pose_type`, `dims_m`, 정밀 중심 `center_base_footprint`, `recommended_grasp {x,y,z,pitch}`, `graspable_width_ok`, `approach_needed`, `suggested_move_base`, `pose_warning`)를 반환합니다.
+- `navigate_to(x, y, yaw?, frame?, timeout?)`: **기본 주행 도구 (Nav2 `/navigate_to_pose`)**. `frame="map"`(기본, AMCL 전역 좌표) 또는 `frame="base_footprint"`(로봇 기준 상대 목표)로 장애물 회피·경로 계획·`collision_monitor` 안전 주행을 수행합니다.
+- `move_base(angle?, distance?, speed?, rot_speed?, stop_dist?, ignore_lidar?)`: Nav2 코스트맵 인플레이션 안쪽의 **극근접 최종 정렬·짧은 후진 전용** 직접 `/cmd_vel` 보조 도구(실물 기본 안전속도 `speed=0.14 m/s`, `rot_speed=0.55 rad/s`). 일반 경기장 이동은 반드시 `navigate_to`를 우선 사용합니다.
 - `move_arm(preset?, joints?, x?, y?, z?, pitch?, duration?)`: 4-DOF IK + 자가충돌가드 + 최소 저크 궤적(기본 `0.85s`)으로 팔을 이동합니다. `preset="stow"`(접힘), `preset="carry"`(LiDAR 회피 고상 운반 `x=0.10, z=0.30, pitch=0.0`), `joints=[j1,j2,j3,j4]`, 또는 `(x, y, z, pitch?)` 중 하나를 지정합니다.
 - `grasp_at(x, y, z, pitch?, pregrasp_back?, lift_z?)`: 물체 정중앙 `(x, y, z)`와 포즈 맞춤 `pitch`로 최대 열림(`0.0229 m`) → 사전 파지 → 8단계 직선 카테시안 진입 → 부드러운 닫기 → 폭 확인 → 들어 올리기 → **LiDAR 회피 고상 운반 자세(`carry`)**까지 한 번에 수행합니다.
 - `set_gripper(position, duration?)`: 그리퍼 폭을 제어합니다(`0.0229` 최대 열림, `-0.008` 파지 닫힘).

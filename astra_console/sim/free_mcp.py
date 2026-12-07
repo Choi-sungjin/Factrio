@@ -24,12 +24,12 @@ BACKEND_SCRIPT = '/astra/src/experiments/free_session.py'
 TOOLS = [
     {
         'name': 'observe',
-        'description': 'Capture 3 fresh images in fixed order: wrist_depth (linear grayscale: bright=close, dark=far, black=invalid), wrist (wrist RGB), and pi (3rd-floor front RGB), plus odom pose, arm/gripper joints + end-effector FK, 8-sector LiDAR ranges, and decoded AprilTags.',
+        'description': 'Capture 3 fresh images in fixed order: wrist_depth (linear grayscale: bright=close, dark=far, black=invalid), wrist (wrist RGB), and pi (3rd-floor front RGB), plus map (AMCL) & odom pose, arm/gripper joints + end-effector FK, 8-sector LiDAR ranges, and decoded AprilTags.',
         'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
     },
     {
         'name': 'measure_pixel',
-        'description': 'Measure 3D surface point and object_cluster (pose_type upright|lying_or_low, dims_m, center_base_footprint, recommended_grasp {x,y,z,pitch}, graspable_width_ok, approach_needed, suggested_move_base) from wrist D435 16-bit depth at normalized pixel (u, v).',
+        'description': 'Measure 3D surface point (base_footprint and map) and object_cluster (pose_type upright|lying_or_low, dims_m, center_base_footprint, recommended_grasp {x,y,z,pitch}, graspable_width_ok, approach_needed, suggested_move_base) from wrist D435 16-bit depth at normalized pixel (u, v).',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -41,8 +41,24 @@ TOOLS = [
         },
     },
     {
+        'name': 'navigate_to',
+        'description': 'Primary driving tool via Nav2 (/navigate_to_pose with AMCL, MPPI limited-reverse controller, TrashMarkLayer costmap, and collision_monitor). Navigate to (x, y) with optional yaw (rad) in "map" (default) or "base_footprint" (robot-relative) frame. Returns 3 post-nav images + state.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'x': {'type': 'number'},
+                'y': {'type': 'number'},
+                'yaw': {'type': 'number', 'minimum': -3.15, 'maximum': 3.15},
+                'frame': {'type': 'string', 'enum': ['map', 'base_footprint']},
+                'timeout': {'type': 'number', 'minimum': 5.0, 'maximum': 120.0},
+            },
+            'required': ['x', 'y'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'move_base',
-        'description': 'Move robot base via /cmd_vel: rotate by angle (rad, +left/CCW) and/or drive straight by distance (m, +forward) in one call. Default safe real-robot speeds: speed=0.14 m/s, rot_speed=0.55 rad/s. Stops on LiDAR obstacle closer than stop_dist (default 0.20 m; set ignore_lidar=true or stop_dist=0 only when visually confirmed safe). Returns 3 post-move images + state.',
+        'description': 'Short-range direct /cmd_vel micro-alignment or backup when visually docking close to an object/bin inside Nav2 costmap inflation (use navigate_to for all arena travel). Rotate by angle (rad, +left) and/or drive by distance (m, +forward). Default safe speeds: speed=0.14 m/s, rot_speed=0.55 rad/s. Returns 3 post-move images + state.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -117,7 +133,7 @@ TOOLS = [
     },
     {
         'name': 'stop',
-        'description': 'Cancel active wheel motion and publish zero velocity immediately. Returns 3 images + state.',
+        'description': 'Cancel active Nav2 goal and wheel motion, publishing zero velocity immediately. Returns 3 images + state.',
         'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
     },
     {

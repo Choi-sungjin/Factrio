@@ -1,0 +1,7 @@
+<class_libraries>
+  <library path="trash_mark_layer">
+    <class type="factrio_navigation::TrashMarkLayer" base_class_type="nav2_costmap_2d::Layer">
+      <description>Floor trash from the camera search (factrio_interfaces/TrashTargets) as lethal discs.</description>
+    </class>
+  </library>
+</class_libraries>
