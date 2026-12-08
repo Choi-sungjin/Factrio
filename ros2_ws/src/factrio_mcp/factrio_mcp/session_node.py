@@ -1894,12 +1894,27 @@ class FreeRobot(Node):
                 pt.time_from_start = BuiltinDuration(sec=int(t), nanosec=int((t - int(t)) * 1e9))
                 pts.append(pt)
             goal.trajectory.points = pts
-        gh = wait_future(self.arm_client.send_goal_async(goal), 5.0)
+        gh = wait_future(self.arm_client.send_goal_async(goal), 10.0)
         if gh is None or not gh.accepted:
             return False, 'rejected'
-        result = wait_future(gh.get_result_async(), dur + 6.0)
-        ok = result is not None and int(result.status) == 4
-        return ok, f'status={result.status if result else "timeout"}'
+        result = wait_future(gh.get_result_async(), dur + 12.0)
+        if result is not None and int(result.status) == 4:
+            return True, 'status=4'
+        # Over lossy/high-RTT Wi-Fi, FollowJointTrajectory result packets can drop even when the
+        # Pi arm_controller completed the trajectory cleanly. Verify actual /joint_states before failing!
+        deadline = time.monotonic() + 2.0
+        max_err = 999.0
+        while True:
+            with self.lock:
+                q_cur = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
+            if q_cur is not None:
+                max_err = max(abs(q_cur[k] - q1[k]) for k in range(4))
+                if max_err <= 0.085:
+                    return True, f'reached_via_joint_states(err={max_err:.3f}rad)'
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.10)
+        return False, f'status={result.status if result else "timeout"} err={max_err:.3f}rad'
 
     def _send_gripper(self, position: float, duration: float = 0.55):
         max_open = 0.0195 if not self.sim_time else 0.020
@@ -1913,10 +1928,10 @@ class FreeRobot(Node):
         dur = max(0.2, float(duration))
         pt.time_from_start = BuiltinDuration(sec=int(dur), nanosec=int((dur - int(dur)) * 1e9))
         goal.trajectory.points = [pt]
-        gh = wait_future(self.gripper_client.send_goal_async(goal), 5.0)
+        gh = wait_future(self.gripper_client.send_goal_async(goal), 10.0)
         if gh is None or not gh.accepted:
             return False, None
-        wait_future(gh.get_result_async(), dur + 4.0)
+        wait_future(gh.get_result_async(), dur + 8.0)
         time.sleep(0.30 if not self.sim_time else 0.15)
         return True, self.joint_summary()['gripper']
 
