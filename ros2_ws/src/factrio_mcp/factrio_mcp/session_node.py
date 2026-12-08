@@ -735,7 +735,9 @@ class FreeRobot(Node):
         return float(patch.mean())
 
     def _infer_bins_and_approaches(self, robot_xy=None):
-        obs = {tid: b for tid, b in self.bin_memory.items() if str(b.get('source', '')).startswith('observed') and 'map_xy' in b}
+        obs_all = {tid: b for tid, b in self.bin_memory.items() if str(b.get('source', '')).startswith('observed') and 'map_xy' in b}
+        obs_snapped = {tid: b for tid, b in obs_all.items() if b.get('source') == 'observed_map_snapped'}
+        obs = obs_snapped if len(obs_snapped) >= 2 else obs_all
         # Clear stale inferred entries before re-inferring
         for tid in list(self.bin_memory.keys()):
             if self.bin_memory[tid].get('source', '').startswith('inferred'):
@@ -745,16 +747,19 @@ class FreeRobot(Node):
             missing = next(iter({30, 31, 32} - set(tids)))
             pa, pb = obs[tids[0]]['map_xy'], obs[tids[1]]['map_xy']
             d = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
-            # Case 1: Outer pair (~0.97 m apart) -> missing bin is ALWAYS the exact midpoint for ANY permutation!
-            if 0.70 <= d <= 1.45:
+            # Real arena bins are 14cm wide (~0.25-0.35m adjacent -> ~0.46-0.75m outer pair); sim uses ~0.49m adjacent (~0.97m outer).
+            mid_min = 0.70 if self.sim_time else 0.45
+            adj_min = 0.25 if self.sim_time else 0.18
+            # Case 1: Outer pair -> missing bin is ALWAYS the exact midpoint for ANY permutation!
+            if mid_min <= d <= 1.45:
                 self.bin_memory[missing] = {
                     'tag_id': missing,
                     'kind': TAG_KINDS[missing],
                     'map_xy': [round(0.5 * (pa[0] + pb[0]), 3), round(0.5 * (pa[1] + pb[1]), 3)],
                     'source': f'inferred_midpoint_{tids[0]}_{tids[1]}',
                 }
-            # Case 2: Adjacent pair (~0.49 m apart) -> disambiguate left vs right extension using arena map bounds!
-            elif 0.25 <= d <= 0.70:
+            # Case 2: Adjacent pair -> disambiguate left vs right extension using arena map bounds!
+            elif adj_min <= d < mid_min:
                 tx, ty = (pb[0] - pa[0]) / d, (pb[1] - pa[1]) / d
                 nx, ny = -ty, tx
                 mid_x, mid_y = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
@@ -775,12 +780,19 @@ class FreeRobot(Node):
                         'tag_id': missing, 'kind': TAG_KINDS[missing], 'map_xy': c2,
                         'source': f'inferred_map_bounds_{tids[0]}_{tids[1]}',
                     }
-        # Compute front staging pose (0.50 m in front of each bin, facing straight into the bin with ample turn clearance)
-        # Filter out noisy far-range (>1.8 m) observations when >=2 closer observations exist,
-        # and pick the geometrically farthest pair (NOT sorted tag-ID endpoints, since bin order can be any permutation!).
+        # Compute front staging pose (0.50 m in front of each bin, facing straight into the bin with ample turn clearance).
+        # Prefer observed_map_snapped bins so an unsnapped/drifted mid-arena observation NEVER twists the bin-row normal!
+        snapped_pts = [
+            (tid, b['map_xy'], float(b.get('obs_dist_m', 0.5)))
+            for tid, b in sorted(self.bin_memory.items())
+            if b.get('source') == 'observed_map_snapped' and 'map_xy' in b
+        ]
         all_pts = [(tid, b['map_xy'], float(b.get('obs_dist_m', 0.5))) for tid, b in sorted(self.bin_memory.items()) if 'map_xy' in b]
-        good_pts = [p for p in all_pts if p[2] <= 1.80]
-        use_pts = good_pts if len(good_pts) >= 2 else all_pts
+        if len(snapped_pts) >= 2:
+            use_pts = snapped_pts
+        else:
+            good_pts = [p for p in all_pts if p[2] <= 1.80]
+            use_pts = good_pts if len(good_pts) >= 2 else all_pts
         if len(use_pts) >= 2:
             best_pair = None
             best_d = -1.0
@@ -790,7 +802,7 @@ class FreeRobot(Node):
                     if dd > best_d:
                         best_d = dd
                         best_pair = (use_pts[i][1], use_pts[j][1])
-            if best_pair is not None and best_d > 0.25:
+            if best_pair is not None and best_d > 0.18:
                 p0, p1 = best_pair
                 dx, dy = p1[0] - p0[0], p1[1] - p0[1]
                 tx, ty = dx / best_d, dy / best_d
@@ -873,6 +885,9 @@ class FreeRobot(Node):
             elif obs_dist > 2.0:
                 continue
             prev = self.bin_memory.get(tid)
+            if prev is not None and prev.get('source') == 'observed_map_snapped' and wall_snap is None:
+                # Never let a drifted/unsnapped mid-arena tag projection overwrite a valid wall-snapped bin coordinate
+                continue
             if prev is not None and str(prev.get('source', '')).startswith('observed') and 'map_xy' in prev:
                 prev_dist = float(prev.get('obs_dist_m', 1.5))
                 if math.hypot(mx - prev['map_xy'][0], my - prev['map_xy'][1]) <= 0.45:
@@ -1602,8 +1617,8 @@ class FreeRobot(Node):
             if abs(ang) > 0.08:
                 _, rmsg = self._wheel_rotate(ang, speed=0.55, stop_dist=0.10, ignore_lidar=False)
                 steps.append(f'rot({ang:+.2f})->{rmsg}')
-            step_d = min(dist, 0.85)
-            d_ok, dmsg = self._wheel_drive(step_d, speed=0.14, stop_dist=0.14, ignore_lidar=False)
+            step_d = min(dist, 0.35)
+            d_ok, dmsg = self._wheel_drive(step_d, speed=0.10, stop_dist=0.18, ignore_lidar=False)
             steps.append(f'drive({step_d:+.2f})->{dmsg}')
             # Never back up blindly on lidar_stop; instead turn slightly toward the more open side
             if not d_ok and 'lidar_stop' in dmsg:
@@ -1688,15 +1703,29 @@ class FreeRobot(Node):
 
         fb_info = None
         if nav_fail_reason is not None:
-            fb_ok, fb_msg, fb_info = self._force_move_base_toward_map(gx, gy, gyaw, yaw_requested=yaw_requested)
-            self._wait_fresh_wrist(1.5)
+            cur_after = self.lookup_pose('map')
+            rem_d = math.hypot(gx - cur_after['x'], gy - cur_after['y']) if cur_after else 9.9
+            front_d = self.lidar_min_in_cone('front')
+            allow_fb = (
+                (nav_fail_reason == 'rejected' and (front_d is None or front_d >= 0.25))
+                or (rem_d <= 0.35 and (front_d is None or front_d >= 0.22))
+            )
+            if allow_fb:
+                fb_ok, fb_msg, fb_info = self._force_move_base_toward_map(gx, gy, gyaw, yaw_requested=yaw_requested)
+                self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
+                res = self.observe(wait_sec=1.0)
+                res['ok'] = fb_ok
+                res['state']['nav_fallback'] = fb_info
+                res['message'] = f'navigate_to {nav_fail_reason} -> {fb_msg}'
+                return res
+            self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
             res = self.observe(wait_sec=1.0)
-            res['ok'] = fb_ok
-            res['state']['nav_fallback'] = fb_info
-            res['message'] = f'navigate_to {nav_fail_reason} -> {fb_msg}'
+            res['ok'] = False
+            res['state']['nav_fallback'] = {'used': False, 'remaining_dist_m': round(rem_d, 3), 'front_lidar_m': round(front_d, 3) if front_d is not None else None}
+            res['message'] = f'navigate_to {nav_fail_reason} (skipped blind move_base fallback: rem={rem_d:.2f}m, front_lidar={front_d})'
             return res
 
-        self._wait_fresh_wrist(1.5)
+        self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
         res = self.observe(wait_sec=1.0)
         res['ok'] = True
         res['message'] = f'navigate_to succeeded target map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
@@ -1722,13 +1751,13 @@ class FreeRobot(Node):
             m = valid
         return float(ranges[m].min()) if np.any(m) else None
 
-    def _wait_fresh_wrist(self, timeout: float = 2.2, settle_s: float = 0.42):
-        """Flush Wi-Fi RTSP camera buffer after robot stops so wrist RGB/depth and pi RGB match current pose_map TF."""
+    def _wait_fresh_wrist(self, timeout: float = 2.6, settle_s: float = 0.40, require_wrist: bool = False):
+        """Wait until post-motion wrist RGB+Depth and Pi RGB frames arrive after robot/arm stops moving."""
         if self.sim_time:
             return
-        holding = self._is_holding_item()
+        holding = (not require_wrist) and self._is_holding_item()
         min_rx = max(time.monotonic(), self.last_motion_t) + float(settle_s)
-        deadline = time.monotonic() + max(0.6, float(timeout))
+        deadline = time.monotonic() + max(0.8, float(timeout))
         while time.monotonic() < deadline:
             with self.lock:
                 got_pi = (self.cams['pi']['rgb'] is None) or (self.cams['pi']['rgb_rx'] >= min_rx)
@@ -1753,7 +1782,7 @@ class FreeRobot(Node):
             r_ok, r_msg = self._wheel_rotate(angle, speed=float(rot_speed), stop_dist=rot_stop, ignore_lidar=ignore_lidar)
             parts.append(r_msg)
             if not r_ok:
-                self._wait_fresh_wrist(1.5)
+                self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
                 res = self.observe(wait_sec=1.0)
                 res['ok'] = False
                 res['message'] = f'move_base stopped during rotate: {r_msg}'
@@ -1762,7 +1791,7 @@ class FreeRobot(Node):
             d_ok, d_msg = self._wheel_drive(distance, speed=float(speed), stop_dist=float(stop_dist), ignore_lidar=ignore_lidar)
             parts.append(d_msg)
             ok = d_ok
-        self._wait_fresh_wrist(1.5)
+        self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
         res = self.observe(wait_sec=1.0)
         res['ok'] = ok
         res['message'] = f'move_base ({" -> ".join(parts)})' if parts else 'move_base: no motion requested'
@@ -1968,7 +1997,7 @@ class FreeRobot(Node):
         if len(joints) != 4:
             return {'ok': False, 'message': 'joints must have 4 values [j1, j2, j3, j4]'}
         ok, detail = self._send_smooth_arm(joints, duration=duration)
-        time.sleep(0.10)
+        self._wait_fresh_wrist(timeout=2.4, settle_s=0.35, require_wrist=True)
         res = self.observe(wait_sec=1.0)
         res['ok'] = ok
         res['message'] = f'move_joints {detail} target={[round(float(v), 3) for v in joints]}'
