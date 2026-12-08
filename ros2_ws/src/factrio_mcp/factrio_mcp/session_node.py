@@ -2825,7 +2825,7 @@ class FreeRobot(Node):
         whip_exp: float = 1.25,
         whip_delay: float = 0.10,
         release_ratio: float | None = None,
-        grip_lead_s: float = 0.075,
+        grip_lead_s: float = 0.115,
     ):
         """Parabolic overhead whip throw (feat/throw-parabolic-v3) with AI-computed parameters & Pi-synced gripper release."""
         if not self.arm_client.wait_for_server(timeout_sec=5.0) or not self.gripper_client.wait_for_server(timeout_sec=5.0):
@@ -2865,9 +2865,16 @@ class FreeRobot(Node):
             else:
                 f_rel = 0.55
         t_rel = max(0.02, t_swing * f_rel)
-        grip_lead_s = max(0.0, min(0.18, float(grip_lead_s)))
-        # Lead-compensate Dynamixel XL430 jaw-opening + 50Hz controller lag (~75ms) and snap-open in 15ms (no slow 55ms ramp)
-        t_rel_cmd = max(0.0, t_rel - grip_lead_s)
+        grip_lead_s = max(0.0, min(0.25, float(grip_lead_s)))
+        # True pre-open lead compensation: if grip_lead_s > t_rel, fire gripper FIRST and delay arm by arm_delay_s
+        # so XL430 mechanical + 50Hz controller lag (~90-130ms) clears the jaws right at the upward loft angle!
+        delta_s = t_rel - grip_lead_s
+        if delta_s >= 0.0:
+            t_rel_cmd = delta_s
+            arm_delay_s = 0.0
+        else:
+            t_rel_cmd = 0.0
+            arm_delay_s = min(0.18, -delta_s)
         t_open_cmd = t_rel_cmd + 0.015
 
         # 1. Smoothly move to overhead windup pose & settle
@@ -2926,8 +2933,10 @@ class FreeRobot(Node):
             gp2.time_from_start = BuiltinDuration(sec=int(t_open_cmd), nanosec=int((t_open_cmd % 1.0) * 1e9))
             grip_goal.trajectory.points = [gp1, gp2]
 
-        # Fire gripper & arm trajectories with shared start_stamp
+        # Fire gripper FIRST; if arm_delay_s > 0 (pre-open), let gripper get a head start before firing arm swing!
         grip_f = self.gripper_client.send_goal_async(grip_goal)
+        if arm_delay_s > 0.002:
+            time.sleep(arm_delay_s)
         arm_f = self.arm_client.send_goal_async(arm_goal)
         grip_gh = wait_future(grip_f, 3.0)
         arm_gh = wait_future(arm_f, 3.0)
@@ -2955,10 +2964,11 @@ class FreeRobot(Node):
             't_rel_s': round(t_rel, 4),
             'grip_lead_s': round(grip_lead_s, 4),
             't_rel_cmd_s': round(t_rel_cmd, 4),
+            'arm_delay_s': round(arm_delay_s, 4),
         }
         res['message'] = (
             f'toss_item(q1={q1_aim:+.2f}, t_swing={t_swing:.3f}s, q2_rel={q2_rel_eff:+.2f}, '
-            f't_rel={t_rel:.3f}s, cmd_open={t_rel_cmd:.3f}s, lead={grip_lead_s*1000:.0f}ms) ok={ok}'
+            f't_rel={t_rel:.3f}s, cmd_open={t_rel_cmd:.3f}s, pre_open={arm_delay_s*1000:.0f}ms, lead={grip_lead_s*1000:.0f}ms) ok={ok}'
         )
         return res
 
@@ -3032,7 +3042,7 @@ class FreeRobot(Node):
                 whip_exp=float(req.get('whip_exp', 1.25)),
                 whip_delay=float(req.get('whip_delay', 0.10)),
                 release_ratio=req.get('release_ratio'),
-                grip_lead_s=float(req.get('grip_lead_s', 0.075)),
+                grip_lead_s=float(req.get('grip_lead_s', 0.115)),
             )
         if op == 'move_base':
             return self.move_base(
