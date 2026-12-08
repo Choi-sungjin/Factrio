@@ -2857,7 +2857,7 @@ class FreeRobot(Node):
         whip_exp: float = 1.25,
         whip_delay: float = 0.10,
         release_ratio: float | None = None,
-        grip_lead_s: float = 0.140,
+        grip_lead_s: float = 0.045,
     ):
         """Parabolic overhead whip throw (feat/throw-parabolic-v3) with AI-computed parameters & Pi-synced gripper release."""
         if not self.arm_client.wait_for_server(timeout_sec=5.0) or not self.gripper_client.wait_for_server(timeout_sec=5.0):
@@ -3137,7 +3137,7 @@ class FreeRobot(Node):
                 whip_exp=float(req.get('whip_exp', 1.25)),
                 whip_delay=float(req.get('whip_delay', 0.10)),
                 release_ratio=req.get('release_ratio'),
-                grip_lead_s=float(req.get('grip_lead_s', 0.140)),
+                grip_lead_s=float(req.get('grip_lead_s', 0.045)),
             )
         if op == 'move_base':
             return self.move_base(
