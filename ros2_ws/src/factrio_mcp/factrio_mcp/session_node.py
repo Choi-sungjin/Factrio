@@ -1487,6 +1487,8 @@ class FreeRobot(Node):
                     cluster_out = {
                         'pose_type': 'upright' if upright else 'lying_or_low',
                         'dims_m': [round(depth_x, 4), round(width_y, 4), round(height, 4)],
+                        'width_mm': round(width_y * 1000.0, 1),
+                        'width_source': 'depth_3d',
                         'center_base_footprint': [round(cx, 4), round(cy, 4), round(cz, 4)],
                         'recommended_grasp': {'x': round(cx, 4), 'y': round(cy, 4), 'z': round(cz, 4), 'pitch': rec_pitch},
                         'graspable_width_ok': graspable_width_ok,

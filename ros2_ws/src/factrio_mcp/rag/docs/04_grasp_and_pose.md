@@ -10,8 +10,8 @@
 - **파지 확인:** 실물에서 `joints.gripper > +0.001 m`(캔 `0.014~0.018 m`, 종이팩 `0.004~0.012 m`)이면 성공, `<= 0.0 m`이면 빈 파지(`empty_close`).
 
 ## 그리퍼 사양 적합성 판단 및 포즈 사전 수정 (Pre-Grasp Pose Adjustment)
-- 그리퍼 최대 내측 간격은 `68.2 mm`, 양옆 패드 진입 여유 각 `15 mm`가 필요하다. 4-DOF 팔은 손목 롤이 없어 집게가 좌우 폭(`width_y`) 방향으로만 벌어진다.
-- **`graspable_width_ok: false` (`width_y > 64 mm`) 또는 가로로 누운 물체:** 바로 잡지 말고 (1) 90° 돌아 좁은 단면을 정면으로 맞추거나, (2) 그리퍼를 닫고(`set_gripper(-0.008)`) `move_arm`으로 물체 한쪽 끝을 밀어 회전시킨다.
+- **Depth 기반 파지 폭 우선 측정:** 그리퍼 최대 내측 간격은 `68.2 mm`이다. **D435 깊이(depth)로 파지 폭을 측정할 수 있는 물체는 RGB 눈대중으로 추측하지 말고 반드시 `measure_pixel(u, v)`의 3D depth 측정값(`object_cluster.width_mm`, `width_source: "depth_3d"`, `graspable_width_ok`)으로 실제 파지 폭을 측정해 판단한다.** (투명 PET 몸통처럼 depth가 투과되는 경우에만 불투명 뚜껑·라벨 depth와 RGB를 병행)
+- **`graspable_width_ok: false` (`width_mm > 68 mm`) 또는 가로로 누운 물체:** 바로 잡지 말고 (1) 90° 돌아 좁은 단면을 맞추거나, (2) 그리퍼를 닫고(`set_gripper(-0.008)`) `move_arm`으로 물체 한쪽 끝을 밀어 회전시킨다.
 - **벽·통 옆에 붙은 물체(패드 여유 < 15 mm):** 팔(`move_arm`)로 물체를 벽에서 `40 ~ 80 mm` 열린 바닥으로 밀어낸 뒤 재관측해 잡는다.
 - **카펫 마찰 극복 속도:** 너무 느리게 밀면 카펫 정지 마찰에 걸려 물체가 안 움직인다. 포즈 수정 시에는 **단호한 속도(`duration = 0.55 ~ 0.80 s`, 이동 폭 `50 ~ 90 mm`, 주로 `joint1` 스윕)**로 밀고, 반드시 `observe()` + `measure_pixel(u, v)`로 새 포즈를 재측정한 뒤 `grasp_at`을 호출한다.
 
