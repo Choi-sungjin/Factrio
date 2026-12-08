@@ -440,9 +440,15 @@ class FreeRobot(Node):
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
         self._active_nav_goal = None
         self._holding_item = False
-        self.bin_memory_path = Path('/tmp/factrio_bin_memory.json')
+        _rt_cand = Path(__file__).resolve().parents[4] / 'runtime'
+        _mem_dir = _rt_cand if _rt_cand.parent.exists() else Path('/tmp')
+        try:
+            _mem_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            _mem_dir = Path('/tmp')
+        self.bin_memory_path = _mem_dir / 'factrio_bin_memory.json'
         self.bin_memory: dict[int, dict] = {}
-        self.item_memory_path = Path('/tmp/factrio_item_memory.json')
+        self.item_memory_path = _mem_dir / 'factrio_item_memory.json'
         self.item_memory: dict[str, dict] = {}
         try:
             if self.item_memory_path.is_file() and (time.time() - self.item_memory_path.stat().st_mtime) <= 600.0:
@@ -2327,6 +2333,9 @@ class FreeRobot(Node):
                     measured = post_jaw
             if mp_grasp is not None:
                 self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='picked' if grasped else 'candidate')
+                if grasped:
+                    self._mark_item_picked_near_map(mp_grasp[0], mp_grasp[1], radius=0.30)
+            self._holding_item = bool(grasped)
             res = self.observe(wait_sec=1.0)
             res['ok'] = grasped
             res['message'] = (

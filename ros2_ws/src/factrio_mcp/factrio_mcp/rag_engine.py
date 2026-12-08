@@ -35,8 +35,10 @@ PKG_ROOT = _resolve_pkg_root()
 RAG_DIR = PKG_ROOT / "rag"
 DOCS_DIR = RAG_DIR / "docs"
 DOC_DB_PATH = Path("/tmp/factrio_mcp_knowledge.sqlite")
-BIN_MEMORY_PATH = Path("/tmp/factrio_bin_memory.json")
-ITEM_MEMORY_PATH = Path("/tmp/factrio_item_memory.json")
+_RUNTIME_DIR = PKG_ROOT.parents[2] / "runtime"
+_MEM_DIR = _RUNTIME_DIR if _RUNTIME_DIR.parent.exists() else Path("/tmp")
+BIN_MEMORY_PATH = _MEM_DIR / "factrio_bin_memory.json"
+ITEM_MEMORY_PATH = _MEM_DIR / "factrio_item_memory.json"
 CUROBO_DB_PATH = RAG_DIR / "store" / "curobo_smooth_arc_rag.sqlite"
 ROOT_DIR = PKG_ROOT
 
