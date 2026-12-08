@@ -441,6 +441,15 @@ class FreeRobot(Node):
         self._active_nav_goal = None
         self.bin_memory_path = Path('/tmp/factrio_bin_memory.json')
         self.bin_memory: dict[int, dict] = {}
+        self.item_memory_path = Path('/tmp/factrio_item_memory.json')
+        self.item_memory: dict[str, dict] = {}
+        try:
+            if self.item_memory_path.is_file() and (time.time() - self.item_memory_path.stat().st_mtime) <= 600.0:
+                raw_im = json.loads(self.item_memory_path.read_text(encoding='utf-8'))
+                if isinstance(raw_im, dict):
+                    self.item_memory = {str(k): v for k, v in raw_im.items() if isinstance(v, dict) and k in ('can', 'pet', 'paper')}
+        except Exception:
+            self.item_memory = {}
         try:
             if self.bin_memory_path.is_file() and (time.time() - self.bin_memory_path.stat().st_mtime) <= 600.0:
                 raw = json.loads(self.bin_memory_path.read_text(encoding='utf-8'))
@@ -630,6 +639,54 @@ class FreeRobot(Node):
         except Exception:
             pass
         self._publish_bin_marks()
+
+    def _save_item_memory(self):
+        try:
+            tmp = self.item_memory_path.with_suffix('.json.tmp')
+            payload = {str(k): v for k, v in sorted(self.item_memory.items())}
+            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
+            tmp.replace(self.item_memory_path)
+        except Exception:
+            pass
+
+    def _record_item_memory(self, label: str, mx: float, my: float, obs_dist_m: float = None, width_mm: float = None, pose_type: str = None):
+        lbl = str(label or '').strip().lower()
+        if lbl in ('pet_bottle', 'bottle'):
+            lbl = 'pet'
+        elif lbl in ('paper_pack', 'carton'):
+            lbl = 'paper'
+        if lbl not in ('can', 'pet', 'paper'):
+            return
+        entry = {
+            'kind': lbl,
+            'map_xy': [round(float(mx), 3), round(float(my), 3)],
+            'status': 'pending',
+        }
+        if obs_dist_m is not None:
+            entry['obs_dist_m'] = round(float(obs_dist_m), 3)
+        if width_mm is not None:
+            entry['width_mm'] = round(float(width_mm), 1)
+        if pose_type:
+            entry['pose_type'] = str(pose_type)
+        self.item_memory[lbl] = entry
+        self._save_item_memory()
+
+    def _mark_item_picked_near_map(self, mx: float, my: float, radius: float = 0.30):
+        best_k = None
+        best_d = float(radius)
+        for k, v in self.item_memory.items():
+            if v.get('status') == 'picked' or 'map_xy' not in v:
+                continue
+            d = math.hypot(float(v['map_xy'][0]) - mx, float(v['map_xy'][1]) - my)
+            if d <= best_d:
+                best_d = d
+                best_k = k
+        if best_k is not None:
+            self.item_memory[best_k]['status'] = 'picked'
+            self._save_item_memory()
+
+    def _known_items_summary(self):
+        return {k: dict(v) for k, v in sorted(self.item_memory.items())}
 
     def _snap_bin_ray_to_static_map(self, rx: float, ry: float, est_x: float, est_y: float):
         """Raycast from robot (rx, ry) along AprilTag direction onto static /map arena wall.
@@ -1363,6 +1420,7 @@ class FreeRobot(Node):
                 'scan_m': self.scan_sectors(),
                 'tags': tags,
                 'known_bins': self._known_bins_summary(),
+                'known_items': self._known_items_summary(),
                 'known_obstacles': obstacles,
                 'costmap': cm_summary,
                 'image_timestamps': img_ts,
@@ -1374,7 +1432,7 @@ class FreeRobot(Node):
             },
         }
 
-    def measure_pixel(self, u: float, v: float, camera: str = 'wrist'):
+    def measure_pixel(self, u: float, v: float, camera: str = 'wrist', label: str | None = None):
         if camera not in CAMERAS:
             return {'ok': False, 'message': f'unknown camera {camera}'}
         with self.lock:
@@ -1599,6 +1657,26 @@ class FreeRobot(Node):
                                 cluster_out['map_mark_type'] = 'trash'
                             cluster_out['trash_mark_id'] = tid
                     out['object_cluster'] = cluster_out
+        if label:
+            mx = my = None
+            obs_d = None
+            w_mm = None
+            ptype = None
+            oc = out.get('object_cluster')
+            if isinstance(oc, dict) and 'center_base_footprint' in oc:
+                cbf = oc['center_base_footprint']
+                mp_c = self._base_xy_to_map(float(cbf[0]), float(cbf[1]))
+                if mp_c is not None:
+                    mx, my = mp_c
+                obs_d = math.hypot(float(cbf[0]), float(cbf[1]))
+                w_mm = oc.get('width_mm')
+                ptype = oc.get('pose_type')
+            elif 'point_map' in out:
+                mx, my = float(out['point_map'][0]), float(out['point_map'][1])
+                obs_d = float(out.get('depth_m', 0.0))
+            if mx is not None and my is not None:
+                self._record_item_memory(label, mx, my, obs_dist_m=obs_d, width_mm=w_mm, pose_type=ptype)
+                out['known_items'] = self._known_items_summary()
         return {'ok': True, 'message': 'measured', 'images': [], 'state': out}
 
     def _pub_twist(self, vx: float, wz: float):
@@ -2292,6 +2370,8 @@ class FreeRobot(Node):
                 measured = post_jaw
         if mp_grasp is not None:
             self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='picked' if grasped else 'candidate')
+            if grasped:
+                self._mark_item_picked_near_map(mp_grasp[0], mp_grasp[1], radius=0.30)
         res = self.observe(wait_sec=1.0)
         res['ok'] = grasped
         res['message'] = (
@@ -2747,7 +2827,7 @@ class FreeRobot(Node):
         if op == 'observe':
             return self.observe()
         if op == 'measure_pixel':
-            return self.measure_pixel(float(req['u']), float(req['v']), str(req.get('camera', 'wrist')))
+            return self.measure_pixel(float(req['u']), float(req['v']), str(req.get('camera', 'wrist')), req.get('label'))
         if op == 'navigate_to':
             return self.navigate_to(
                 x=float(req['x']),

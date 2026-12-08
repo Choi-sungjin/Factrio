@@ -34,12 +34,13 @@ TOOLS = [
     },
     {
         'name': 'measure_pixel',
-        'description': 'Measure 3D surface point (base_footprint and map) and object_cluster (pose_type upright|lying_or_low, dims_m, center_base_footprint, recommended_grasp {x,y,z,pitch}, graspable_width_ok, approach_needed, suggested_move_base) from wrist D435 16-bit depth at normalized pixel (u, v).',
+        'description': 'Measure 3D surface point (base_footprint and map) and object_cluster (pose_type upright|lying_or_low, dims_m, depth-based width_mm, center_base_footprint, recommended_grasp {x,y,z,pitch}, graspable_width_ok, approach_needed, suggested_move_base) from wrist D435 16-bit depth at normalized pixel (u, v). Pass optional label ("can"|"pet"|"paper") to persistently save this item map_xy into state.known_items (/tmp/factrio_item_memory.json).',
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'u': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
                 'v': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
+                'label': {'type': 'string', 'enum': ['can', 'pet', 'paper'], 'description': 'Optional recycling item class to save/update in state.known_items'},
             },
             'required': ['u', 'v'],
             'additionalProperties': False,

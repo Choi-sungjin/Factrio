@@ -36,6 +36,7 @@ RAG_DIR = PKG_ROOT / "rag"
 DOCS_DIR = RAG_DIR / "docs"
 DOC_DB_PATH = Path("/tmp/factrio_mcp_knowledge.sqlite")
 BIN_MEMORY_PATH = Path("/tmp/factrio_bin_memory.json")
+ITEM_MEMORY_PATH = Path("/tmp/factrio_item_memory.json")
 CUROBO_DB_PATH = RAG_DIR / "store" / "curobo_smooth_arc_rag.sqlite"
 ROOT_DIR = PKG_ROOT
 
@@ -533,6 +534,25 @@ class UnifiedRAG:
                         ap_s = f" approach_map=({ap['x']}, {ap['y']}, yaw={ap['yaw']})" if isinstance(ap, dict) else ""
                         lines.append(
                             f"- tag {tid} ({info.get('kind')}): map_xy={info.get('map_xy')}{ap_s} [{info.get('source')}]"
+                        )
+                    blocks.append("\n".join(lines))
+            except Exception:
+                pass
+
+        want_items = category in ("bins", "grasp") or (
+            category == "all"
+            and any(k in q_low for k in ("item", "can", "pet", "paper", "trash", "물체", "캔", "페트", "종이", "쓰레기", "좌표"))
+        )
+        if want_items and ITEM_MEMORY_PATH.is_file():
+            try:
+                im = json.loads(ITEM_MEMORY_PATH.read_text(encoding="utf-8"))
+                if isinstance(im, dict) and im:
+                    sources.append("LIVE_ITEM_MEMORY")
+                    lines = ["[LIVE ITEM MEMORY | /tmp/factrio_item_memory.json]"]
+                    for kind, info in sorted(im.items()):
+                        w_s = f" width={info['width_mm']}mm" if info.get("width_mm") is not None else ""
+                        lines.append(
+                            f"- {kind}: map_xy={info.get('map_xy')} status={info.get('status')}{w_s}"
                         )
                     blocks.append("\n".join(lines))
             except Exception:
