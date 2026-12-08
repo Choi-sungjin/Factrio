@@ -200,7 +200,7 @@
         "flipVertical": false,
         "rotation": 0
       },
-      "foxglovePanelTitle": "CAM 2 · D435 Wrist Depth (Turbo 0.15-1.2m)"
+      "foxglovePanelTitle": "CAM 2 · D435 Depth + Edge Detection (Grayscale)"
     },
     "Image!pi_cam": {
       "cameraState": {

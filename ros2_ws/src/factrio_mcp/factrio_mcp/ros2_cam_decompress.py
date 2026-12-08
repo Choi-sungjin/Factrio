@@ -91,29 +91,46 @@ class Ros2CamDecompress(Node):
         out.data = raw
         self.d435_dep_pub.publish(out)
 
-        # Publish crisp Turbo-colorized depth JPEG (0.15m - 1.20m) for Foxglove visualization (~20KB vs 614KB raw)
+        # Publish high-contrast grayscale depth + depth-discontinuity edge overlay JPEG for Foxglove
         try:
-            d_mm = np.frombuffer(raw, dtype=np.uint16).reshape(h, w)
-            valid = (d_mm >= 120) & (d_mm <= 3000)
-            # Invert so near objects (0.15m) pop in bright red/yellow and far (1.20m) fade to deep blue
-            norm = np.clip((1200.0 - d_mm.astype(np.float32)) / (1200.0 - 150.0), 0.0, 1.0)
-            u8 = (norm * 255.0).astype(np.uint8)
-            vis = cv2.applyColorMap(u8, cv2.COLORMAP_TURBO)
-            vis[~valid] = (22, 13, 9)  # BGR for #090d16 dark background
-            # Compact bottom distance legend bar
+            d_m = np.frombuffer(raw, dtype=np.uint16).reshape(h, w).astype(np.float32) * 0.001
+            valid = (d_m >= 0.12) & (d_m <= 2.2)
+            # Median filter suppresses 1-px stereo speckle before edge detection
+            d_clean = cv2.medianBlur(np.where(valid, d_m, 0.0).astype(np.float32), 3)
+            # Monotonic near-field grayscale (0.15m=bright -> 1.25m=dark) + mild CLAHE so low floor objects pop
+            gray = np.zeros((h, w), dtype=np.uint8)
+            if np.any(valid):
+                norm = np.clip((1.25 - d_clean) / (1.25 - 0.15), 0.0, 1.0)
+                gray[valid] = np.round(32.0 + norm[valid] * 223.0).astype(np.uint8)
+                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                enh = clahe.apply(gray)
+                gray = np.where(valid, enh, 0).astype(np.uint8)
+            # Physical depth-jump edges (> 20 mm) + Canny silhouette edges, masked inside valid region
+            valid_inner = cv2.erode(valid.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1) > 0
+            gx = cv2.Sobel(d_clean, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(d_clean, cv2.CV_32F, 0, 1, ksize=3)
+            grad_m = np.hypot(gx, gy) * 0.125
+            edge_depth = (grad_m > 0.020) & valid_inner
+            edge_canny = (cv2.Canny(gray, 55, 130) > 0) & valid_inner
+            edges = edge_depth | edge_canny
+
+            vis = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            vis[~valid] = (22, 13, 9)  # #090d16 dark invalid background
+            vis[edges] = (212, 245, 0)  # Neon cyan (#00f5d4) object depth edges
+
             vpct = 100.0 * float(np.count_nonzero(valid)) / float(h * w)
             cv2.rectangle(vis, (0, h - 22), (w, h), (18, 14, 10), -1)
             cv2.putText(
                 vis,
-                f'DEPTH 0.15m (RED/NEAR) -> 1.20m (BLUE/FAR)  |  valid {vpct:.0f}%',
+                f'GRAYSCALE DEPTH (0.15-1.25m) + CYAN DEPTH EDGES  |  valid {vpct:.0f}%',
                 (10, h - 6),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.46,
+                0.45,
                 (235, 240, 245),
                 1,
                 cv2.LINE_AA,
             )
-            ok_jpg, buf = cv2.imencode('.jpg', vis, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            ok_jpg, buf = cv2.imencode('.jpg', vis, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
             if ok_jpg:
                 cmsg = CompressedImage()
                 cmsg.header = out.header
