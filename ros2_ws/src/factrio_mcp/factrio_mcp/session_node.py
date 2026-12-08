@@ -2222,9 +2222,116 @@ class FreeRobot(Node):
         )
         return res
 
+    @staticmethod
+    def _stitch_cylindrical_panorama(frames_with_angles, fx: float = 610.0, fy: float = 610.0, cx: float = 320.0, cy: float = 240.0):
+        """Warp wrist frames onto a common cylinder using exact joint1 yaw + camera intrinsics and feather-blend overlaps."""
+        if not frames_with_angles:
+            return None
+        if len(frames_with_angles) == 1:
+            return frames_with_angles[0][1]
+
+        # Scale frames to 480x360 for crisp, fast cylindrical stitching
+        target_w, target_h = 480, 360
+        orig_h, orig_w = frames_with_angles[0][1].shape[:2]
+        sx, sy = target_w / float(orig_w), target_h / float(orig_h)
+        f = float(fx) * sx
+        fy_s = float(fy) * sy
+        cx_s, cy_s = float(cx) * sx, float(cy) * sy
+
+        # Precompute inverse cylindrical map (common for all frames)
+        ys, xs = np.mgrid[0:target_h, 0:target_w].astype(np.float32)
+        theta = (xs - cx_s) / f
+        h_cyl = (ys - cy_s) / fy_s
+        x_src = f * np.tan(theta) + cx_s
+        y_src = (fy_s * h_cyl) / np.cos(theta) + cy_s
+        valid_mask = (x_src >= 0) & (x_src <= target_w - 1) & (y_src >= 0) & (y_src <= target_h - 1)
+        mask_f = valid_mask.astype(np.float32)
+
+        # Sort left-to-right (descending joint1: +left -> 0 front -> -right)
+        ordered = sorted(frames_with_angles, key=lambda item: -item[0])
+        warped_list = []
+        for j1, rgb, tags in ordered:
+            small = cv2.resize(rgb, (target_w, target_h), interpolation=cv2.INTER_AREA)
+            warped = cv2.remap(small, x_src, y_src, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+            warped_list.append((j1, warped, tags))
+
+        # Initial horizontal placement from exact servo angle delta (-f * delta_j1)
+        j1_left = warped_list[0][0]
+        offsets = []
+        cum_dx, cum_dy = 0.0, 0.0
+        for idx, (j1, warped, tags) in enumerate(warped_list):
+            nom_x = int(round(-f * (j1 - j1_left)))
+            if idx == 0:
+                offsets.append((0, 0))
+            else:
+                prev_j1, prev_w, _ = warped_list[idx - 1]
+                prev_x, prev_y = offsets[-1]
+                step_px = int(round(-f * (j1 - prev_j1)))
+                ov_w = target_w - step_px
+                # Refine overlap shift by +/-18 px via phase correlation when overlap >= 40 px
+                dx_ref, dy_ref = 0.0, 0.0
+                if 40 <= ov_w <= target_w - 20:
+                    strip_a = cv2.cvtColor(prev_w[:, target_w - ov_w:target_w], cv2.COLOR_RGB2GRAY).astype(np.float32)
+                    strip_b = cv2.cvtColor(warped[:, 0:ov_w], cv2.COLOR_RGB2GRAY).astype(np.float32)
+                    try:
+                        (sdx, sdy), resp = cv2.phaseCorrelate(strip_a, strip_b)
+                        if resp > 0.12 and abs(sdx) <= 18.0 and abs(sdy) <= 12.0:
+                            dx_ref, dy_ref = float(sdx), float(sdy)
+                    except Exception:
+                        pass
+                cum_dx += dx_ref
+                cum_dy = max(-16.0, min(16.0, cum_dy + dy_ref))
+                offsets.append((int(round(nom_x - cum_dx)), int(round(-cum_dy))))
+
+        min_x = min(ox for ox, _ in offsets)
+        min_y = min(oy for _, oy in offsets)
+        max_x = max(ox + target_w for ox, _ in offsets)
+        max_y = max(oy + target_h for _, oy in offsets)
+        ruler_h = 26
+        canvas_w = max(target_w, max_x - min_x)
+        canvas_h = max(target_h, max_y - min_y)
+
+        # Horizontal feather weights (smooth cosine ramp near left/right edges so seams vanish)
+        wx = np.ones((target_h, target_w), dtype=np.float32)
+        ramp = min(64, target_w // 6)
+        ramp_vals = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, ramp, dtype=np.float32)))
+        wx[:, :ramp] = ramp_vals[None, :]
+        wx[:, -ramp:] = ramp_vals[::-1][None, :]
+        weight_map = (wx * mask_f)[..., None]
+
+        acc = np.zeros((canvas_h, canvas_w, 3), dtype=np.float32)
+        wsum = np.zeros((canvas_h, canvas_w, 1), dtype=np.float32)
+        for (j1, warped, _), (ox, oy) in zip(warped_list, offsets):
+            x0, y0 = ox - min_x, oy - min_y
+            acc[y0:y0 + target_h, x0:x0 + target_w] += warped.astype(np.float32) * weight_map
+            wsum[y0:y0 + target_h, x0:x0 + target_w] += weight_map
+
+        stitched = np.clip(acc / np.maximum(wsum, 1e-5), 0, 255).astype(np.uint8)
+
+        # Add compact angle ruler bar at the top (so Codex can read exact yaw angles across the seamless panorama)
+        out = np.zeros((canvas_h + ruler_h, canvas_w, 3), dtype=np.uint8)
+        out[:ruler_h, :] = (22, 24, 30)
+        out[ruler_h:, :] = stitched
+        for (j1, _, tags), (ox, oy) in zip(warped_list, offsets):
+            cx_px = ox - min_x + target_w // 2
+            deg = math.degrees(j1)
+            txt = f'{deg:+.0f}deg' + (' FRONT' if abs(deg) < 5 else '')
+            if tags:
+                txt += ' [T:' + ','.join(str(t['id']) for t in tags) + ']'
+            cv2.line(out, (cx_px, ruler_h - 6), (cx_px, ruler_h), (0, 220, 255), 2)
+            tx = max(4, min(canvas_w - 110, cx_px - 36))
+            cv2.putText(out, txt, (tx, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (240, 245, 255), 1, cv2.LINE_AA)
+
+        # Cap max width to 2048 px so JPEG stays crisp and fast for vision models
+        if out.shape[1] > 2048:
+            scale = 2048.0 / out.shape[1]
+            out = cv2.resize(out, (2048, max(200, int(round(out.shape[0] * scale)))), interpolation=cv2.INTER_AREA)
+        return out
+
     def scan_panorama(self, angles=None, stow_after: bool = True):
         if angles is None:
-            angles = [2.2, 1.1, 0.0, -1.1, -2.2]
+            # 7 overlapping views (~43 deg step, ~38% overlap with D435 69 deg HFOV -> true seamless ~325 deg panorama)
+            angles = [2.25, 1.50, 0.75, 0.0, -0.75, -1.50, -2.25]
         angles = [max(-2.7, min(2.7, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
@@ -2234,14 +2341,15 @@ class FreeRobot(Node):
             self._send_gripper(0.0192, duration=0.40)
         # Pitch link5 slightly downward (+0.15 rad -> camera ~38.6 deg down at z~0.38m) so floor from 0.22m to 1.8m is visible without near-field blind spot
         j2, j3, j4 = -0.45, -0.05, 0.65
-        tiles = []
+        frames_with_angles = []
         views = []
+        fx, fy, cx, cy = 610.0, 610.0, 320.0, 240.0
         for idx, j1 in enumerate(angles):
-            dur = (1.15 if idx == 0 else 0.80) if not self.sim_time else (1.1 if idx == 0 else 0.8)
+            dur = (1.05 if idx == 0 else 0.55) if not self.sim_time else (1.0 if idx == 0 else 0.55)
             ok_step, det_step = self._send_smooth_arm([j1, j2, j3, j4], duration=dur)
             if not ok_step:
                 return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
-            time.sleep(0.35 if not self.sim_time else 0.25)
+            time.sleep(0.25 if not self.sim_time else 0.20)
             if not self.sim_time:
                 with self.lock:
                     prev_msg = self.cams['wrist']['rgb']
@@ -2258,19 +2366,15 @@ class FreeRobot(Node):
                 dep_info = self.cams['wrist']['depth_info'] or info_msg
             if rgb_msg is None:
                 continue
+            if info_msg is not None and len(info_msg.k) >= 6 and float(info_msg.k[0]) > 10.0:
+                fx, fy = float(info_msg.k[0]), float(info_msg.k[4])
+                cx, cy = float(info_msg.k[2]), float(info_msg.k[5])
             rgb = decode_rgb(rgb_msg)
             tags = self._get_tags('wrist', rgb, info_msg)
             self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
             self._auto_scan_depth_to_costmap(dep_msg, dep_info)
-            tile = cv2.resize(rgb, (384, 288), interpolation=cv2.INTER_AREA)
             deg = math.degrees(j1)
-            label = f'j1={j1:+.2f}rad ({deg:+.0f}deg)'
-            if tags:
-                label += ' tags:' + ','.join(str(t['id']) for t in tags)
-            cv2.rectangle(tile, (0, 0), (384, 24), (20, 20, 20), -1)
-            cv2.putText(tile, label, (6, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1, cv2.LINE_AA)
-            cv2.line(tile, (383, 0), (383, 287), (255, 220, 0), 1)
-            tiles.append(tile)
+            frames_with_angles.append((j1, rgb, tags))
             views.append({'joint1_rad': round(j1, 3), 'deg': round(deg, 1), 'tags': tags})
         # If fewer than 2 bins were detected during floor panorama, do a quick horizontal far-range sweep
         # (link5 pitch = -0.52 rad cancels the 30-deg downward D435 bracket so D435 looks level across the arena for far bin tags)
@@ -2297,13 +2401,13 @@ class FreeRobot(Node):
         if stow_after:
             self._send_smooth_arm([0.0, -1.40, 1.10, 0.30], duration=1.0)
             time.sleep(0.15)
-        if not tiles:
+        if not frames_with_angles:
             return {'ok': False, 'message': 'panorama failed: no wrist camera frames received', 'images': [], 'state': {}}
-        pano = np.concatenate(tiles, axis=1)
+        pano = self._stitch_cylindrical_panorama(frames_with_angles, fx=fx, fy=fy, cx=cx, cy=cy)
         pano_b64 = encode_jpeg_b64(pano, quality=85)
         return {
             'ok': True,
-            'message': f'panorama captured across {len(tiles)} angles ({angles[0]:+.2f} to {angles[-1]:+.2f} rad)',
+            'message': f'seamless cylindrical panorama stitched across {len(frames_with_angles)} angles ({angles[0]:+.2f} to {angles[-1]:+.2f} rad)',
             'images': [{'camera': 'wrist_panorama', 'jpeg': pano_b64}],
             'state': {
                 'pose_map': self.lookup_pose('map'),
