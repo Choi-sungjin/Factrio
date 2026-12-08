@@ -2330,9 +2330,9 @@ class FreeRobot(Node):
 
     def scan_panorama(self, angles=None, stow_after: bool = True):
         if angles is None:
-            # 7 overlapping views (~43 deg step, ~38% overlap with D435 69 deg HFOV -> true seamless ~325 deg panorama)
-            angles = [2.25, 1.50, 0.75, 0.0, -0.75, -1.50, -2.25]
-        angles = [max(-2.7, min(2.7, float(a))) for a in angles]
+            # 7 overlapping views (~40 deg step, ~42% overlap with D435 69 deg HFOV -> true seamless ~310 deg panorama)
+            angles = [2.10, 1.40, 0.70, 0.0, -0.70, -1.40, -2.10]
+        angles = [max(-2.15, min(2.15, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
         cur_grip = self.joint_summary().get('gripper')

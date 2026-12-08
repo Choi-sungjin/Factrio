@@ -170,7 +170,7 @@ controller_server:
       min_approach_linear_velocity: 0.06
       approach_velocity_scaling_dist: 0.35
       use_collision_detection: true
-      max_allowed_time_to_collision_up_to_carrot: 0.8
+      max_allowed_time_to_collision_up_to_carrot: 0.4
       use_regulated_linear_velocity_scaling: true
       use_fixed_curvature_lookahead: false
       curvature_lookahead_dist: 0.35
@@ -182,7 +182,7 @@ controller_server:
       inflation_cost_scaling_factor: 12.0
       use_rotate_to_heading: true
       allow_reversing: false
-      rotate_to_heading_min_angle: 0.45
+      rotate_to_heading_min_angle: 0.55
       max_angular_accel: 1.5
       max_robot_pose_search_dist: 1.0
       use_interpolation: true
