@@ -956,9 +956,6 @@ class FreeRobot(Node):
             return 0
         if not self.sim_time and not self._is_stationary(settle_s=0.40):
             return 0
-        # Disabled blind floor depth auto-marking: D435 floor tilt/noise & gripper edges created phantom
-        # LETHAL blobs in trash_layer (isClearable=false). Only explicit measure_pixel(u, v) marks real trash.
-        return 0
         try:
             tf = self.buf.lookup_transform(BASE_FRAME, dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.10))
             tf_base = tf_to_matrix(tf)
@@ -978,7 +975,8 @@ class FreeRobot(Node):
         yv = (ys[m].astype(float) - k[1, 2]) / k[1, 1] * zv
         pts_b = (tf_base @ np.vstack((xv, yv, zv, np.ones_like(zv))))[:3].T
 
-        not_chassis = ~((pts_b[:, 0] < 0.22) & (np.abs(pts_b[:, 1]) < 0.20))
+        # Strict anti-phantom exclusion: never mark robot chassis/bumper/gripper (r < 0.32 m) or tilted floor noise (z <= 0.048 m)
+        not_chassis = (np.hypot(pts_b[:, 0], pts_b[:, 1]) >= 0.32) & ~((pts_b[:, 0] < 0.28) & (np.abs(pts_b[:, 1]) < 0.22))
         js = self.joint_summary()
         grip = js.get('gripper')
         # Skip auto-scanning while holding an object (gripper closed on item) to avoid false marks from carried item
@@ -987,20 +985,20 @@ class FreeRobot(Node):
         ee = js.get('ee_base_footprint')
         if ee is not None:
             ee_xyz = np.array([ee['x'], ee['y'], ee['z']], dtype=float)
-            not_ee = np.linalg.norm(pts_b - ee_xyz, axis=1) > 0.095
+            not_ee = np.linalg.norm(pts_b - ee_xyz, axis=1) > 0.12
         else:
             not_ee = np.ones(len(pts_b), dtype=bool)
         keep = (
             not_chassis
             & not_ee
-            & (pts_b[:, 2] > 0.028)
+            & (pts_b[:, 2] > 0.048)
             & (pts_b[:, 2] < 0.24)
-            & (pts_b[:, 0] > 0.18)
+            & (pts_b[:, 0] > 0.28)
             & (pts_b[:, 0] < 1.25)
             & (np.abs(pts_b[:, 1]) < 0.70)
         )
         obj = pts_b[keep]
-        if len(obj) < 18:
+        if len(obj) < 25:
             self._reconcile_visible_trash_with_depth(pts_b, set())
             return 0
 
@@ -1021,16 +1019,16 @@ class FreeRobot(Node):
         pt_labels = labels[gy, gx]
         for lbl in range(1, num_labels):
             cpts = obj[pt_labels == lbl]
-            if len(cpts) < 18:
+            if len(cpts) < 25:
                 continue
             lo = np.percentile(cpts, 5, axis=0)
             hi = np.percentile(cpts, 95, axis=0)
             dx = float(hi[0] - lo[0])
             dy = float(hi[1] - lo[1])
             dz = float(hi[2])
-            if dx > 0.35 or dy > 0.35 or dx < 0.018 or dy < 0.018 or dz < 0.032:
+            if dx > 0.35 or dy > 0.35 or dx < 0.025 or dy < 0.025 or dz < 0.048:
                 continue
-            if float(np.percentile(cpts[:, 2], 80)) < 0.030:
+            if float(np.percentile(cpts[:, 2], 80)) < 0.055:
                 continue
             cx = float(0.5 * (lo[0] + hi[0]))
             cy = float(0.5 * (lo[1] + hi[1]))
@@ -1041,7 +1039,7 @@ class FreeRobot(Node):
             if self._map_xy_is_static_wall(mp[0], mp[1]):
                 continue
             # Skip known bins (already published to /mission/bin_marks)
-            if any(math.hypot(mp[0] - b['map_xy'][0], mp[1] - b['map_xy'][1]) < 0.22 for b in self.bin_memory.values() if 'map_xy' in b):
+            if any(math.hypot(mp[0] - b['map_xy'][0], mp[1] - b['map_xy'][1]) < 0.28 for b in self.bin_memory.values() if 'map_xy' in b):
                 continue
             tid = self._register_trash_cluster(cx, cy, max(0.04, dx), max(0.04, dy), dz, int(len(cpts) * stride))
             if tid is not None:
