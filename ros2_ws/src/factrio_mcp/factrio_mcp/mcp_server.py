@@ -276,10 +276,12 @@ def main():
                 send({'jsonrpc': '2.0', 'id': req_id, 'result': {'content': [{'type': 'text', 'text': text}], 'isError': False}})
                 continue
             resp = backend.call({'op': name, **args})
+            imgs = resp.get('images') or []
+            viewed_images = [img.get('camera') for img in imgs if img.get('camera')]
             content: list[dict[str, Any]] = [
-                {'type': 'text', 'text': json.dumps({'ok': resp.get('ok'), 'message': resp.get('message'), 'state': resp.get('state')}, ensure_ascii=False)}
+                {'type': 'text', 'text': json.dumps({'ok': resp.get('ok'), 'message': resp.get('message'), 'viewed_images': viewed_images, 'state': resp.get('state')}, ensure_ascii=False)}
             ]
-            for img in resp.get('images') or []:
+            for img in imgs:
                 ts_s = f' stamp={img["stamp"]:.3f}' if img.get('stamp') is not None else ''
                 age_s = f' age={img["age_s"]:.2f}s' if img.get('age_s') is not None else ''
                 content.append({'type': 'text', 'text': f'camera={img["camera"]}{ts_s}{age_s}'})

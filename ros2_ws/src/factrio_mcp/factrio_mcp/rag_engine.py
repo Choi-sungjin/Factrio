@@ -514,6 +514,7 @@ class UnifiedRAG:
     ) -> str:
         limit = max(1, min(int(limit), 6))
         blocks: list[str] = []
+        sources: list[str] = []
 
         # Live observed + inferred bin map memory (auto-populated by scan_panorama/observe when >=2 tags seen)
         q_low = (query or "").lower()
@@ -525,6 +526,7 @@ class UnifiedRAG:
             try:
                 bm = json.loads(BIN_MEMORY_PATH.read_text(encoding="utf-8"))
                 if isinstance(bm, dict) and bm:
+                    sources.append("LIVE_BIN_MEMORY")
                     lines = ["[LIVE BIN MEMORY | /tmp/factrio_bin_memory.json]"]
                     for tid, info in sorted(bm.items()):
                         ap = info.get("approach_map")
@@ -539,6 +541,7 @@ class UnifiedRAG:
         if category != "trajectory":
             doc_hits = self.search_docs(query, category=category, limit=limit)
             for idx, h in enumerate(doc_hits, 1):
+                sources.append(f"{Path(h['rel']).name} § {h['heading']}")
                 blocks.append(
                     f"[DOC {idx} | {h['category']} | score={h['score']}] {h['rel']}:{h['line']} § {h['heading']}\n{h['text']}"
                 )
@@ -546,6 +549,7 @@ class UnifiedRAG:
         if xyz is not None or category == "trajectory":
             traj_hits = self.search_curobo(xyz=xyz, target_class=target_class, query=query, limit=min(limit, 3))
             for idx, t in enumerate(traj_hits, 1):
+                sources.append(f"CUROBO:{t['record_id']}")
                 dist_str = f" dist={t['dist_m']*1000:.1f}mm" if "dist_m" in t else ""
                 blocks.append(
                     f"[CUROBO {idx} | {t['decision_action']} | {t['record_id']}{dist_str}] "
@@ -556,7 +560,8 @@ class UnifiedRAG:
 
         if not blocks:
             return f"No matching Astra RAG knowledge for query={query!r} category={category!r}."
-        return "\n\n".join(blocks)
+        header = "[RAG SOURCES] " + " | ".join(sources) if sources else ""
+        return (header + "\n\n" + "\n\n".join(blocks)) if header else "\n\n".join(blocks)
 
 
 _ENGINE: UnifiedRAG | None = None
