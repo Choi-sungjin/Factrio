@@ -1657,6 +1657,20 @@ class FreeRobot(Node):
                                 cluster_out['map_mark_type'] = 'trash'
                             cluster_out['trash_mark_id'] = tid
                     out['object_cluster'] = cluster_out
+                    try:
+                        from factrio_mcp import rag_engine
+                        sag_hit = rag_engine.get_engine().lookup_curobo_sag(cx, cy, max(0.008, cz - 0.010), target_class=str(label or 'any'), max_dist_m=0.06)
+                        if sag_hit is not None:
+                            cluster_out['rag_curobo_hint'] = {
+                                'record_id': sag_hit['record_id'],
+                                'decision_action': sag_hit['decision_action'],
+                                'pitch_deg': sag_hit['pitch_deg'],
+                                'hw_sag_lift_z_mm': sag_hit['hw_sag_lift_z_mm'],
+                                'dist_m': sag_hit['dist_m'],
+                            }
+                            out['rag_sources'] = [f"CUROBO:{sag_hit['record_id']}"]
+                    except Exception:
+                        pass
         if label:
             mx = my = None
             obs_d = None
@@ -1820,6 +1834,14 @@ class FreeRobot(Node):
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
             res['state']['nav_fallback'] = {'used': False, 'remaining_dist_m': round(rem_d, 3), 'front_lidar_m': round(front_d, 3) if front_d is not None else None}
+            try:
+                from factrio_mcp import rag_engine
+                hits = rag_engine.get_engine().search_docs('navigate_to aborted move_base 탈출', category='navigation', limit=1)
+                if hits:
+                    res['state']['rag_sources'] = [f"{Path(hits[0]['rel']).name} § {hits[0]['heading']}"]
+                    res['state']['rag_recovery_hint'] = hits[0]['text'][:260]
+            except Exception:
+                pass
             res['message'] = f'navigate_to {nav_fail_reason} (skipped blind move_base fallback: rem={rem_d:.2f}m, front_lidar={front_d})'
             return res
 
