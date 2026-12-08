@@ -9,6 +9,8 @@ import zlib
 import cv2
 import numpy as np
 import rclpy
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image
@@ -17,9 +19,10 @@ from sensor_msgs.msg import CompressedImage, Image
 class Ros2CamDecompress(Node):
     def __init__(self):
         super().__init__('ros2_cam_decompress')
+        self.cbg = ReentrantCallbackGroup()
         sub_qos = QoSProfile(
             depth=1,
-            reliability=ReliabilityPolicy.BEST_EFFORT,
+            reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.VOLATILE,
         )
         pub_qos = QoSProfile(
@@ -35,16 +38,19 @@ class Ros2CamDecompress(Node):
         self.create_subscription(
             CompressedImage, '/pi_camera/image_raw/compressed',
             lambda m: self._on_jpeg(m, self.pi_pub, 'pi_camera_optical_frame'), sub_qos,
+            callback_group=self.cbg,
         )
         self.create_subscription(
             CompressedImage, '/camera/color/image_raw/compressed',
             lambda m: self._on_jpeg(m, self.d435_rgb_pub, 'camera_color_optical_frame'), sub_qos,
+            callback_group=self.cbg,
         )
         self.create_subscription(
             CompressedImage, '/camera/aligned_depth_to_color/image_raw/compressed',
             self._on_depth, sub_qos,
+            callback_group=self.cbg,
         )
-        self.get_logger().info('ros2_cam_decompress ready (JPEG/zlib ROS 2 topics -> local raw Image)')
+        self.get_logger().info('ros2_cam_decompress ready (RELIABLE multi-threaded JPEG/zlib -> local raw Image)')
 
     def _on_jpeg(self, msg: CompressedImage, pub, default_frame: str):
         arr = np.frombuffer(msg.data, dtype=np.uint8)
@@ -88,8 +94,10 @@ class Ros2CamDecompress(Node):
 def main():
     rclpy.init()
     node = Ros2CamDecompress()
+    ex = MultiThreadedExecutor(num_threads=3)
+    ex.add_node(node)
     try:
-        rclpy.spin(node)
+        ex.spin()
     except KeyboardInterrupt:
         pass
     finally:
