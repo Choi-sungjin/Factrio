@@ -2352,7 +2352,7 @@ class FreeRobot(Node):
         q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)
         if q_target is None:
             ang = round(math.atan2(y, x - BASE_X), 3)
-            dist = round(max(0.0, math.hypot(x - BASE_X, y) - 0.30), 3)
+            dist = round(max(0.0, math.hypot(x - BASE_X, y) - 0.27), 3)
             return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move closer first: move_base(angle={ang}, distance={dist}).'}
 
         mp_grasp = self._base_xy_to_map(x, y)
