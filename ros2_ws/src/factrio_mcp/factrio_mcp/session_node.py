@@ -981,11 +981,33 @@ class FreeRobot(Node):
         if updated:
             self._infer_bins_and_approaches(robot_xy=robot_xy)
 
+    def _lidar_wall_dist_along(self, ang_base: float, half_cone: float = 0.18):
+        """Return median/20th-percentile LiDAR distance (in base_footprint, from origin) along ang_base to guard against hitting bin back wall."""
+        with self.lock:
+            s = self.scan
+        if s is None:
+            return None
+        ranges = np.asarray(s.ranges, dtype=float)
+        angles = s.angle_min + np.arange(len(ranges)) * s.angle_increment
+        xb = -0.064 + ranges * np.cos(angles)
+        yb = ranges * np.sin(angles)
+        in_robot = (xb >= -0.195) & (xb <= 0.085) & (np.abs(yb) <= 0.150)
+        ang_b = np.arctan2(yb, xb)
+        d_ang = np.abs(np.arctan2(np.sin(ang_b - ang_base), np.cos(ang_b - ang_base)))
+        r_b = np.hypot(xb, yb)
+        valid = np.isfinite(ranges) & (ranges >= max(0.12, s.range_min)) & (ranges <= min(1.2, s.range_max)) & (~in_robot) & (d_ang <= half_cone)
+        if int(valid.sum()) < 2:
+            return None
+        return float(np.percentile(r_b[valid], 25))
+
     def _compute_bin_drop_target_base(self, tid: int, live_tag_pb=None):
-        """Compute exact IK-verified overhead drop target (x, y, z, pitch) in base_footprint for a bin's real position."""
+        """Compute exact IK-verified overhead drop target (x, y, z, pitch) in base_footprint for a bin's real position.
+
+        Guards against hitting the back wall by capping radial reach using live LiDAR wall distance (-11 cm clearance).
+        """
         cx = cy = None
         src = None
-        half_depth_m = 0.0975  # AprilTag sits on back wall of 19.5 cm deep bin -> center is 9.75 cm closer
+        half_depth_m = 0.105  # AprilTag sits on back wall of 19.5 cm deep bin -> shift 10.5 cm inward for safe center clearance
         if live_tag_pb is not None and len(live_tag_pb) >= 2:
             tx, ty = float(live_tag_pb[0]), float(live_tag_pb[1])
             rr = math.hypot(tx, ty)
@@ -1010,6 +1032,18 @@ class FreeRobot(Node):
                 src = 'known_bins_map'
         if cx is None or cy is None:
             return None
+        # Live LiDAR back-wall guard: never extend EE closer than 11 cm to the physical wall along this bin's direction
+        wall_guard_applied = False
+        r_bin_base = math.hypot(cx, cy)
+        ang_bin_base = math.atan2(cy, cx)
+        wall_d = self._lidar_wall_dist_along(ang_bin_base, half_cone=0.18)
+        if wall_d is not None and wall_d < 0.65:
+            max_safe_base_r = max(0.16, wall_d - 0.11)
+            if r_bin_base > max_safe_base_r:
+                scale = max_safe_base_r / max(1e-6, r_bin_base)
+                cx *= scale
+                cy *= scale
+                wall_guard_applied = True
         dx, dy = cx - BASE_X, cy
         r_arm = math.hypot(dx, dy)
         ang_arm = math.atan2(dy, dx)
@@ -1034,6 +1068,8 @@ class FreeRobot(Node):
                         'bin_center_base': [round(cx, 3), round(cy, 3)],
                         'ik_reachable': True,
                         'within_bin_opening': within_opening,
+                        'wall_guard_applied': wall_guard_applied,
+                        'wall_lidar_m': round(wall_d, 3) if wall_d is not None else None,
                         'source': src,
                     }
         return None
@@ -2220,22 +2256,34 @@ class FreeRobot(Node):
             return self.move_joints(joints, duration=duration)
         if x is None or y is None or z is None:
             return {'ok': False, 'message': 'move_arm requires either preset ("stow"|"carry"), joints[4], or (x, y, z)'}
-        q, solved_pitch = solve_arm_auto_pitch(float(x), float(y), float(z), pitch)
+        tx, ty, tz = float(x), float(y), float(z)
+        wall_note = ''
+        if self._holding_item and tz >= 0.18:
+            r_req = math.hypot(tx, ty)
+            if r_req > 0.16:
+                wall_d = self._lidar_wall_dist_along(math.atan2(ty, tx), half_cone=0.18)
+                if wall_d is not None and wall_d < 0.65:
+                    max_r = max(0.16, wall_d - 0.11)
+                    if r_req > max_r:
+                        sc = max_r / r_req
+                        tx, ty = tx * sc, ty * sc
+                        wall_note = f' [wall_guard r={r_req:.3f}->{max_r:.3f}m, wall={wall_d:.3f}m]'
+        q, solved_pitch = solve_arm_auto_pitch(tx, ty, tz, pitch)
         if q is None:
-            return {'ok': False, 'message': f'IK unreachable for ({float(x):.3f}, {float(y):.3f}, {float(z):.3f}) pitch={pitch}'}
+            return {'ok': False, 'message': f'IK unreachable for ({tx:.3f}, {ty:.3f}, {tz:.3f}) pitch={pitch}{wall_note}'}
         # Dynamic 2-stage high-arc wall-clearing trajectory when carrying an item to an off-center/side overhead bin drop:
         # 1) Swing joint1 at high carry height (z~0.30 m > 16 cm bin wall) toward target bin direction
         # 2) Extend smoothly onto exact bin-center drop pose (x, y, z)
         cur_arm = self.joint_summary().get('arm')
         arc_note = ''
-        if self._holding_item and float(z) >= 0.20 and cur_arm is not None and abs(q[0] - cur_arm[0]) > 0.22:
+        if self._holding_item and tz >= 0.20 and cur_arm is not None and abs(q[0] - cur_arm[0]) > 0.22:
             q_high_swing = [float(q[0]), -0.747, 0.648, 0.099]
             if arm_self_collision(q_high_swing) is None:
                 ok_sw, _ = self._send_smooth_arm(q_high_swing, duration=max(0.50, float(duration) * 0.70))
                 if ok_sw:
                     arc_note = f' [high_arc_swing j1={q[0]:+.2f}rad]'
         res = self.move_joints(q, duration=duration)
-        res['message'] = f'move_arm ({float(x):.3f}, {float(y):.3f}, {float(z):.3f}, pitch={solved_pitch:.3f}){arc_note} -> ' + res['message']
+        res['message'] = f'move_arm ({tx:.3f}, {ty:.3f}, {tz:.3f}, pitch={solved_pitch:.3f}){wall_note}{arc_note} -> ' + res['message']
         return res
 
     def set_gripper(self, position: float, duration: float = 0.55):
