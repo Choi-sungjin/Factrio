@@ -148,121 +148,46 @@ controller_server:
     PathHandler:
       plugin: "nav2_controller::FeasiblePathHandler"
       prune_distance: 1.0
-      # the lattice plans reverse cusps (allow_reverse_expansion): hand MPPI the path only up to the cusp, so it
-      # cannot short-cut a planned back-up (GPT review 2026-12-07; 0.2 m was too loose for 20 cm back-ups)
-      enforce_path_inversion: true
-      enforce_path_rotation: false   # true did not stop MPPI arcing into the bins (Isaac probe 2026-12-07)
+      enforce_path_inversion: false
+      enforce_path_rotation: false
       inversion_xy_tolerance: 0.05
       inversion_yaw_tolerance: 0.20
       minimum_rotation_angle: 0.785
       reject_unit_path: false
     FollowPath:
-      plugin: "nav2_mppi_controller::MPPIController"
-      time_steps: 56
-      model_dt: 0.05
-      model_delay_vx: 0.0
-      model_delay_vy: 0.0
-      model_delay_wz: 0.0
-      batch_size: 1000  # 2000 dropped the controller to 7 Hz on the robot PC
-      open_loop: false
-      ax_max: 0.22
-      ax_min: -0.28
-      ay_max: 3.0
-      ay_min: -3.0
-      az_max: 0.85
-      vx_std: 0.15
-      vy_std: 0.2
-      wz_std: 0.30
-      vx_max: 0.18
-      vx_min: -0.12        # controlled reverse allowed for tight corner / bin escape (PreferForwardCritic keeps forward preferred)
-      vy_max: 0.5
-      wz_max: 0.85
-      iteration_count: 1
-      temperature: 0.3
-      gamma: 0.015
-      visualize: true
-      publish_optimal_trajectory: true
-      regenerate_noises: true
-      motion_model: "diff_drive"
-      diff_drive:
-        plugin: "mppi::DiffDriveMotionModel"
-      TrajectoryVisualizer:
-        trajectory_step: 5
-        time_step: 3
-      TrajectoryValidator:
-        # The validator can be configured with additional parameters if needed.
-        plugin: "mppi::DefaultOptimalTrajectoryValidator"
-        collision_lookahead_time: 1.0  # 2.0 -> 1.0: avoids false Optimizer fail near bins/walls while staying collision-safe
-        consider_footprint: true  # Whether to consider the full robot's footprint (or circle) in trajectory validation collision checks
-      critics:
-        [
-          "ConstraintCritic",
-          "CostCritic",
-          "GoalCritic",
-          "GoalAngleCritic",
-          "PathAlignCritic",
-          "PathFollowCritic",
-          "PathAngleCritic",
-          "PreferForwardCritic",
-        ]
-      ConstraintCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 4.0
-      GoalCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 10.0  # Project2: 5 left ~1 cm/s commands in front of the goal and stalled
-        threshold_to_consider: 0.35   # 1.4 -> 0.35 (2026-12-04): arena legs are ~1 m, so 1.4 made every leg a
-                                      # straight run at the goal across trash (Isaac trace: heading = goal bearing)
-      GoalAngleCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 1.5
-        threshold_to_consider: 0.20  # gentle arc alignment instead of stalling in place on carpet
-      PreferForwardCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 10.0   # 5 -> 10 with vx_min -0.06: reverse only when forward cannot do it
-        threshold_to_consider: 0.5
-      CostCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 3.81
-        near_collision_cost: 254   # 253 -> 254 (2026-12-04): with consider_footprint, a footprint over INSCRIBED cells
-                                   # is not near collision; 253 made MPPI under-turn off the Lattice plan into trash
-        critical_cost: 300.0
-        consider_footprint: true
-        collision_cost: 1000000.0
-        near_goal_distance: 1.0
-        trajectory_point_step: 2
-      PathAlignCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 14.0
-        max_path_occupancy_ratio: 0.05
-        trajectory_point_step: 4
-        threshold_to_consider: 0.5
-        offset_from_furthest: 20
-        use_path_orientations: false
-      PathFollowCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 5.0
-        offset_from_furthest: 5
-        threshold_to_consider: 0.35   # 1.4 -> 0.35 with GoalCritic: follow the plan until 35 cm from the goal
-      PathAngleCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 2.0
-        offset_from_furthest: 4
-        threshold_to_consider: 0.5
-        max_angle_to_furthest: 1.0
-        mode: 0
-      # TwirlingCritic:
-      #   enabled: true
-      #   twirling_cost_power: 1
-      #   twirling_cost_weight: 10.0
+      # MPPI + Lattice -> RegulatedPurePursuit + NavfnPlanner (2026-12-08):
+      # Deterministic, direct diff-drive motion (rotate to heading -> smooth straight/arc drive -> arrive)
+      # without 0.5m car-like S-curves or MPPI stochastic oscillation ("Failed to make progress").
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      desired_linear_vel: 0.18
+      lookahead_dist: 0.35
+      min_lookahead_dist: 0.20
+      max_lookahead_dist: 0.50
+      lookahead_time: 1.2
+      rotate_to_heading_angular_vel: 0.75
+      transform_tolerance: 0.3
+      use_velocity_scaled_lookahead_dist: true
+      min_approach_linear_velocity: 0.06
+      approach_velocity_scaling_dist: 0.35
+      use_collision_detection: true
+      max_allowed_time_to_collision_up_to_carrot: 0.8
+      use_regulated_linear_velocity_scaling: true
+      use_fixed_curvature_lookahead: false
+      curvature_lookahead_dist: 0.35
+      use_cost_regulated_linear_velocity_scaling: true
+      regulated_linear_scaling_min_radius: 0.45
+      regulated_linear_scaling_min_speed: 0.08
+      cost_scaling_dist: 0.35
+      cost_scaling_gain: 0.8
+      inflation_cost_scaling_factor: 12.0
+      use_rotate_to_heading: true
+      allow_reversing: false
+      rotate_to_heading_min_angle: 0.45
+      max_angular_accel: 1.5
+      max_robot_pose_search_dist: 1.0
+      use_interpolation: true
+      use_cancel_deceleration: true
+      cancel_deceleration: 1.0
 
 local_costmap:
   local_costmap:
@@ -448,43 +373,13 @@ planner_server:
     planner_plugins: ["GridBased"]
     costmap_update_timeout: 1.0
     introspection_mode: "disabled"
-    # NavfnPlanner -> SmacPlannerLattice (2026-12-04). Navfn plans a point: around floor trash it put the turn of a
-    # path where the 26 cm rear corner could not swing past the trash (Isaac run_1796389551: stuck 21 cm from the
-    # disc edge, "Failed to make progress"). Lattice expands diff-drive primitives (incl. turn in place) and checks
-    # the full footprint along them, so a plan only turns where the body fits. Forward only (no reverse sensing).
+    # Direct A* NavfnPlanner (2026-12-08): fast (<2 ms), direct obstacle-avoiding paths without
+    # 0.5m car-like Lattice S-curves; paired with RegulatedPurePursuit (use_rotate_to_heading: true).
     GridBased:
-      plugin: "nav2_smac_planner::SmacPlannerLattice"
-      lattice_filepath: "/opt/ros/lyrical/share/nav2_smac_planner/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
-      tolerance: 0.10
-      # true -> false: never plan through unknown. project3_arena_real has no wall gaps to the outside
-      # unknown, and its 33 inner unknown specks (96 cells) all sit within 1 cell of a wall (inside the
-      # wall inflation), so arena goals are unaffected.
+      plugin: "nav2_navfn_planner::NavfnPlanner"
+      tolerance: 0.15
+      use_astar: true
       allow_unknown: false
-      allow_reverse_expansion: true    # allow clean reverse cusps to escape bins/walls; reverse_penalty keeps forward preferred
-      max_iterations: 1000000
-      max_on_approach_iterations: 1000
-      max_planning_time: 2.0
-      analytic_expansion_ratio: 3.5
-      analytic_expansion_max_length: 1.0
-      analytic_expansion_max_cost: 200.0
-      analytic_expansion_max_cost_override: false
-      reverse_penalty: 2.5             # allow short clean backup arcs in tight arena
-      change_penalty: 0.05
-      non_straight_penalty: 1.05
-      cost_penalty: 2.0
-      rotation_penalty: 4.0            # 25.0 caused 3x giant 0.8m loops with 0.5m lattice; 4.0 keeps paths short & direct
-      retrospective_penalty: 0.015
-      lookup_table_size: 20.0
-      cache_obstacle_heuristic: false   # trash marks change between legs
-      smooth_path: true
-      debug_visualizations: false
-      smoother:
-        max_iterations: 1000
-        w_smooth: 0.3
-        w_data: 0.2
-        tolerance: 1.0e-10
-        do_refinement: true
-        refinement_num: 2
 
 behavior_server:
   ros__parameters:
