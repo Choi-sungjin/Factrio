@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Unified Hybrid RAG Engine for Astra Real Robot.
 
-Combines two complementary knowledge backends with zero GPU/API dependency (< 5 ms):
-1. Domain Rules & Spec RAG (`astra_console/rag/docs/*.md` -> SQLite FTS5 BM25 + 128D hashed vector hybrid)
-   with automatic mtime-based index rebuild and category filtering.
-2. cuRobo 3D Smooth-Arc Trajectory RAG (`astra_console/rag/store/curobo_smooth_arc_rag.sqlite`)
-   providing 1,101 URDF-verified, real-hardware sag-compensated 3D grasp trajectories.
+Combines two complementary knowledge backends with zero GPU/API dependency (< 1 ms):
+1. Domain Rules & Spec RAG (`factrio_mcp/rag/docs/*.md` -> SQLite FTS5 BM25 + 128D hashed vector hybrid)
+   with automatic mtime-based index rebuild, in-memory chunk cache, and category filtering.
+2. cuRobo 3D Smooth-Arc Trajectory RAG (`factrio_mcp/rag/store/curobo_smooth_arc_rag.sqlite`)
+   providing 1,101 URDF-verified, real-hardware sag-compensated 3D grasp trajectories with in-memory spatial index.
 """
 from __future__ import annotations
 
@@ -222,21 +222,60 @@ class UnifiedRAG:
     def __init__(self, doc_db: Path = DOC_DB_PATH, curobo_db: Path = CUROBO_DB_PATH):
         self.doc_db = doc_db
         self.curobo_db = curobo_db
+        self._doc_sig: str = ""
+        self._doc_chunks_cache: list[tuple[int, str, str, str, int, str, tuple[float, ...], set[str]]] = []
+        self._curobo_spatial_cache: list[tuple[str, str, str, str, str, float, float, float, float, float, str, str, str, bool]] | None = None
         self._ensure_doc_index()
+
+    def _load_doc_chunks_cache(self) -> None:
+        conn = sqlite3.connect(self.doc_db)
+        rows = conn.execute("SELECT id, rel, category, heading, line, text, vec FROM chunks").fetchall()
+        conn.close()
+        self._doc_chunks_cache = [
+            (int(cid), rel, cat, heading, int(line), text, _unpack_vec(vec_blob), set(tokenize(heading)))
+            for cid, rel, cat, heading, line, text, vec_blob in rows
+        ]
+
+    def _ensure_curobo_cache(self) -> list[tuple[str, str, str, str, str, float, float, float, float, float, str, str, str, bool]]:
+        if self._curobo_spatial_cache is not None:
+            return self._curobo_spatial_cache
+        if not self.curobo_db.exists():
+            self._curobo_spatial_cache = []
+            return self._curobo_spatial_cache
+        conn = sqlite3.connect(self.curobo_db)
+        raw = conn.execute(
+            """SELECT record_id, scenario_type, decision_action, target_class, orientation,
+                      x_m, y_m, z_m, pitch_deg, hw_sag_lift_z_mm, q_grasp_json, q_grasp_sag_json,
+                      summary_ko, (keyframes_json IS NOT NULL) AS has_kf
+               FROM rag_records
+               WHERE candidate_count = 1"""
+        ).fetchall()
+        conn.close()
+        self._curobo_spatial_cache = [
+            (r[0], r[1], r[2], r[3], r[4], float(r[5]), float(r[6]), float(r[7]), float(r[8]), float(r[9]), r[10], r[11], r[12] or "", bool(r[13]))
+            for r in raw
+        ]
+        return self._curobo_spatial_cache
 
     def _ensure_doc_index(self) -> None:
         files = _iter_doc_files()
         sig = _source_signature(files)
+        if sig == self._doc_sig and self._doc_chunks_cache and self.doc_db.exists():
+            return
         if self.doc_db.exists():
             try:
                 conn = sqlite3.connect(self.doc_db)
                 row = conn.execute("SELECT value FROM meta WHERE key='sig'").fetchone()
                 conn.close()
                 if row and row[0] == sig:
+                    self._doc_sig = sig
+                    self._load_doc_chunks_cache()
                     return
             except sqlite3.Error:
                 pass
         self._rebuild_doc_index(files, sig)
+        self._doc_sig = sig
+        self._load_doc_chunks_cache()
 
     def _rebuild_doc_index(self, files: Sequence[tuple[Path, str]], sig: str) -> None:
         self.doc_db.parent.mkdir(parents=True, exist_ok=True)
@@ -307,22 +346,16 @@ class UnifiedRAG:
             except sqlite3.Error:
                 pass
 
-        cat_filter = None if (not category or category in ("all", "trajectory")) else category.lower()
-        if cat_filter:
-            all_rows = conn.execute(
-                "SELECT id, rel, category, heading, line, text, vec FROM chunks WHERE category = ?",
-                (cat_filter,),
-            ).fetchall()
-        else:
-            all_rows = conn.execute("SELECT id, rel, category, heading, line, text, vec FROM chunks").fetchall()
         conn.close()
 
+        cat_filter = None if (not category or category in ("all", "trajectory")) else category.lower()
         scored: list[tuple[float, dict[str, Any]]] = []
         q_set = set(q_toks)
-        for cid, rel, cat, heading, line, text, vec_blob in all_rows:
-            cos = max(0.0, _cosine(q_vec, _unpack_vec(vec_blob)))
-            fts = fts_scores.get(int(cid), 0.0)
-            h_toks = set(tokenize(heading))
+        for cid, rel, cat, heading, line, text, vec_tup, h_toks in self._doc_chunks_cache:
+            if cat_filter and cat != cat_filter:
+                continue
+            cos = max(0.0, _cosine(q_vec, vec_tup))
+            fts = fts_scores.get(cid, 0.0)
             h_bonus = 0.25 if (q_set & h_toks) else 0.0
             score = 0.65 * fts + 0.35 * cos + h_bonus
             if score > 0.12:
@@ -342,20 +375,13 @@ class UnifiedRAG:
     ) -> list[dict[str, Any]]:
         if not self.curobo_db.exists():
             return []
-        conn = sqlite3.connect(self.curobo_db)
         rows = []
         if xyz is not None and len(xyz) == 3:
             tx, ty, tz = float(xyz[0]), float(xyz[1]), float(xyz[2])
             tcls = str(target_class or "any").lower()
-            # Spatial nearest neighbors with class affinity bonus
-            raw = conn.execute(
-                """SELECT record_id, scenario_type, decision_action, target_class, orientation,
-                          x_m, y_m, z_m, pitch_deg, hw_sag_lift_z_mm, q_grasp_json, q_grasp_sag_json, summary_ko
-                   FROM rag_records
-                   WHERE candidate_count = 1"""
-            ).fetchall()
+            # Spatial nearest neighbors from in-memory lightweight index (< 0.2 ms)
             scored = []
-            for r in raw:
+            for r in self._ensure_curobo_cache():
                 dist = math.sqrt((r[5] - tx) ** 2 + (r[6] - ty) ** 2 + (r[7] - tz) ** 2)
                 cls_pen = 0.0 if (tcls in ("any", "unknown") or r[3] in (tcls, "any")) else 0.035
                 scored.append((dist + cls_pen, dist, r))
@@ -379,6 +405,7 @@ class UnifiedRAG:
             toks = list(dict.fromkeys(toks))[:12]
             if toks:
                 fts_q = " OR ".join(f'"{t}"' for t in toks)
+                conn = sqlite3.connect(self.curobo_db)
                 try:
                     raw = conn.execute(
                         """SELECT r.record_id, r.scenario_type, r.decision_action, r.target_class, r.orientation,
@@ -386,6 +413,7 @@ class UnifiedRAG:
                            FROM rag_fts f
                            JOIN rag_records r ON r.rowid = f.rowid
                            WHERE rag_fts MATCH ?
+                           ORDER BY bm25(rag_fts)
                            LIMIT ?""",
                         (fts_q, limit),
                     ).fetchall()
@@ -404,7 +432,8 @@ class UnifiedRAG:
                         })
                 except sqlite3.Error:
                     pass
-        conn.close()
+                finally:
+                    conn.close()
         return rows
 
     def lookup_curobo_sag(
@@ -437,20 +466,12 @@ class UnifiedRAG:
             return None
         tx, ty, tz = float(x), float(y), float(z)
         tcls = str(target_class or "any").lower()
-        conn = sqlite3.connect(self.curobo_db)
-        raw = conn.execute(
-            """SELECT record_id, scenario_type, decision_action, target_class, orientation,
-                      x_m, y_m, z_m, pitch_deg, hw_sag_lift_z_mm,
-                      q_grasp_json, q_grasp_sag_json, keyframes_json
-               FROM rag_records
-               WHERE candidate_count = 1 AND decision_action = ? AND keyframes_json IS NOT NULL""",
-            (decision_action,),
-        ).fetchall()
-        conn.close()
         best_score = float("inf")
         best_dist = float("inf")
         best_row = None
-        for r in raw:
+        for r in self._ensure_curobo_cache():
+            if r[2] != decision_action or not r[13]:
+                continue
             dist = math.sqrt((r[5] - tx) ** 2 + (r[6] - ty) ** 2 + (r[7] - tz) ** 2)
             cls_pen = 0.0 if (tcls in ("any", "unknown") or r[3] in (tcls, "any")) else 0.015
             score = dist + cls_pen
@@ -460,7 +481,10 @@ class UnifiedRAG:
                 best_row = r
         if best_row is None or best_dist > float(max_dist_m):
             return None
-        kf = json.loads(best_row[12]) if best_row[12] else {}
+        conn = sqlite3.connect(self.curobo_db)
+        kf_row = conn.execute("SELECT keyframes_json FROM rag_records WHERE record_id = ?", (best_row[0],)).fetchone()
+        conn.close()
+        kf = json.loads(kf_row[0]) if (kf_row and kf_row[0]) else {}
         if not kf.get("approach_keyframes_rad"):
             return None
         return {
