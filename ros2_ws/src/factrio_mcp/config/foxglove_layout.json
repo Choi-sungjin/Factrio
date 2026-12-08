@@ -193,18 +193,14 @@
       "topics": {},
       "layers": {},
       "imageMode": {
-        "imageTopic": "/camera/aligned_depth_to_color/image_raw",
+        "imageTopic": "/camera/aligned_depth_to_color/colorized/compressed",
         "calibrationTopic": "/camera/aligned_depth_to_color/camera_info",
         "synchronize": false,
         "flipHorizontal": false,
         "flipVertical": false,
-        "rotation": 0,
-        "colorMode": "colormap",
-        "colorMap": "turbo",
-        "minValue": 150,
-        "maxValue": 1800
+        "rotation": 0
       },
-      "foxglovePanelTitle": "CAM 2 · D435 Wrist Depth (Turbo 0.15-1.8m)"
+      "foxglovePanelTitle": "CAM 2 · D435 Wrist Depth (Turbo 0.15-1.2m)"
     },
     "Image!pi_cam": {
       "cameraState": {

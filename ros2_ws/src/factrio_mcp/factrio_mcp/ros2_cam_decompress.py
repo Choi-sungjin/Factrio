@@ -34,6 +34,7 @@ class Ros2CamDecompress(Node):
         self.pi_pub = self.create_publisher(Image, '/pi_camera/image_raw', pub_qos)
         self.d435_rgb_pub = self.create_publisher(Image, '/camera/color/image_raw', pub_qos)
         self.d435_dep_pub = self.create_publisher(Image, '/camera/aligned_depth_to_color/image_raw', pub_qos)
+        self.d435_dep_vis_pub = self.create_publisher(CompressedImage, '/camera/aligned_depth_to_color/colorized/compressed', pub_qos)
 
         self.create_subscription(
             CompressedImage, '/pi_camera/image_raw/compressed',
@@ -89,6 +90,38 @@ class Ros2CamDecompress(Node):
         out.step = w * 2
         out.data = raw
         self.d435_dep_pub.publish(out)
+
+        # Publish crisp Turbo-colorized depth JPEG (0.15m - 1.20m) for Foxglove visualization (~20KB vs 614KB raw)
+        try:
+            d_mm = np.frombuffer(raw, dtype=np.uint16).reshape(h, w)
+            valid = (d_mm >= 120) & (d_mm <= 3000)
+            # Invert so near objects (0.15m) pop in bright red/yellow and far (1.20m) fade to deep blue
+            norm = np.clip((1200.0 - d_mm.astype(np.float32)) / (1200.0 - 150.0), 0.0, 1.0)
+            u8 = (norm * 255.0).astype(np.uint8)
+            vis = cv2.applyColorMap(u8, cv2.COLORMAP_TURBO)
+            vis[~valid] = (22, 13, 9)  # BGR for #090d16 dark background
+            # Compact bottom distance legend bar
+            vpct = 100.0 * float(np.count_nonzero(valid)) / float(h * w)
+            cv2.rectangle(vis, (0, h - 22), (w, h), (18, 14, 10), -1)
+            cv2.putText(
+                vis,
+                f'DEPTH 0.15m (RED/NEAR) -> 1.20m (BLUE/FAR)  |  valid {vpct:.0f}%',
+                (10, h - 6),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.46,
+                (235, 240, 245),
+                1,
+                cv2.LINE_AA,
+            )
+            ok_jpg, buf = cv2.imencode('.jpg', vis, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            if ok_jpg:
+                cmsg = CompressedImage()
+                cmsg.header = out.header
+                cmsg.format = 'jpeg'
+                cmsg.data = buf.tobytes()
+                self.d435_dep_vis_pub.publish(cmsg)
+        except Exception:
+            pass
 
 
 def main():
