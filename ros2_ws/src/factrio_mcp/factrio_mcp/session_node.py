@@ -631,6 +631,71 @@ class FreeRobot(Node):
             pass
         self._publish_bin_marks()
 
+    def _snap_bin_ray_to_static_map(self, rx: float, ry: float, est_x: float, est_y: float):
+        """Raycast from robot (rx, ry) along AprilTag direction onto static /map arena wall.
+
+        Because recycling bins sit flush against the arena wall in /map (project3_arena_real),
+        snapping the camera tag ray onto the static /map wall eliminates far-range PnP depth
+        drift (20-50 cm) and gives the exact inward wall normal for costmap box placement.
+        Returns (wx, wy, wnx, wny, face_yaw) or None if static_map unavailable / no wall hit.
+        """
+        with self.lock:
+            msg = self.static_map
+        if msg is None or msg.info.width == 0 or msg.info.height == 0:
+            return None
+        dx, dy = est_x - rx, est_y - ry
+        est_dist = math.hypot(dx, dy)
+        if est_dist < 0.15:
+            return None
+        ux, uy = dx / est_dist, dy / est_dist
+        w, h = int(msg.info.width), int(msg.info.height)
+        res = float(msg.info.resolution)
+        ox, oy = float(msg.info.origin.position.x), float(msg.info.origin.position.y)
+        grid = np.asarray(msg.data, dtype=np.int16).reshape(h, w)
+
+        # Raycast from 0.25 m out to min(3.2, est_dist + 0.65) m for first static wall cell (>= 65)
+        max_s = min(3.2, est_dist + 0.65)
+        hit = None
+        s = 0.25
+        while s <= max_s:
+            px, py = rx + s * ux, ry + s * uy
+            gx = int(round((px - ox) / res))
+            gy = int(round((py - oy) / res))
+            if gx < 0 or gy < 0 or gx >= w or gy >= h:
+                break
+            if grid[gy, gx] >= 65:
+                # Only accept wall hit if within +/-0.65 m of camera estimate (or est is behind wall)
+                if abs(s - est_dist) <= 0.65 or s <= est_dist:
+                    hit = (px, py, gx, gy)
+                break
+            s += 0.015
+        if hit is None:
+            return None
+
+        wx, wy, hgx, hgy = hit
+        # Estimate local inward wall normal from occupied wall cells in +/-5 cell (+/-12.5 cm) patch
+        x0, x1 = max(0, hgx - 5), min(w, hgx + 6)
+        y0, y1 = max(0, hgy - 5), min(h, hgy + 6)
+        patch = grid[y0:y1, x0:x1]
+        occ_ys, occ_xs = np.where(patch >= 65)
+        wnx, wny = -ux, -uy
+        if occ_xs.size >= 3:
+            pts = np.column_stack((occ_xs.astype(float), occ_ys.astype(float)))
+            pts -= pts.mean(axis=0)
+            cov = pts.T @ pts
+            vals, vecs = np.linalg.eigh(cov)
+            # Principal axis (largest eigenvalue) = wall tangent; normal is perpendicular
+            tx, ty = float(vecs[0, 1]), float(vecs[1, 1])
+            cand_nx, cand_ny = -ty, tx
+            # Orient normal toward robot / free arena interior
+            if (rx - wx) * cand_nx + (ry - wy) * cand_ny < 0.0:
+                cand_nx, cand_ny = -cand_nx, -cand_ny
+            nrm = math.hypot(cand_nx, cand_ny)
+            if nrm > 1e-6:
+                wnx, wny = cand_nx / nrm, cand_ny / nrm
+        face_yaw = math.atan2(-wny, -wnx)
+        return (wx, wy, wnx, wny, face_yaw)
+
     def _map_xy_is_free(self, wx: float, wy: float) -> bool | None:
         """Check whether (wx, wy) in map frame is inside valid free arena space in global_costmap."""
         with self.lock:
@@ -670,7 +735,7 @@ class FreeRobot(Node):
         return float(patch.mean())
 
     def _infer_bins_and_approaches(self, robot_xy=None):
-        obs = {tid: b for tid, b in self.bin_memory.items() if b.get('source') == 'observed' and 'map_xy' in b}
+        obs = {tid: b for tid, b in self.bin_memory.items() if str(b.get('source', '')).startswith('observed') and 'map_xy' in b}
         # Clear stale inferred entries before re-inferring
         for tid in list(self.bin_memory.keys()):
             if self.bin_memory[tid].get('source', '').startswith('inferred'):
@@ -797,11 +862,18 @@ class FreeRobot(Node):
             if mx is None or my is None:
                 continue
             obs_dist = math.hypot(mx - robot_xy[0], my - robot_xy[1]) if robot_xy is not None else 1.5
-            if obs_dist > 2.0:
-                # Far-range (>2.0 m) AprilTag PnP depth has large error (30-50 cm) that corrupts bin row normal
+            if obs_dist > 2.8:
+                continue
+            wall_snap = None
+            if robot_xy is not None:
+                wall_snap = self._snap_bin_ray_to_static_map(robot_xy[0], robot_xy[1], mx, my)
+                if wall_snap is not None:
+                    mx, my, wnx, wny, w_face_yaw = wall_snap
+                    obs_dist = math.hypot(mx - robot_xy[0], my - robot_xy[1])
+            elif obs_dist > 2.0:
                 continue
             prev = self.bin_memory.get(tid)
-            if prev is not None and prev.get('source') == 'observed' and 'map_xy' in prev:
+            if prev is not None and str(prev.get('source', '')).startswith('observed') and 'map_xy' in prev:
                 prev_dist = float(prev.get('obs_dist_m', 1.5))
                 if math.hypot(mx - prev['map_xy'][0], my - prev['map_xy'][1]) <= 0.45:
                     # Trust closer observations (< 1.0 m) much more strongly than noisy far-range (> 1.3 m) PnP
@@ -814,8 +886,16 @@ class FreeRobot(Node):
                 'kind': TAG_KINDS[tid],
                 'map_xy': [round(mx, 3), round(my, 3)],
                 'obs_dist_m': round(obs_dist, 3),
-                'source': 'observed',
+                'source': 'observed_map_snapped' if wall_snap is not None else 'observed',
             }
+            if wall_snap is not None:
+                _, _, wnx, wny, w_face_yaw = wall_snap
+                entry['wall_normal'] = [round(wnx, 4), round(wny, 4)]
+                entry['approach_map'] = {
+                    'x': round(mx + 0.50 * wnx, 3),
+                    'y': round(my + 0.50 * wny, 3),
+                    'yaw': round(w_face_yaw, 3),
+                }
             if robot_xy is not None:
                 entry['robot_xy'] = robot_xy
             self.bin_memory[tid] = entry
