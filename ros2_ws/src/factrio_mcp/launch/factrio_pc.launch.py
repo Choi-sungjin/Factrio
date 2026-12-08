@@ -137,7 +137,7 @@ def generate_launch_description():
         DeclareLaunchArgument('map', default_value='', description='Absolute path to Nav2 map yaml (default: project3_arena_real.yaml)'),
         DeclareLaunchArgument('tag_size', default_value='0.06', description='AprilTag physical edge length in meters'),
         DeclareLaunchArgument('foxglove_port', default_value='8766', description='Foxglove bridge WebSocket port'),
-        DeclareLaunchArgument('enable_rtsp', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('enable_rtsp', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('enable_apriltag', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('enable_nav2', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('enable_foxglove', default_value='true', choices=['true', 'false']),
