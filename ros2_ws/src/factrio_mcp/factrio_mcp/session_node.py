@@ -1548,6 +1548,7 @@ class FreeRobot(Node):
         if camera not in CAMERAS:
             return {'ok': False, 'message': f'unknown camera {camera}'}
         with self.lock:
+            rgb_msg = self.cams[camera]['rgb']
             dep_msg = self.cams[camera]['depth']
             info_msg = self.cams[camera]['depth_info'] or self.cams[camera]['rgb_info']
         if dep_msg is None or info_msg is None:
@@ -1633,22 +1634,23 @@ class FreeRobot(Node):
                 else:
                     ee_xyz = None
                     not_ee = np.ones(len(pts_b), dtype=bool)
-                # Keep clearly above-floor points (z > 0.024 m rejects carpet/floor noise) within 11 cm of clicked seed
+                # Keep clearly above-floor points (z > 0.024 m rejects carpet/floor noise) within 16 cm of clicked seed
+                # so full 15-20 cm lying bottles/cans/paper packs are captured without slicing off half the object!
                 near = (
                     not_chassis
                     & not_ee
                     & (pts_b[:, 2] > 0.024)
                     & (pts_b[:, 2] < 0.28)
-                    & (np.hypot(pts_b[:, 0] - seed[0], pts_b[:, 1] - seed[1]) < 0.11)
+                    & (np.hypot(pts_b[:, 0] - seed[0], pts_b[:, 1] - seed[1]) < 0.16)
                 )
                 obj_all = pts_b[near]
                 if len(obj_all) >= 15:
                     # Isolate ONLY the single 2D connected component containing the clicked seed (1.5 cm grid)
                     # so adjacent walls, pillars, bins, or another object never inflate measured width!
                     cell_m = 0.015
-                    gx_min = float(seed[0] - 0.12)
-                    gy_min = float(seed[1] - 0.12)
-                    gn = int(math.ceil(0.24 / cell_m)) + 1
+                    gx_min = float(seed[0] - 0.17)
+                    gy_min = float(seed[1] - 0.17)
+                    gn = int(math.ceil(0.34 / cell_m)) + 1
                     ix = np.clip(((obj_all[:, 0] - gx_min) / cell_m).astype(int), 0, gn - 1)
                     iy = np.clip(((obj_all[:, 1] - gy_min) / cell_m).astype(int), 0, gn - 1)
                     occ = np.zeros((gn, gn), dtype=np.uint8)
@@ -1665,6 +1667,18 @@ class FreeRobot(Node):
                     lo = np.percentile(obj, 8, axis=0)
                     hi = np.percentile(obj, 92, axis=0)
                     height = float(np.percentile(obj[:, 2], 95))
+                    # 2D PCA in XY plane for true object major/minor axes and orientation yaw
+                    xy = obj[:, :2]
+                    xy_mean = xy.mean(axis=0)
+                    cov = np.cov((xy - xy_mean).T)
+                    eigvals, eigvecs = np.linalg.eigh(cov)
+                    u_major = eigvecs[:, 1]  # largest eigenvalue = long axis
+                    u_minor = eigvecs[:, 0]  # smallest eigenvalue = thin cross-section
+                    proj_maj = (xy - xy_mean) @ u_major
+                    proj_min = (xy - xy_mean) @ u_minor
+                    major_len_m = float(np.percentile(proj_maj, 92) - np.percentile(proj_maj, 8))
+                    minor_width_m = float(np.percentile(proj_min, 92) - np.percentile(proj_min, 8))
+                    major_yaw_base = math.atan2(float(u_major[1]), float(u_major[0]))
                     # Project onto the actual gripper approach frame (theta = atan2(cy0, cx0)):
                     # across = true jaw-opening width perpendicular to arm link1!
                     cx0 = float(0.5 * (lo[0] + hi[0]))
@@ -1675,7 +1689,7 @@ class FreeRobot(Node):
                     across = -st * obj[:, 0] + ct * obj[:, 1]
                     depth_x = float(np.percentile(along, 92) - np.percentile(along, 8))
                     width_y = float(np.percentile(across, 92) - np.percentile(across, 8))
-                    upright = height > max(0.085, width_y * 1.15)
+                    upright = height > max(0.085, major_len_m * 0.85)
                     est_thick = max(0.052, depth_x, min(0.070, width_y)) if upright else max(0.040, depth_x, min(0.070, height))
                     along_c = float(np.percentile(along, 8) + est_thick * 0.5)
                     across_c = float(0.5 * (np.percentile(across, 8) + np.percentile(across, 92)))
@@ -1695,6 +1709,9 @@ class FreeRobot(Node):
                     cluster_out = {
                         'pose_type': 'upright' if upright else 'lying_or_low',
                         'dims_m': [round(depth_x, 4), round(width_y, 4), round(height, 4)],
+                        'pca_major_mm': round(major_len_m * 1000.0, 1),
+                        'pca_minor_mm': round(minor_width_m * 1000.0, 1),
+                        'major_axis_yaw_base_rad': round(major_yaw_base, 3),
                         'width_mm': round(width_y * 1000.0, 1),
                         'width_source': 'depth_3d',
                         'center_base_footprint': [round(cx, 4), round(cy, 4), round(cz, 4)],
@@ -1714,8 +1731,11 @@ class FreeRobot(Node):
                             cr, sr = math.cos(ryaw), math.sin(ryaw)
                             obj_mx = float(robot_map['x']) + cr * cx - sr * cy
                             obj_my = float(robot_map['y']) + sr * cx + cr * cy
-                            for side, sign in (('left', 1.0), ('right', -1.0)):
-                                bx_c, by_c = cx, cy + sign * d_orbit
+                            # Approach ALONG the object's PCA major axis (+u_major or -u_major) so parallel jaws straddle the thin minor axis!
+                            ux, uy = float(u_major[0]), float(u_major[1])
+                            for side, sign in (('major_pos', 1.0), ('major_neg', -1.0)):
+                                bx_c = cx + sign * d_orbit * ux
+                                by_c = cy + sign * d_orbit * uy
                                 cand_mx = float(robot_map['x']) + cr * bx_c - sr * by_c
                                 cand_my = float(robot_map['y']) + sr * bx_c + cr * by_c
                                 score = self._map_xy_nav_score(cand_mx, cand_my)
@@ -1808,7 +1828,52 @@ class FreeRobot(Node):
             if mx is not None and my is not None:
                 self._record_item_memory(label, mx, my, obs_dist_m=obs_d, width_mm=w_mm, pose_type=ptype)
                 out['known_items'] = self._known_items_summary()
-        return {'ok': True, 'message': 'measured', 'images': [], 'state': out}
+        overlay_imgs = []
+        if rgb_msg is not None:
+            try:
+                rgb_vis = decode_rgb(rgb_msg).copy()
+                rh, rw = rgb_vis.shape[:2]
+                sx_r = rw / float(max(1, w))
+                sy_r = rh / float(max(1, h))
+                cpx = int(round(px * sx_r))
+                cpy = int(round(py * sy_r))
+                cv2.circle(rgb_vis, (cpx, cpy), 5, (0, 220, 255), 1, cv2.LINE_AA)
+                oc = out.get('object_cluster')
+                if isinstance(oc, dict) and tf_base is not None:
+                    tf_inv = np.linalg.inv(tf_base)
+                    def _proj(p3):
+                        pc = tf_inv @ np.array([p3[0], p3[1], p3[2], 1.0])
+                        if pc[2] <= 0.05:
+                            return None
+                        u_p = (k[0, 0] * pc[0] / pc[2] + k[0, 2]) * sx_r
+                        v_p = (k[1, 1] * pc[1] / pc[2] + k[1, 2]) * sy_r
+                        return (int(round(u_p)), int(round(v_p)))
+                    cbf = oc['center_base_footprint']
+                    p_ctr = _proj(cbf)
+                    myaw = float(oc.get('major_axis_yaw_base_rad', 0.0))
+                    half_l = 0.5 * float(oc.get('pca_major_mm', 60.0)) * 0.001
+                    p_a = _proj([cbf[0] - half_l * math.cos(myaw), cbf[1] - half_l * math.sin(myaw), cbf[2]])
+                    p_b = _proj([cbf[0] + half_l * math.cos(myaw), cbf[1] + half_l * math.sin(myaw), cbf[2]])
+                    if p_a is not None and p_b is not None:
+                        cv2.line(rgb_vis, p_a, p_b, (0, 255, 0), 2, cv2.LINE_AA)
+                    if p_ctr is not None:
+                        cv2.drawMarker(rgb_vis, p_ctr, (255, 40, 40), cv2.MARKER_CROSS, 14, 2, cv2.LINE_AA)
+                half_c = 120
+                cx0_i = max(0, min(rw - 2 * half_c, cpx - half_c))
+                cy0_i = max(0, min(rh - 2 * half_c, cpy - half_c))
+                crop = rgb_vis[cy0_i:min(rh, cy0_i + 2 * half_c), cx0_i:min(rw, cx0_i + 2 * half_c)].copy()
+                if crop.size > 0:
+                    if isinstance(out.get('object_cluster'), dict):
+                        oc = out['object_cluster']
+                        tag_txt = f"{oc['pose_type']} w={oc['width_mm']:.0f}mm L={oc.get('pca_major_mm', 0):.0f}mm"
+                    else:
+                        tag_txt = f"z={out.get('depth_m', 0):.2f}m"
+                    cv2.rectangle(crop, (0, 0), (crop.shape[1], 20), (15, 18, 24), -1)
+                    cv2.putText(crop, tag_txt, (5, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (240, 245, 255), 1, cv2.LINE_AA)
+                    overlay_imgs.append({'camera': 'measure_overlay', 'jpeg': encode_jpeg_b64(crop, quality=80)})
+            except Exception:
+                pass
+        return {'ok': True, 'message': 'measured', 'images': overlay_imgs, 'state': out}
 
     def _pub_twist(self, vx: float, wz: float):
         msg = TwistStamped()
