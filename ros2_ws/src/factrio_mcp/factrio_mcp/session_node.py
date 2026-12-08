@@ -2367,21 +2367,21 @@ class FreeRobot(Node):
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
         r_arm = math.hypot(x - BASE_X, y)
-        if r_arm > 0.260:
+        if r_arm > 0.295:
             ang = round(math.atan2(y, x - BASE_X), 3)
-            dist = round(max(0.03, r_arm - 0.240), 3)
+            dist = round(max(0.03, r_arm - 0.265), 3)
             return {
                 'ok': False,
                 'message': (
-                    f'grasp_at target too far (r={r_arm:.3f}m > 0.260m, x={x:.3f}m, y={y:.3f}m) — '
-                    f'move closer into optimal range (r<=0.260m, front x~0.160m) first: '
+                    f'grasp_at target too far (r={r_arm:.3f}m > 0.295m, x={x:.3f}m, y={y:.3f}m) — '
+                    f'move closer into optimal range (r<=0.295m, front x~0.185m) first: '
                     f'move_base(angle={ang}, distance={dist}).'
                 ),
             }
         q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)
         if q_target is None:
             ang = round(math.atan2(y, x - BASE_X), 3)
-            dist = round(max(0.0, r_arm - 0.240), 3)
+            dist = round(max(0.0, r_arm - 0.265), 3)
             return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move closer first: move_base(angle={ang}, distance={dist}).'}
 
         mp_grasp = self._base_xy_to_map(x, y)
@@ -2393,11 +2393,14 @@ class FreeRobot(Node):
         back = max(0.03, min(0.10, float(pregrasp_back)))
         is_upright_front = (pitch is not None and float(pitch) <= 0.50) or (pitch is None and p_sol <= 0.50)
         if is_upright_front:
-            # Never descend diagonally over a tall upright bottle (wrist D435 camera overhangs +58mm above link5 and knocks it over)
+            # Prefer horizontal front entry; if target is very close to chassis (x~0.16-0.18m),
+            # fall back to high-deck clearance pregrasp so pregrasp never collides with Waffle chassis (x<=0.142m)!
             candidates = [
                 (x - back * math.cos(az), y - back * math.sin(az), z),
                 (x - 0.04 * math.cos(az), y - 0.04 * math.sin(az), z),
                 (x - 0.03 * math.cos(az), y - 0.03 * math.sin(az), z),
+                (x - 0.02 * math.cos(az), y - 0.02 * math.sin(az), max(z, 0.145)),
+                (x, y, z + 0.075),
             ]
         else:
             candidates = [
