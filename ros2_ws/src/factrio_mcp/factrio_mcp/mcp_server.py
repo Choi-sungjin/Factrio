@@ -157,7 +157,7 @@ TOOLS = [
     },
     {
         'name': 'toss_item',
-        'description': 'Parabolic overhead whip throw (proximal-lead j2 + distal-delayed j3/j4 whip_interp with Pi-local synchronized snap gripper release). AI computes all throw parameters directly from bin bearing/distance (turret pivot at base_footprint x=-0.080m: q1_aim = atan2(y_bin, x_bin + 0.080)), object weight, and grasp pose. Returns throw_result + post-throw images to verify landing.',
+        'description': 'Parabolic overhead whip throw with ±5 deg joint1 aim verification and Jacobian vertical-zenith release (automatically computes [v_r, v_z] = J(q)*qd along the whip trajectory and releases where the arm is perpendicular 90 deg to the horizontal plane, v_z->0, v_r>0, with pre-open lead compensation). AI computes throw parameters from bin bearing/distance (q1_aim = atan2(y_bin, x_bin + 0.080)), weight, and pose.',
         'inputSchema': {
             'type': 'object',
             'properties': {

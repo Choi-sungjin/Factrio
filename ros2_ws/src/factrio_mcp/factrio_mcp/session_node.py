@@ -159,6 +159,26 @@ def arm_fk(q):
     }
 
 
+def arm_jacobian_rz(q):
+    """Exact 2x3 planar Jacobian d(r, z)/d(q2, q3, q4) matching arm_fk, plus (r, z)."""
+    _, j2, j3, j4 = q
+    a1 = j2 - math.pi / 2.0 + OFFSET
+    a2 = j2 + j3
+    a3 = j2 + j3 + j4
+    s1, c1 = math.sin(a1), math.cos(a1)
+    s2, c2 = math.sin(a2), math.cos(a2)
+    s3, c3 = math.sin(a3), math.cos(a3)
+    r = UPPER * c1 + FORE * c2 + HAND * c3
+    z = SHOULDER_Z - (UPPER * s1 + FORE * s2 + HAND * s3)
+    jr2 = -(UPPER * s1 + FORE * s2 + HAND * s3)
+    jr3 = -(FORE * s2 + HAND * s3)
+    jr4 = -(HAND * s3)
+    jz2 = -(UPPER * c1 + FORE * c2 + HAND * c3)
+    jz3 = -(FORE * c2 + HAND * c3)
+    jz4 = -(HAND * c3)
+    return (jr2, jr3, jr4), (jz2, jz3, jz4), r, z
+
+
 def arm_ik(x: float, y: float, z: float, pitch: float, check_collision: bool = True):
     r = math.hypot(x - BASE_X, y)
     wr = r - HAND * math.cos(pitch)
@@ -2864,22 +2884,70 @@ class FreeRobot(Node):
         whip_exp = max(0.80, min(2.20, float(whip_exp)))
         whip_delay = max(0.0, min(0.45, float(whip_delay)))
 
-        # Compute exact Pi-local release time t_rel from q2_release_rad (closed-form inverse of u_sh) or release_ratio
+        # Compute release time t_rel:
+        # Default ('jacobian_vertical'): scan Jacobian velocity [v_r, v_z] = J(q)*qd along the whip trajectory
+        # and release at the exact zenith where the arm is perpendicular (90 deg) to the horizontal plane (v_z -> 0, v_r > 0)!
+        release_mode = 'jacobian_vertical'
+        jac_info = {}
         if release_ratio is not None:
-            f_rel = max(0.10, min(0.95, float(release_ratio)))
-            q2_rel_eff = qw[1] + (qe[1] - qw[1]) * math.sin(0.5 * math.pi * (f_rel ** 0.85))
+            release_mode = 'release_ratio'
+            f_rel = max(0.05, min(0.95, float(release_ratio)))
+            u_sh_r, _ = _whip_interp(f_rel, whip_exp, whip_delay)
+            q2_rel_eff = qw[1] + (qe[1] - qw[1]) * u_sh_r
+            t_rel = max(0.02, t_swing * f_rel)
         else:
-            q2_rel_eff = float(q2_release_rad if q2_release_rad is not None else -0.95)
-            dq2 = qe[1] - qw[1]
-            if abs(dq2) > 0.05:
-                u_rel = max(0.05, min(0.96, (q2_rel_eff - qw[1]) / dq2))
-                f_rel = (math.asin(u_rel) / (0.5 * math.pi)) ** (1.0 / 0.85)
-            else:
-                f_rel = 0.55
-        t_rel = max(0.02, t_swing * f_rel)
+            best_f = None
+            best_abs_ang = 1e9
+            prev_vz = None
+            prev_f = None
+            eps_j = 1e-3
+            n_scan = 200
+            for k in range(4, n_scan - 4):
+                sf = k / float(n_scan)
+                us, ud = _whip_interp(sf, whip_exp, whip_delay)
+                us2, ud2 = _whip_interp(min(1.0, sf + eps_j), whip_exp, whip_delay)
+                dus = (us2 - us) / (eps_j * t_swing)
+                dud = (ud2 - ud) / (eps_j * t_swing)
+                qk = [q1_aim, qw[1] + (qe[1] - qw[1]) * us, qw[2] + (qe[2] - qw[2]) * ud, qw[3] + (qe[3] - qw[3]) * ud]
+                qd2, qd3, qd4 = (qe[1] - qw[1]) * dus, (qe[2] - qw[2]) * dud, (qe[3] - qw[3]) * dud
+                (jr2, jr3, jr4), (jz2, jz3, jz4), rk, zk = arm_jacobian_rz(qk)
+                vr = jr2 * qd2 + jr3 * qd3 + jr4 * qd4
+                vz = jz2 * qd2 + jz3 * qd3 + jz4 * qd4
+                if vr > 0.25:
+                    # Exact zero-crossing of vz (+ -> -) = arm perpendicular (90 deg) to horizontal plane!
+                    if prev_vz is not None and prev_vz >= 0.0 and vz <= 0.0:
+                        frac_cross = prev_vz / max(1e-9, prev_vz - vz)
+                        best_f = prev_f + frac_cross * (sf - prev_f)
+                        break
+                    ang_abs = abs(math.atan2(vz, vr))
+                    if ang_abs < best_abs_ang:
+                        best_abs_ang = ang_abs
+                        best_f = sf
+                prev_vz = vz
+                prev_f = sf
+            f_rel = float(best_f) if best_f is not None else 0.20
+            us_r, ud_r = _whip_interp(f_rel, whip_exp, whip_delay)
+            us_r2, ud_r2 = _whip_interp(min(1.0, f_rel + eps_j), whip_exp, whip_delay)
+            dus_r = (us_r2 - us_r) / (eps_j * t_swing)
+            dud_r = (ud_r2 - ud_r) / (eps_j * t_swing)
+            q_rel_pt = [q1_aim, qw[1] + (qe[1] - qw[1]) * us_r, qw[2] + (qe[2] - qw[2]) * ud_r, qw[3] + (qe[3] - qw[3]) * ud_r]
+            qd_r = [(qe[1] - qw[1]) * dus_r, (qe[2] - qw[2]) * dud_r, (qe[3] - qw[3]) * dud_r]
+            (jr2, jr3, jr4), (jz2, jz3, jz4), r_r, z_r = arm_jacobian_rz(q_rel_pt)
+            vr_r = jr2 * qd_r[0] + jr3 * qd_r[1] + jr4 * qd_r[2]
+            vz_r = jz2 * qd_r[0] + jz3 * qd_r[1] + jz4 * qd_r[2]
+            q2_rel_eff = q_rel_pt[1]
+            t_rel = max(0.02, t_swing * f_rel)
+            jac_info = {
+                'jac_ee_rz_m': [round(r_r, 4), round(z_r, 4)],
+                'jac_vr_mps': round(vr_r, 3),
+                'jac_vz_mps': round(vz_r, 3),
+                'jac_vel_deg': round(math.degrees(math.atan2(vz_r, vr_r)), 2),
+                'jac_arm_deg': round(math.degrees(math.atan2(z_r - SHOULDER_Z, r_r)), 2),
+            }
+
         grip_lead_s = max(0.0, min(0.30, float(grip_lead_s)))
         # True pre-open lead compensation: if grip_lead_s > t_rel, fire gripper FIRST and delay arm by arm_delay_s
-        # so XL430 mechanical + 50Hz controller lag clears the jaws right at the upward loft angle!
+        # so XL430 mechanical + 50Hz controller lag clears the jaws right at the Jacobian vertical-zenith point!
         delta_s = t_rel - grip_lead_s
         if delta_s >= 0.0:
             t_rel_cmd = delta_s
@@ -2889,7 +2957,7 @@ class FreeRobot(Node):
             arm_delay_s = min(0.22, -delta_s)
         t_open_cmd = t_rel_cmd + 0.015
 
-        # 1. Smoothly move to overhead windup pose & settle
+        # 1. Smoothly move to overhead windup pose & enforce joint1 +-5 deg (+-0.0873 rad) tolerance
         ok_w, msg_w = self._send_smooth_arm(qw, duration=0.65, steps=14)
         if not ok_w:
             res = self.observe(wait_sec=0.8)
@@ -2897,6 +2965,16 @@ class FreeRobot(Node):
             res['message'] = f'toss_item windup failed: {msg_w}'
             return res
         time.sleep(0.10)
+        q1_tol_deg = 5.0
+        with self.lock:
+            q1_now = float(self.joints.get('joint1', q1_aim))
+        q1_err_deg = abs(math.degrees(wrap(q1_now - q1_aim)))
+        if q1_err_deg > q1_tol_deg:
+            self._send_smooth_arm(qw, duration=0.35, steps=8)
+            time.sleep(0.08)
+            with self.lock:
+                q1_now = float(self.joints.get('joint1', q1_aim))
+            q1_err_deg = abs(math.degrees(wrap(q1_now - q1_aim)))
 
         # 2. Build 20-point proximal-lead + distal-delayed parabolic whip trajectory + hold
         arm_goal = FollowJointTrajectory.Goal()
@@ -2965,7 +3043,10 @@ class FreeRobot(Node):
         ok = arm_res is not None and int(arm_res.status) == 4
         res['ok'] = ok
         res['state']['throw_result'] = {
+            'release_mode': release_mode,
             'q1_aim': round(q1_aim, 4),
+            'q1_err_deg': round(q1_err_deg, 2),
+            'q1_within_5deg': q1_err_deg <= q1_tol_deg,
             'qw': [round(v, 4) for v in qw],
             'qe': [round(v, 4) for v in qe],
             't_swing_s': round(t_swing, 4),
@@ -2977,10 +3058,12 @@ class FreeRobot(Node):
             'grip_lead_s': round(grip_lead_s, 4),
             't_rel_cmd_s': round(t_rel_cmd, 4),
             'arm_delay_s': round(arm_delay_s, 4),
+            **jac_info,
         }
         res['message'] = (
-            f'toss_item(q1={q1_aim:+.2f}, t_swing={t_swing:.3f}s, q2_rel={q2_rel_eff:+.2f}, '
-            f't_rel={t_rel:.3f}s, cmd_open={t_rel_cmd:.3f}s, pre_open={arm_delay_s*1000:.0f}ms, lead={grip_lead_s*1000:.0f}ms) ok={ok}'
+            f'toss_item({release_mode}, q1={q1_aim:+.2f} err={q1_err_deg:.1f}deg, t_swing={t_swing:.3f}s, '
+            f'q2_rel={q2_rel_eff:+.2f}, t_rel={t_rel:.3f}s, pre_open={arm_delay_s*1000:.0f}ms, '
+            f'arm_deg={jac_info.get("jac_arm_deg", 0):.1f}) ok={ok}'
         )
         return res
 
