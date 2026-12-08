@@ -28,6 +28,7 @@ setup(
             'mcp_server = factrio_mcp.mcp_server:main',
             'session_node = factrio_mcp.session_node:main',
             'rag_query = factrio_mcp.rag_engine:main',
+            'ros2_cam_decompress = factrio_mcp.ros2_cam_decompress:main',
         ],
     },
 )

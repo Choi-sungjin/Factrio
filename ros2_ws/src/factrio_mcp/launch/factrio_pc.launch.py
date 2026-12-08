@@ -58,6 +58,17 @@ def _start(context):
                 }],
             )
         )
+    else:
+        # Zero-RTSP direct ROS 2 CompressedImage (JPEG + lossless zlib depth) -> local raw Image (< 1 ms decode)
+        actions.append(
+            Node(
+                package='factrio_mcp',
+                executable='ros2_cam_decompress',
+                name='ros2_cam_decompress',
+                output='screen',
+                parameters=[{'use_sim_time': use_sim_bool}],
+            )
+        )
 
     # 2. Isaac ROS GPU AprilTag detector (wrist + Pi)
     if arg('enable_apriltag').lower() == 'true':
