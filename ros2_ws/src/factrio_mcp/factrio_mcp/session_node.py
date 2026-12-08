@@ -1046,8 +1046,10 @@ class FreeRobot(Node):
         yv = (ys[m].astype(float) - k[1, 2]) / k[1, 1] * zv
         pts_b = (tf_base @ np.vstack((xv, yv, zv, np.ones_like(zv))))[:3].T
 
-        # Strict anti-phantom exclusion: never mark robot chassis/bumper/gripper (r < 0.32 m) or tilted floor noise (z <= 0.048 m)
-        not_chassis = (np.hypot(pts_b[:, 0], pts_b[:, 1]) >= 0.32) & ~((pts_b[:, 0] < 0.28) & (np.abs(pts_b[:, 1]) < 0.22))
+        # Strict anti-phantom exclusion: never mark robot chassis/bumper/gripper (r < 0.30 m or chassis box) or tilted floor noise (z <= 0.048 m),
+        # while allowing 360-deg side & rear depth detection during panorama/arm sweeps!
+        rad_b = np.hypot(pts_b[:, 0], pts_b[:, 1])
+        not_chassis = (rad_b >= 0.30) & ~((pts_b[:, 0] > -0.25) & (pts_b[:, 0] < 0.28) & (np.abs(pts_b[:, 1]) < 0.22))
         js = self.joint_summary()
         grip = js.get('gripper')
         # Skip auto-scanning while holding an object (gripper closed on item) to avoid false marks from carried item
@@ -1064,19 +1066,17 @@ class FreeRobot(Node):
             & not_ee
             & (pts_b[:, 2] > 0.048)
             & (pts_b[:, 2] < 0.24)
-            & (pts_b[:, 0] > 0.28)
-            & (pts_b[:, 0] < 1.25)
-            & (np.abs(pts_b[:, 1]) < 0.70)
+            & (rad_b < 1.30)
         )
         obj = pts_b[keep]
         if len(obj) < 25:
             self._reconcile_visible_trash_with_depth(pts_b, set())
             return 0
 
-        # 2D 4cm occupancy grid in base_footprint for fast connected-component clustering
+        # 2D 4cm occupancy grid in base_footprint (360-deg front/side/rear) for fast connected-component clustering
         cell = 0.04
-        x_min, x_max = 0.16, 1.30
-        y_min, y_max = -0.75, 0.75
+        x_min, x_max = -1.35, 1.35
+        y_min, y_max = -1.35, 1.35
         gw = int(math.ceil((x_max - x_min) / cell))
         gh = int(math.ceil((y_max - y_min) / cell))
         gx = np.clip(((obj[:, 0] - x_min) / cell).astype(int), 0, gw - 1)
@@ -1510,8 +1510,9 @@ class FreeRobot(Node):
                 yv = (ys[m].astype(float) - k[1, 2]) / k[1, 1] * zv
                 pts_c = np.vstack((xv, yv, zv, np.ones_like(zv)))
                 pts_b = (tf_base @ pts_c)[:3].T
-                # Exclude robot chassis/front bumper and current gripper EE (and any held item) from object cluster
-                not_chassis = ~((pts_b[:, 0] < 0.145) & (np.abs(pts_b[:, 1]) < 0.165))
+                # Exclude robot chassis box (x in [-0.225, 0.145], |y| < 0.165) and current gripper EE,
+                # while keeping objects on the LEFT, RIGHT, and REAR of the robot!
+                not_chassis = ~((pts_b[:, 0] > -0.225) & (pts_b[:, 0] < 0.145) & (np.abs(pts_b[:, 1]) < 0.165))
                 js = self.joint_summary()
                 ee = js.get('ee_base_footprint')
                 if ee is not None:
@@ -1570,11 +1571,13 @@ class FreeRobot(Node):
                     cy = st * along_c + ct * across_c
                     cz = float(max(0.055, min(0.075, height * 0.5))) if upright else float(max(0.026, min(0.045, height * 0.5)))
                     rec_pitch = 0.30 if upright else 1.00
-                    # Radial arm reach supports sideways grasping via joint1 (+/-110 deg) without turning robot base
+                    # Full 360-deg arm reach (front, left/right sides, and rear-side up to joint1 +-152 deg):
+                    # verify directly with collision-free IK instead of blocking side/rear objects!
                     target_x = 0.215 if upright else 0.185
-                    rad_xy = math.hypot(cx, cy)
-                    ang_xy = abs(math.atan2(cy, cx)) if rad_xy > 0.01 else 0.0
-                    approach_needed = not ((0.165 <= rad_xy <= 0.265 if upright else 0.145 <= rad_xy <= 0.245) and ang_xy <= 1.92)
+                    q_ik_chk, p_ik_chk = solve_arm_auto_pitch(cx, cy, cz, rec_pitch)
+                    rad_arm = math.hypot(cx - BASE_X, cy)
+                    ang_arm = abs(math.atan2(cy, cx - BASE_X)) if rad_arm > 0.01 else 0.0
+                    approach_needed = (q_ik_chk is None) or (ang_arm > 2.65)
                     # Real gripper inner pad gap is 68.2 mm (cans/bottles are 53-65 mm)
                     graspable_width_ok = width_y <= 0.068
                     cluster_out = {
@@ -1583,7 +1586,8 @@ class FreeRobot(Node):
                         'width_mm': round(width_y * 1000.0, 1),
                         'width_source': 'depth_3d',
                         'center_base_footprint': [round(cx, 4), round(cy, 4), round(cz, 4)],
-                        'recommended_grasp': {'x': round(cx, 4), 'y': round(cy, 4), 'z': round(cz, 4), 'pitch': rec_pitch},
+                        'recommended_grasp': {'x': round(cx, 4), 'y': round(cy, 4), 'z': round(cz, 4), 'pitch': round(p_ik_chk, 3) if p_ik_chk is not None else rec_pitch},
+                        'ik_reachable': q_ik_chk is not None,
                         'graspable_width_ok': graspable_width_ok,
                         'approach_needed': approach_needed,
                         'points': int(len(obj)),
@@ -1633,12 +1637,13 @@ class FreeRobot(Node):
                             )
                     if approach_needed:
                         cluster_out['suggested_move_base'] = {
-                            'angle': round(math.atan2(cy, max(0.05, cx)), 3),
-                            'distance': round(math.hypot(cx, cy) - target_x, 3),
+                            'angle': round(math.atan2(cy, cx), 3),
+                            'distance': round(max(0.0, math.hypot(cx, cy) - target_x), 3),
                         }
                     seed_near_ee = ee_xyz is not None and float(np.linalg.norm(seed - ee_xyz)) < 0.085
+                    seed_in_chassis = (-0.225 < seed[0] < 0.145) and (abs(seed[1]) < 0.165)
                     is_floor_trash_candidate = (
-                        seed[0] >= 0.145
+                        not seed_in_chassis
                         and 0.010 <= seed[2] <= 0.24
                         and height >= 0.026
                         and not seed_near_ee
@@ -2266,7 +2271,7 @@ class FreeRobot(Node):
 
         q_target, p_sol = solve_arm_auto_pitch(x, y, z_target, pitch)
         if q_target is None and arc_hit is None:
-            ang = round(math.atan2(y, max(0.05, x)), 3)
+            ang = round(math.atan2(y, x), 3)
             dist = round(max(0.0, math.hypot(x, y) - 0.20), 3)
             return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move closer first: move_base(angle={ang}, distance={dist}).'}
 
@@ -2510,9 +2515,9 @@ class FreeRobot(Node):
 
     def scan_panorama(self, angles=None, stow_after: bool = True):
         if angles is None:
-            # 5 overlapping views (1.00 rad = 57.3 deg step, ~12 deg / ~75 px overlap with D435 69 deg HFOV -> fast ~298 deg seamless panorama)
-            angles = [2.00, 1.00, 0.0, -1.00, -2.00]
-        angles = [max(-2.15, min(2.15, float(a))) for a in angles]
+            # 5 views covering ~344 deg (front + left/right sides + rear-left/rear-right) within URDF joint1 +-2.827 rad limit
+            angles = [2.40, 1.20, 0.0, -1.20, -2.40]
+        angles = [max(-2.65, min(2.65, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
         cur_grip = self.joint_summary().get('gripper')
