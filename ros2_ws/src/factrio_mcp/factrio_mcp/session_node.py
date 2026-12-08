@@ -1124,7 +1124,7 @@ class FreeRobot(Node):
         js = self.joint_summary()
         grip = js.get('gripper')
         # Skip auto-scanning while holding an object (gripper closed on item) to avoid false marks from carried item
-        if grip is not None and -0.0034 < grip < 0.014:
+        if grip is not None and -0.0065 < grip < 0.014:
             return 0
         ee = js.get('ee_base_footprint')
         if ee is not None:
@@ -1419,7 +1419,7 @@ class FreeRobot(Node):
         if not self._holding_item:
             return False
         grip = self.joint_summary().get('gripper')
-        if grip is None or not (-0.0034 < grip < 0.014):
+        if grip is None or not (-0.0065 < grip < 0.014):
             self._holding_item = False
             return False
         return True
@@ -2242,7 +2242,7 @@ class FreeRobot(Node):
         ok, measured = self._send_gripper(position, duration=duration)
         if float(position) >= 0.012:
             self._holding_item = False
-        elif float(position) < 0.0 and measured is not None and (-0.0034 < measured < 0.014):
+        elif float(position) < 0.0 and measured is not None and (-0.0065 < measured < 0.014):
             self._holding_item = True
         res = self.observe(wait_sec=1.0)
         res['ok'] = ok
@@ -2394,7 +2394,7 @@ class FreeRobot(Node):
                 res['message'] = f'grasp_at curobo_arc failed ({det_arc}){sag_note}'
                 return res
             _, measured = self._send_gripper(-0.0084, duration=0.70)
-            min_jaw = -0.0034
+            min_jaw = -0.0065
             grasped = measured is not None and measured > min_jaw
             if grasped:
                 if raw_lift:
@@ -2477,7 +2477,7 @@ class FreeRobot(Node):
             return res
         # Smooth, firm grip close (0.95s) so lightweight bottles/cans are not kicked out
         _, measured = self._send_gripper(-0.0084, duration=0.95)
-        min_jaw = -0.0034
+        min_jaw = -0.0065
         grasped = measured is not None and measured > min_jaw
         if grasped:
             if q_lift is not None:
@@ -2620,8 +2620,8 @@ class FreeRobot(Node):
         if cur_grip is None or cur_grip <= 0.0005:
             # Empty closed gripper blocks bottom-center camera view; open automatically (never open if holding an object)
             self._send_gripper(0.0192, duration=0.40)
-        # Pitch link5 slightly downward (+0.15 rad -> camera ~38.6 deg down at z~0.38m) so floor from 0.22m to 1.8m is visible without near-field blind spot
-        j2, j3, j4 = -0.45, -0.05, 0.65
+        # Pitch link5 steeper downward (+0.35 rad -> camera ~50.1 deg down at z~0.30m) so near-field floor from 0.20m right next to chassis is visible!
+        j2, j3, j4 = -0.72, 0.25, 0.82
         frames_with_angles = []
         views = []
         fx, fy, cx, cy = 610.0, 610.0, 320.0, 240.0
