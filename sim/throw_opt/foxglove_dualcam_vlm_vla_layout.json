@@ -18,6 +18,7 @@
       "scene": {
         "enableStats": false,
         "backgroundColor": "#141820",
+        "meshUpAxis": "z_up",
         "transforms": {"showLabel": false, "axisScale": 0.2}
       },
       "transforms": {},
@@ -51,6 +52,18 @@
     "Image!gripper_cam": {
       "imageMode": {"imageTopic": "/camera/color/image_raw"}
     },
+    "Publish!speed_pub": {
+      "topicName": "/mission/set_speed",
+      "datatype": "std_msgs/msg/Float32",
+      "buttonText": "실시간 배속 적용 (speed_scale)",
+      "buttonTooltip": "0.5 ~ 5.0 배속 입력 후 클릭하면 주행·매니퓰레이션 속도가 즉시 변경됩니다",
+      "buttonColor": "#00b894",
+      "advancedView": true,
+      "value": "{\n  \"data\": 3.0\n}"
+    },
+    "Parameters!params": {
+      "title": "실시간 배속(speed_scale) & 어프로치(astar_side)"
+    },
     "RawMessages!events": {
       "topicPath": "/brain_mission/events",
       "diffEnabled": false,
@@ -58,23 +71,33 @@
     },
     "Plot!swing": {
       "paths": [
-        {"value": "/joint_states.position[0]", "enabled": true, "label": "joint1 (조준)"},
+        {"value": "/joint_states.position[0]", "enabled": true, "label": "joint1 (사이드파지/조준)"},
         {"value": "/joint_states.position[1]", "enabled": true, "label": "joint2 (스윙)"},
         {"value": "/joint_states.velocity[1]", "enabled": true, "label": "qd2 (각속도)"},
-        {"value": "/joint_states.position[4]", "enabled": true, "label": "gripper (릴리즈)"}
+        {"value": "/joint_states.position[4]", "enabled": true, "label": "gripper (파지/릴리즈)"}
       ],
       "xAxisVal": "timestamp",
       "showLegend": true,
-      "followingViewWidth": 20,
-      "title": "pa12 VLA · 토크 RAG 스윙 & 릴리즈"
+      "followingViewWidth": 15,
+      "title": "astar_side 파지 & 토크-RAG 오버헤드 투척"
     }
   },
   "globalVariables": {},
   "userNodes": {},
-  "playbackConfig": {"speed": 1},
+  "playbackConfig": {"speed": 2.5},
   "layout": {
     "direction": "row",
-    "first": "3D!arena_map",
+    "first": {
+      "direction": "column",
+      "first": "3D!arena_map",
+      "second": {
+        "direction": "row",
+        "first": "Publish!speed_pub",
+        "second": "Parameters!params",
+        "splitPercentage": 45
+      },
+      "splitPercentage": 80
+    },
     "second": {
       "direction": "column",
       "first": "Image!dual_hud",
@@ -96,6 +119,6 @@
       },
       "splitPercentage": 38
     },
-    "splitPercentage": 50
+    "splitPercentage": 48
   }
 }

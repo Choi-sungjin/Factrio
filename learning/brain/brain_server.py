@@ -36,6 +36,12 @@ for _d in ('learning/planner', 'learning/brain'):
         sys.path.append(str(_REPO / _d))
 
 import brain_io as B  # noqa: E402
+
+# VLM은 Mac으로(12-08 사용자 구성: PC enx… 192.168.50.2 ↔ Mac 192.168.50.1, USB3 10 Gbps). 비우면 pa12 SmolVLM2만 쓴다.
+#   Mac: OLLAMA_HOST=0.0.0.0:11434 ollama serve  (모델 qwen3.5:4b)
+MAC_VLM_URL = os.environ.get('MAC_VLM_URL', 'http://192.168.50.1:11434').rstrip('/')
+MAC_VLM_MODEL = os.environ.get('MAC_VLM_MODEL', 'qwen3.5:4b')
+MAC_VLM_TIMEOUT_S = float(os.environ.get('MAC_VLM_TIMEOUT_S', '4.0'))
 import grasp_rag  # noqa: E402
 
 DIST = Path(os.environ.get('DIST', Path.home() / 'waffle_mpx/learning_runs/trash-compare/distill'))
@@ -265,6 +271,55 @@ class Brain:
                     latency_ms=round((time.monotonic() - t0) * 1000, 1))
 
     def classify(self, jpeg_b64):
+        """잘라 낸 물체 영상 → 쓰레기 종류. VLM은 Mac(USB3 10 Gbps, Ollama)이 1순위, 안 되면 pa12 로컬 SmolVLM2.
+        응답 'source'에 실제로 판정한 쪽을 남긴다(못 붙으면 꾸민 답을 내지 않는다)."""
+        if MAC_VLM_URL:
+            res = self.classify_mac(jpeg_b64)
+            if res is not None:
+                return res
+        out = self.classify_local(jpeg_b64)
+        out['source'] = 'pa12-smolvlm2'
+        if MAC_VLM_URL:
+            out['mac_error'] = getattr(self, 'mac_last_error', '')
+        return out
+
+    def classify_mac(self, jpeg_b64):
+        """Mac Ollama VLM(기본 qwen3.5:4b)으로 종류 판정. 실패하면 None(30 s 동안은 다시 시도하지 않고 바로 로컬로)."""
+        import urllib.request
+        now = time.monotonic()
+        if now < getattr(self, 'mac_retry_at', 0.0):
+            return None
+        body = json.dumps({
+            'model': MAC_VLM_MODEL,
+            'messages': [{'role': 'user', 'images': [jpeg_b64], 'content':
+                          'This is a crop from a robot camera looking at the floor. Is the object in the middle a '
+                          'drink can, a plastic bottle, a paper carton (milk/juice pack), or nothing (floor, cable, '
+                          'furniture, robot part)? Reply as JSON.'}],
+            'format': {'type': 'object', 'properties': {
+                'kind': {'type': 'string', 'enum': ['can', 'bottle', 'carton', 'none']},
+                'confidence': {'type': 'number'}}, 'required': ['kind', 'confidence']},
+            'options': {'temperature': 0.0, 'num_predict': 40},
+            'keep_alive': '30m', 'think': False, 'stream': False,
+        }).encode()
+        t0 = time.monotonic()
+        try:
+            req = urllib.request.Request(f'{MAC_VLM_URL}/api/chat', data=body, headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=MAC_VLM_TIMEOUT_S) as resp:
+                raw = json.loads(resp.read().decode())
+            ans = json.loads(raw['message']['content'])
+            kind = ans.get('kind', 'none')
+            if kind not in ('can', 'bottle', 'carton', 'none'):
+                kind = 'none'
+            conf = float(ans.get('confidence', 0.0))
+            return dict(kind=kind, scores={kind: conf}, ms=round((time.monotonic() - t0) * 1000, 1),
+                        source='mac-ollama', model=MAC_VLM_MODEL, device='mac')
+        except Exception as e:  # noqa: BLE001
+            self.mac_last_error = f'{type(e).__name__}: {e}'[:200]
+            self.mac_retry_at = now + 30.0
+            print(f'[brain] Mac VLM 실패({self.mac_last_error}) → 30 s 동안 pa12 SmolVLM2', flush=True)
+            return None
+
+    def classify_local(self, jpeg_b64):
         """잘라 낸 물체 영상 → 쓰레기 종류(로컬 SmolVLM2, vision_worker.py)"""
         if not hasattr(self, 'vision'):
             import subprocess
@@ -324,12 +379,15 @@ class Brain:
 
     def rag_throw(self, req):
         """실측 그리퍼·팔 토크 + 수거함 거리·방위각으로 최적 오버헤드 스로우인 궤적·개방 트리거를 보간 반환."""
+        import importlib as _importlib
         import sys as _sys
         _repo_rag = str(Path(__file__).resolve().parents[2] / 'sim/throw_opt/rag')
         for _p in (_repo_rag, '/home/pa12/factory/throw_rag'):
             if Path(_p).exists() and _p not in _sys.path:
                 _sys.path.insert(0, _p)
-        from query_rag import query_throw_policy
+        import query_rag as _qrag_mod
+        _qrag_mod = _importlib.reload(_qrag_mod)
+        query_throw_policy = _qrag_mod.query_throw_policy
         kind_to_prop = {'can': 'can_slim', 'bottle': 'pet_bottle', 'carton': 'paper_pack'}
         prop = req.get('prop') or kind_to_prop.get(str(req.get('kind', '')), None)
         grip_tau = req.get('grip_torque_nm')
@@ -384,7 +442,9 @@ def main():
 
         def do_GET(self):
             if self.path == '/health':
-                self._send(200, dict(ok=True, model=brain.model, rag_records=brain.rag().count()))
+                self._send(200, dict(ok=True, model=brain.model, rag_records=brain.rag().count(),
+                                     vlm=dict(mac_url=MAC_VLM_URL, mac_model=MAC_VLM_MODEL,
+                                              mac_last_error=getattr(brain, 'mac_last_error', ''), fallback='pa12-smolvlm2')))
             else:
                 self._send(404, dict(error='not found'))
 
@@ -425,7 +485,7 @@ def main():
                     print(f"[brain] turn {req.get('message', '')!r} steps={len(req.get('steps', []))} → {a['do']} {a['kinds']} {a.get('place')}"
                           f"{flags} {a['say'][:50]!r} {res['latency_ms']} ms | {a['thought'][:60]}", flush=True)
                 elif self.path == '/v1/classify':
-                    print(f"[brain] classify → {res.get('kind')} {res.get('scores')} {res.get('ms')} ms", flush=True)
+                    print(f"[brain] classify → {res.get('kind')} {res.get('scores')} {res.get('ms')} ms ({res.get('source')})", flush=True)
                 elif self.path == '/v1/depth':
                     print(f"[brain] depth → {res.get('model')} scale={res.get('scale')} {res.get('ms')} ms", flush=True)
                 print(f"[brain] {self.path} {req.get('instruction', '')!r} → {res.get('do', '')} {res.get('kinds', '')} "

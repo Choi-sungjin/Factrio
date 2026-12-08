@@ -76,6 +76,10 @@ def parse_args():
                    help='Path to turtlebot3_manipulation URDF')
     p.add_argument('--render', choices=['rt', 'pt'], default='rt',
                    help='rt = Real-Time with RTX reflections (default), pt = PathTracing (spp 16 + OptiX denoiser)')
+    p.add_argument('--fast-render', action='store_true',
+                   help='Turn RTX reflections off for faster stepping (stage tests)')
+    p.add_argument('--camera-every', type=int, default=2,
+                   help='Publish camera images every N ticks (default 2)')
     p.add_argument('--panel-ior', type=float, default=2.6,
                    help='Glossy wall panel index of refraction (Turtle_Ninja --real default: 2.6)')
     p.add_argument('--panel-rough', type=float, default=0.08,
@@ -272,8 +276,9 @@ def bind_robot_contacts(stage: Usd.Stage, robot_prim: Usd.Prim):
     for jp in prims:
         if jp.IsA(UsdPhysics.RevoluteJoint) and jp.GetName() in ('joint1', 'joint2', 'joint3', 'joint4'):
             drv = UsdPhysics.DriveAPI.Apply(jp, 'angular')
-            drv.CreateStiffnessAttr(25.0)
-            drv.CreateDampingAttr(1.5)
+            # USD PhysicsRevoluteJoint angular drive 단위는 N·m/deg 및 N·m·s/deg (라디안 값을 deg로 변환해 XL430 실제 4.8rad/s 속도 복원)
+            drv.CreateStiffnessAttr(36.0 * math.pi / 180.0)
+            drv.CreateDampingAttr(0.90 * math.pi / 180.0)
         elif jp.IsA(UsdPhysics.PrismaticJoint) and jp.GetName() in ('gripper_left_joint', 'gripper_right_joint'):
             drv = UsdPhysics.DriveAPI.Apply(jp, 'linear')
             drv.CreateStiffnessAttr(1200.0)
@@ -302,6 +307,28 @@ def item_world_matrix(ix: float, iy: float, yaw_deg: float, asset: str, is_falle
     return t_c * r_tip * r_yaw * t_w
 
 
+# 단계 시험용 기록: 물체(경로·종류·자산 범위)와 수거함(경로·종류·태그). /sim/items, /sim/set_item에서 쓴다.
+ITEM_INFO: dict[str, dict] = {}
+BIN_INFO: dict[str, dict] = {}
+
+
+def item_matrix(bmin, bmax, x: float, y: float, yaw_deg: float, lying: bool) -> Gf.Matrix4d:
+    """스폰과 같은 식으로 물체 변환 행렬(섬: z축 yaw, 누움: y축 90도로 눕히고 yaw, 바닥 2 mm 위)."""
+    if not lying:
+        m = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.ZAxis(), float(yaw_deg)))
+        m.SetTranslateOnly(Gf.Vec3d(x, y, max(0.0, -float(bmin[2])) + 0.002))
+        return m
+    cz = 0.5 * float(bmin[2] + bmax[2])
+    t_c = Gf.Matrix4d(1.0); t_c.SetTranslateOnly(Gf.Vec3d(0.0, 0.0, -cz))
+    r_tip = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.YAxis(), 90.0))
+    r_yaw = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d.ZAxis(), float(yaw_deg)))
+    rot_m = t_c * r_tip * r_yaw
+    min_z = min(rot_m.Transform(Gf.Vec3d(cx, cy, cz_c))[2]
+                for cx in (bmin[0], bmax[0]) for cy in (bmin[1], bmax[1]) for cz_c in (bmin[2], bmax[2]))
+    t_w = Gf.Matrix4d(1.0); t_w.SetTranslateOnly(Gf.Vec3d(x, y, -float(min_z) + 0.002))
+    return rot_m * t_w
+
+
 def spawn_mission_props(stage: Usd.Stage, layout_data: dict, props_cfg: dict, target_sets: list[str]) -> str | None:
     """Spawn 3 White PLA bins (tags 30-32), 3 trash items scattered directly on the floor (no stand boxes), and obstacle box."""
     props_dir = SIM_DIR / 'models' / 'props'
@@ -325,6 +352,7 @@ def spawn_mission_props(stage: Usd.Stage, layout_data: dict, props_cfg: dict, ta
             xf.AddTranslateOp().Set(Gf.Vec3d(bx, by, 0.0))
             xf.AddRotateZOp().Set(float(bn['yaw_deg']))
             p.GetVariantSets().GetVariantSet('binType').SetVariantSelection(bn['bin_type'])
+            BIN_INFO[f"{prefix}/Bins/{bn['name']}"] = {'name': bn['name'], 'type': bn['bin_type'], 'tag': bn.get('tag_id')}
 
         # Build floor-scattered item placements according to --vlm-case and --seed (no stand boxes)
         placements = []
@@ -457,6 +485,7 @@ def spawn_mission_props(stage: Usd.Stage, layout_data: dict, props_cfg: dict, ta
             xf = UsdGeom.Xformable(ip)
             xf.AddTransformOp().Set(m)
             pose_str = 'lying' if is_fallen else 'up'
+            ITEM_INFO[f'{prefix}/Items/{iname}'] = {'name': iname, 'cls': cls_key, 'bmin': tuple(bmin), 'bmax': tuple(bmax)}
             spawned_labels.append((iname, f'{label_tag}[{pose_str},{pick_d}]', ix, iy))
 
         if sid == target_sets[0]:
@@ -526,8 +555,10 @@ class ArenaRosBridge:
     def __init__(self, body: Articulation, cameras: dict, scan_tf: Gf.Matrix4d,
                  robot_path: str = '/World/Robot', direct_cmd_vel: bool = False,
                  obstacle_prim: RigidPrim | None = None,
-                 dynamic_obs_cfg: tuple[float, float, float, float] | None = None):
+                 dynamic_obs_cfg: tuple[float, float, float, float] | None = None,
+                 camera_every: int = 2, stage: Usd.Stage | None = None):
         import rclpy
+        from std_msgs.msg import String
         from builtin_interfaces.msg import Time
         from geometry_msgs.msg import PointStamped, TransformStamped, Twist, TwistStamped
         from nav_msgs.msg import Odometry
@@ -555,6 +586,18 @@ class ArenaRosBridge:
         self.obstacle_prim = obstacle_prim
         self._dynamic_obs_cfg = dynamic_obs_cfg
         self._dynamic_obs_visible: bool | None = None
+        self.camera_every = max(1, int(camera_every))
+        self._String = String
+        # 단계 시험: 물체 RigidPrim과 수거함 월드 범위
+        self.items = {path: dict(info, rp=RigidPrim(path)) for path, info in ITEM_INFO.items()}
+        self.bins = []
+        if stage is not None:
+            bc = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
+            for path, info in BIN_INFO.items():
+                r = bc.ComputeWorldBound(stage.GetPrimAtPath(path)).ComputeAlignedRange()
+                self.bins.append(dict(info, min=tuple(r.GetMin()), max=tuple(r.GetMax())))
+        self.last_items = -1.0
+        self._pending_set: list = []
 
         rclpy.init()
         self.node = rclpy.create_node('factrio_isaac_arena')
@@ -573,6 +616,10 @@ class ArenaRosBridge:
         self.node.create_subscription(JointState, '/isaac/arm_commands', self._on_arm, 5)
         self.node.create_subscription(JointState, '/isaac/wheel_commands', self._on_wheel, 5)
         self.node.create_subscription(PointStamped, '/sim/obstacle', self._on_obstacle, 5)
+        self.pub_items = self.node.create_publisher(String, '/sim/items', 5)
+        self.node.create_subscription(String, '/sim/set_item', lambda m: self._pending_set.append(m.data), 10)
+        self._pending_robot: list = []
+        self.node.create_subscription(String, '/sim/set_robot', lambda m: self._pending_robot.append(m.data), 10)
 
         if direct_cmd_vel:
             self.pub_odom = self.node.create_publisher(Odometry, '/odom', 10)
@@ -597,9 +644,18 @@ class ArenaRosBridge:
         quat_wxyz = [[math.cos(half_rad), 0.0, 0.0, math.sin(half_rad)]]
         self.obstacle_prim.set_world_poses(positions=[[ox, oy, 0.001]], orientations=quat_wxyz)
         if hasattr(self.obstacle_prim, 'set_velocities'):
-            self.obstacle_prim.set_velocities([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+            # Isaac Sim 6.x experimental RigidPrim: 선속도·각속도를 따로(N×3) 받는다(6칸 하나로 주면 예외 → 시뮬 종료)
+            self.obstacle_prim.set_velocities(linear_velocities=[[0.0, 0.0, 0.0]],
+                                              angular_velocities=[[0.0, 0.0, 0.0]])
 
     def _on_obstacle(self, msg):
+        try:
+            self._on_obstacle_impl(msg)
+        except Exception:  # noqa: BLE001 — 잘못된 명령 하나로 시뮬 전체가 꺼지지 않게
+            import traceback
+            print('[arena] /sim/obstacle failed:\n' + traceback.format_exc(), flush=True)
+
+    def _on_obstacle_impl(self, msg):
         if self.obstacle_prim is None:
             return
         self._dynamic_obs_cfg = None  # Manual /sim/obstacle command takes over from auto-cycling
@@ -701,7 +757,7 @@ class ArenaRosBridge:
         sec, nsec = divmod(round(now * 1e9), 10**9)
         stamp = self._Time(sec=sec, nanosec=nsec)
         self.pub_clock.publish(self._Clock(clock=stamp))
-        for _ in range(2):
+        for _ in range(12):
             self._rclpy.spin_once(self.node, timeout_sec=0.0)
 
         if self._dynamic_obs_cfg is not None and self.obstacle_prim is not None:
@@ -757,12 +813,100 @@ class ArenaRosBridge:
             self.pub_tf.publish(self._TFMessage(transforms=[tf]))
             self.pub_js_std.publish(js)
 
+        if now < self.last_scan:
+            self.last_scan = -1.0
+        if now < self.last_items:
+            self.last_items = -1.0
         if now - self.last_scan >= 0.0999:
             self._publish_scan(stamp)
             self.last_scan = now
-        if tick % 2 == 0:
+        if tick % self.camera_every == 0:
             for stream in self.cameras:
                 self._publish_camera(stream, stamp)
+        while self._pending_robot:
+            data = self._pending_robot.pop(0)
+            try:
+                self._set_robot(data)
+            except Exception:  # noqa: BLE001
+                import traceback
+                print('[arena] /sim/set_robot failed:\n' + traceback.format_exc(), flush=True)
+        while self._pending_set:
+            data = self._pending_set.pop(0)
+            try:
+                self._set_item(data)
+            except Exception:  # noqa: BLE001 — 잘못된 명령 하나로 시뮬이 꺼지지 않게
+                import traceback
+                print('[arena] /sim/set_item failed:\n' + traceback.format_exc(), flush=True)
+        if self.items and now - self.last_items >= 0.5:
+            self.last_items = now
+            self._publish_items(px, py, qz, qw)
+
+    def _item_state(self, info: dict) -> dict:
+        pos, quat = info['rp'].get_world_poses()
+        x, y, z = map(float, pos.numpy()[0])
+        w, qx, qy, qz = map(float, quat.numpy()[0])
+        up_z = 1.0 - 2.0 * (qx * qx + qy * qy)          # 물체 자체 z축(섰을 때 위)의 월드 z 성분
+        # 몸통 중심(자산 범위 가운데)을 월드로: 누운 물체는 원점이 한쪽 끝이라 원점만 쓰면 반 길이만큼 어긋난다
+        vx, vy, vz = (0.5 * (info['bmin'][i] + info['bmax'][i]) for i in range(3))
+        tx, ty, tz = 2.0 * (qy * vz - qz * vy), 2.0 * (qz * vx - qx * vz), 2.0 * (qx * vy - qy * vx)
+        cx = x + vx + w * tx + (qy * tz - qz * ty)
+        cy = y + vy + w * ty + (qz * tx - qx * tz)
+        cz = z + vz + w * tz + (qx * ty - qy * tx)
+        in_bin = None
+        for b in self.bins:
+            if b['min'][0] < cx < b['max'][0] and b['min'][1] < cy < b['max'][1] and cz < b['max'][2]:
+                in_bin = b['name']
+        return {'name': info['name'], 'cls': info['cls'], 'x': round(x, 4), 'y': round(y, 4), 'z': round(z, 4),
+                'cx': round(cx, 4), 'cy': round(cy, 4), 'cz': round(cz, 4), 'lying': abs(up_z) < 0.5, 'in_bin': in_bin}
+
+    def _publish_items(self, rx: float, ry: float, qz: float, qw: float):
+        yaw = 2.0 * math.atan2(qz, qw)
+        out = {'t': round(self.now, 3), 'robot': {'x': round(rx, 4), 'y': round(ry, 4), 'yaw': round(yaw, 4)},
+               'items': [self._item_state(i) for i in self.items.values()],
+               'bins': [{k: b[k] for k in ('name', 'type', 'tag', 'min', 'max')} for b in self.bins]}
+        self.pub_items.publish(self._String(data=json.dumps(out)))
+
+    def _set_robot(self, data: str):
+        """단계 시험: 로봇을 {"x":.., "y":.., "yaw_deg":..}(월드)로 옮긴다. 끼임에서 꺼내고 시험마다 같은 자리에서 시작하려고."""
+        cmd = json.loads(data)
+        pos, _ = self.body.get_world_poses()
+        z = float(pos.numpy()[0][2])
+        h = 0.5 * math.radians(float(cmd.get('yaw_deg', 0.0)))
+        self.body.set_dof_velocity_targets([0.0, 0.0], dof_indices=self.wheels)
+        self.body.set_world_poses(positions=[[float(cmd['x']), float(cmd['y']), z + 0.005]],
+                                  orientations=[[math.cos(h), 0.0, 0.0, math.sin(h)]])
+        if hasattr(self.body, 'set_velocities'):
+            try:
+                self.body.set_velocities(linear_velocities=[[0.0, 0.0, 0.0]], angular_velocities=[[0.0, 0.0, 0.0]])
+            except Exception:  # noqa: BLE001 — API 차이는 무시(속도는 다음 스텝에 바퀴 목표 0으로 멈춘다)
+                pass
+        print(f"[arena] /sim/set_robot -> ({float(cmd['x']):.3f}, {float(cmd['y']):.3f}) yaw {cmd.get('yaw_deg', 0.0)}", flush=True)
+
+    def _set_item(self, data: str):
+        """{"name": "Item1", "x":.., "y":.. | "rel": [앞, 왼쪽], "yaw_deg":.., "pose": "up"|"lying"} 월드(=/sim/ground_truth) 좌표."""
+        cmd = json.loads(data)
+        info = next((i for i in self.items.values() if i['name'] == cmd['name']), None)
+        if info is None:
+            raise ValueError(f"unknown item {cmd.get('name')}")
+        yaw = float(cmd.get('yaw_deg', 0.0))
+        if 'rel' in cmd:
+            pos, quat = self.body.get_world_poses()
+            rx, ry, _ = map(float, pos.numpy()[0])
+            qw_, _, _, qz_ = map(float, quat.numpy()[0])
+            ryaw = 2.0 * math.atan2(qz_, qw_)
+            fx, fy = map(float, cmd['rel'])
+            x, y = rx + fx * math.cos(ryaw) - fy * math.sin(ryaw), ry + fx * math.sin(ryaw) + fy * math.cos(ryaw)
+            yaw += math.degrees(ryaw)
+        else:
+            x, y = float(cmd['x']), float(cmd['y'])
+        m = item_matrix(info['bmin'], info['bmax'], x, y, yaw, cmd.get('pose', 'lying') == 'lying')
+        t = m.ExtractTranslation()
+        q = m.ExtractRotationQuat()
+        im = q.GetImaginary()
+        info['rp'].set_world_poses(positions=[[t[0], t[1], t[2]]], orientations=[[q.GetReal(), im[0], im[1], im[2]]])
+        if hasattr(info['rp'], 'set_velocities'):
+            info['rp'].set_velocities(linear_velocities=[[0.0, 0.0, 0.0]], angular_velocities=[[0.0, 0.0, 0.0]])
+        print(f"[arena] /sim/set_item {info['name']} -> ({x:.3f}, {y:.3f}) yaw {yaw:.1f} {cmd.get('pose', 'lying')}", flush=True)
 
     def close(self):
         self.node.destroy_node()
@@ -937,7 +1081,7 @@ def main():
         ):
             cs.set(k, v)
     else:
-        cs.set('/rtx/reflections/enabled', True)
+        cs.set('/rtx/reflections/enabled', not args.fast_render)
 
     if args.snapshot is not None:
         render_snapshots(stage, layout_data, args.snapshot.resolve(), set_key)
@@ -952,6 +1096,7 @@ def main():
             body, cameras, fixed_transform(urdf_path, 'base_scan'),
             robot_path='/World/Robot', direct_cmd_vel=args.direct_cmd_vel,
             obstacle_prim=obs_rp, dynamic_obs_cfg=dyn_obs_cfg,
+            camera_every=args.camera_every, stage=stage,
         )
         print('[arena] ROS 2 Lyrical bridge active (/clock, /scan, /camera/*, /isaac/joint_states, /sim/obstacle)', flush=True)
 
