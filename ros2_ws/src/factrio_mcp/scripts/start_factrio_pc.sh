@@ -3,6 +3,31 @@ set -eo pipefail
 
 DOMAIN_ID="${ASTRA_REAL_ROS_DOMAIN_ID:-42}"
 CONTAINER="${ASTRA_SIM_CONTAINER:-astrav2-experiment}"
+BIN_MODE="${ASTRA_BIN_MODE:-throw_first}"
+PASS_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --bin-mode)
+      BIN_MODE="${2:-throw_first}"
+      shift 2
+      ;;
+    --bin-mode=*)
+      BIN_MODE="${1#*=}"
+      shift
+      ;;
+    *)
+      PASS_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+case "${BIN_MODE}" in
+  throw_first|place_first|auto) ;;
+  *)
+    echo "[start_factrio_pc] WARN: invalid BIN_MODE='${BIN_MODE}' (use throw_first|place_first|auto); defaulting to throw_first" >&2
+    BIN_MODE="throw_first"
+    ;;
+esac
 PI_HOST="${ASTRA_PI_HOST:-pa03.local}"
 PI_IP="${ASTRA_PI_IP:-}"
 if [[ -n "${PI_IP}" ]] && ! ping -c 1 -W 1 "${PI_IP}" >/dev/null 2>&1; then
@@ -20,7 +45,7 @@ LAPTOP_IP="${ASTRA_LAPTOP_IP:-$(ip -4 route get "${PI_IP}" 2>/dev/null | awk '{f
 if [[ -z "${LAPTOP_IP}" ]]; then
   LAPTOP_IP="$(hostname -I | awk '{print $1}')"
 fi
-echo "[start_factrio_pc] DOMAIN_ID=${DOMAIN_ID} LAPTOP_IP=${LAPTOP_IP} PI_IP=${PI_IP}" >&2
+echo "[start_factrio_pc] DOMAIN_ID=${DOMAIN_ID} LAPTOP_IP=${LAPTOP_IP} PI_IP=${PI_IP} BIN_MODE=${BIN_MODE}" >&2
 
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "${PKG_DIR}/../.." && pwd)"
@@ -56,7 +81,8 @@ exec "${HOME}/.local/bin/codex" \
   -c "mcp_servers.astra_robot.env.ASTRA_SIM_ROS_DOMAIN_ID=\"${DOMAIN_ID}\"" \
   -c 'mcp_servers.astra_robot.env.ASTRA_ROS_LOCALHOST_ONLY="0"' \
   -c 'mcp_servers.astra_robot.env.ASTRA_FASTDDS_FILE="/tmp/astra_fastdds_peers.xml"' \
+  -c "mcp_servers.astra_robot.env.ASTRA_BIN_MODE=\"${BIN_MODE}\"" \
   -c 'mcp_servers.astra_robot.startup_timeout_sec=30' \
   -c 'mcp_servers.astra_robot.tool_timeout_sec=300' \
   -c 'mcp_servers.astra_robot.default_tools_approval_mode="approve"' \
-  "$@"
+  "${PASS_ARGS[@]}"

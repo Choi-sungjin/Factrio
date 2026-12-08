@@ -444,6 +444,8 @@ class FreeRobot(Node):
         self._last_codex_ai = ''
         self._last_rag = ''
         self._last_measure_map = None
+        _bm = os.environ.get('ASTRA_BIN_MODE', 'throw_first').strip().lower()
+        self.bin_disposal_mode = _bm if _bm in ('throw_first', 'place_first', 'auto') else 'throw_first'
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
@@ -587,6 +589,7 @@ class FreeRobot(Node):
                 'last_ok': last_ok,
                 'last_msg': str(last_msg)[:240],
                 'holding': bool(self._holding_item),
+                'bin_disposal_mode': self.bin_disposal_mode,
                 'last_rag': self._last_rag[:200],
                 'latest_ai_text': self._last_codex_ai[:400],
                 'known_items': {k: v.get('status') for k, v in self.item_memory.items()},
@@ -1674,6 +1677,7 @@ class FreeRobot(Node):
                     'stationary_s': round(max(0.0, time.monotonic() - self.last_motion_t), 2),
                     'wifi_camera_synced': self._is_stationary(0.40),
                     'holding_pi_lidar_only': holding,
+                    'bin_disposal_mode': self.bin_disposal_mode,
                 },
             },
         }

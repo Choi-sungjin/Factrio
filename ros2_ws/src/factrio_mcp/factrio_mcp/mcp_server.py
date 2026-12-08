@@ -26,6 +26,7 @@ LOCAL_DOCKER = os.environ.get('ASTRA_LOCAL_DOCKER', '0') == '1'
 WALL_TIME = os.environ.get('ASTRA_WALL_TIME', '1') == '1'
 ROS_LOCALHOST_ONLY = os.environ.get('ASTRA_ROS_LOCALHOST_ONLY', '0' if WALL_TIME else '1')
 FASTDDS_FILE = os.environ.get('ASTRA_FASTDDS_FILE', '')
+BIN_MODE = os.environ.get('ASTRA_BIN_MODE', 'throw_first')
 BACKEND_SCRIPT = '/astra/ros2_ws/src/factrio_mcp/factrio_mcp/session_node.py'
 
 TOOLS = [
@@ -220,6 +221,7 @@ class Backend:
             '-e', f'ROS_DOMAIN_ID={DEFAULT_ROS_DOMAIN_ID}',
             '-e', f'ROS_LOCALHOST_ONLY={ROS_LOCALHOST_ONLY}',
             '-e', 'ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET',
+            '-e', f'ASTRA_BIN_MODE={BIN_MODE}',
         ]
         if FASTDDS_FILE:
             docker_env += ['-e', f'FASTDDS_DEFAULT_PROFILES_FILE={FASTDDS_FILE}']
