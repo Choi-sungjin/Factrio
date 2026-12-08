@@ -2206,84 +2206,17 @@ class FreeRobot(Node):
 
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
-        sag_note = ''
-        arc_hit = None
-        z_target = z
-        try:
-            from factrio_mcp import rag_engine
-            # base_link is 0.010 m above base_footprint
-            z_bl = max(0.008, z - 0.010)
-            arc_hit = rag_engine.get_engine().lookup_curobo_arc(x, y, z_bl, decision_action='EXECUTE_ARC', max_dist_m=0.045)
-            if arc_hit is not None and not self.sim_time:
-                sag_mm = max(0.0, min(45.0, float(arc_hit.get('hw_sag_lift_z_mm', 0.0))))
-                if sag_mm > 0.5:
-                    z_target = min(0.24, z + sag_mm * 0.001)
-                    sag_note = f' curobo_arc={arc_hit["record_id"]}(dist={arc_hit["dist_m"]*1000:.0f}mm,sag=+{sag_mm:.1f}mm)'
-            elif arc_hit is not None:
-                sag_note = f' curobo_arc={arc_hit["record_id"]}(dist={arc_hit["dist_m"]*1000:.0f}mm)'
-        except Exception:
-            arc_hit = None
-
-        q_target, p_sol = solve_arm_auto_pitch(x, y, z_target, pitch)
-        if q_target is None and arc_hit is None:
-            ang = round(math.atan2(y, x), 3)
-            dist = round(max(0.0, math.hypot(x, y) - 0.20), 3)
+        q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)
+        if q_target is None:
+            ang = round(math.atan2(y, x - BASE_X), 3)
+            dist = round(max(0.0, math.hypot(x - BASE_X, y) - 0.30), 3)
             return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move closer first: move_base(angle={ang}, distance={dist}).'}
 
         mp_grasp = self._base_xy_to_map(x, y)
         if mp_grasp is not None:
             self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='approaching')
 
-        # Path A: Direct cuRobo 20Hz dome-arc execution (proximal-to-distal joint3-leading arc)
-        if arc_hit is not None:
-            raw_approach = arc_hit['approach_keyframes_sag_rad'] if not self.sim_time else arc_hit['approach_keyframes_rad']
-            raw_lift = arc_hit.get('lift_keyframes_rad') or []
-            # Blend endpoint delta onto exact target IK if grid offset > 8mm so dome arc stays intact and tip hits exact (x,y,z)
-            approach_wps = [list(q) for q in raw_approach]
-            if q_target is not None and float(arc_hit['dist_m']) > 0.008 and len(approach_wps) >= 2:
-                dq = [q_target[k] - approach_wps[-1][k] for k in range(4)]
-                m = len(approach_wps) - 1
-                for i in range(len(approach_wps)):
-                    w = (i / float(m)) ** 3
-                    approach_wps[i] = [
-                        max(JOINT_LOWER[k], min(JOINT_UPPER[k], approach_wps[i][k] + dq[k] * w))
-                        for k in range(4)
-                    ]
-            self._send_gripper(0.0192, duration=0.40)
-            ok_arc, det_arc = self._send_joint_waypoints(approach_wps, duration=1.05 if not self.sim_time else 0.90)
-            if not ok_arc:
-                res = self.observe(wait_sec=1.0)
-                res['ok'] = False
-                res['message'] = f'grasp_at curobo_arc failed ({det_arc}){sag_note}'
-                return res
-            _, measured = self._send_gripper(-0.0084, duration=0.70)
-            min_jaw = -0.0065
-            grasped = measured is not None and measured > min_jaw
-            if grasped:
-                if raw_lift:
-                    self._send_joint_waypoints(raw_lift, duration=0.75 if not self.sim_time else 0.65)
-                q_tuck, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
-                if q_tuck is not None:
-                    self._send_smooth_arm(q_tuck, duration=0.55)
-                post_jaw = self.joint_summary()['gripper']
-                if post_jaw is not None and post_jaw <= min_jaw:
-                    grasped = False
-                    measured = post_jaw
-            if mp_grasp is not None:
-                self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='picked' if grasped else 'candidate')
-                if grasped:
-                    self._mark_item_picked_near_map(mp_grasp[0], mp_grasp[1], radius=0.30)
-            self._holding_item = bool(grasped)
-            res = self.observe(wait_sec=1.0)
-            res['ok'] = grasped
-            res['message'] = (
-                f'grasp_at {"grasped_and_tucked" if grasped else "empty_close"} at ({x:.3f}, {y:.3f}, {z_target:.3f}) '
-                f'gripper={measured}{sag_note}'
-            )
-            return res
-
-        # Path B: Fallback Cartesian pregrasp + 8-step line entry when outside cuRobo dome-arc coverage
-        z = z_target
+        # Direct AI-specified Cartesian pregrasp + 8-step line entry (no hidden cuRobo Z/pitch override)
         az = math.atan2(y, x - BASE_X)
         back = max(0.03, min(0.10, float(pregrasp_back)))
         is_upright_front = (pitch is not None and float(pitch) <= 0.50) or (pitch is None and p_sol <= 0.50)
@@ -2330,13 +2263,13 @@ class FreeRobot(Node):
         if not ok_pre:
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
-            res['message'] = f'grasp_at pregrasp failed ({det_pre}){sag_note}'
+            res['message'] = f'grasp_at pregrasp failed ({det_pre})'
             return res
         ok_in, det_in = self._send_cartesian_line((px, py, pz), (x, y, z), p_sol, duration=0.75, preplanned=entry_qs)
         if not ok_in:
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
-            res['message'] = f'grasp_at entry failed ({det_in}){sag_note}'
+            res['message'] = f'grasp_at entry failed ({det_in})'
             return res
         # Smooth, firm grip close (0.95s) so lightweight bottles/cans are not kicked out
         _, measured = self._send_gripper(-0.0084, duration=0.95)
@@ -2362,7 +2295,7 @@ class FreeRobot(Node):
         res['ok'] = grasped
         res['message'] = (
             f'grasp_at {"grasped_and_tucked" if grasped else "empty_close"} at ({x:.3f}, {y:.3f}, {z:.3f}, pitch={p_sol:.3f}) '
-            f'gripper={measured}{sag_note}'
+            f'gripper={measured}'
         )
         return res
 
