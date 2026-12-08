@@ -84,11 +84,11 @@ TOOLS = [
     },
     {
         'name': 'move_arm',
-        'description': 'Move arm smoothly (minimum-jerk + self-collision guard) using ONE of: preset ("stow" or "carry"), direct joints [j1,j2,j3,j4] rad, or Cartesian (x, y, z) in base_footprint with optional pitch (rad, +down). Returns 3 post-move images + state.',
+        'description': 'Move arm smoothly (minimum-jerk + self-collision guard) using ONE of: preset ("stow", "carry", or "look_down" high top-down pose inspection at z~0.37m pitch~52deg), direct joints [j1,j2,j3,j4] rad, or Cartesian (x, y, z) in base_footprint with optional pitch (rad, +down). Returns post-move images + state.',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'preset': {'type': 'string', 'enum': ['stow', 'carry']},
+                'preset': {'type': 'string', 'enum': ['stow', 'carry', 'look_down']},
                 'joints': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4},
                 'x': {'type': 'number'},
                 'y': {'type': 'number'},

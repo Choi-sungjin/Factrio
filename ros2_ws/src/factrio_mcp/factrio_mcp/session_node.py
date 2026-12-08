@@ -2219,10 +2219,11 @@ class FreeRobot(Node):
         presets = {
             'stow': [0.0, -1.40, 1.10, 0.30],
             'carry': [0.0, -0.747, 0.648, 0.099],
+            'look_down': [0.0, -0.60, 0.10, 1.40],
         }
         if preset is not None:
             if preset not in presets:
-                return {'ok': False, 'message': f'unknown preset {preset} (use stow or carry)'}
+                return {'ok': False, 'message': f'unknown preset {preset} (use stow, carry, or look_down)'}
             res = self.move_joints(presets[preset], duration=duration)
             res['message'] = f'move_arm preset={preset} -> ' + res['message']
             return res
