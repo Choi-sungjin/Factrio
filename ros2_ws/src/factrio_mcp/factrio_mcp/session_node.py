@@ -1087,7 +1087,7 @@ class FreeRobot(Node):
         width_m = max(0.05, min(float(depth_x), float(width_y)))
         rng = math.hypot(cx, cy)
         matched = None
-        best_d = 0.22
+        best_d = 0.28
         for t in self.trash_registry:
             if t['status'] in ('picked', 'gone'):
                 continue
@@ -1096,16 +1096,16 @@ class FreeRobot(Node):
                 best_d = d_m
                 matched = t
         if matched is not None:
-            # Weight fresher/closer observation more strongly so nudged or re-observed items update their costmap position accurately
-            w_new = 0.75 if (rng < matched['range_m'] - 0.10 or best_d > 0.05) else 0.55
+            # Always snap strongly toward the newest/closer observation so moved or refined objects update immediately in costmap
+            w_new = 0.90 if (rng <= matched['range_m'] + 0.08 or best_d > 0.04) else 0.70
             matched['x'] = (1.0 - w_new) * matched['x'] + w_new * mx
             matched['y'] = (1.0 - w_new) * matched['y'] + w_new * my
-            matched['length_m'] = min(0.24, 0.5 * matched['length_m'] + 0.5 * length_m)
-            matched['width_m'] = min(0.24, 0.5 * matched['width_m'] + 0.5 * width_m)
-            matched['height_m'] = 0.5 * matched['height_m'] + 0.5 * float(height)
+            matched['length_m'] = min(0.24, 0.35 * matched['length_m'] + 0.65 * length_m)
+            matched['width_m'] = min(0.24, 0.35 * matched['width_m'] + 0.65 * width_m)
+            matched['height_m'] = 0.35 * matched['height_m'] + 0.65 * float(height)
             matched['n_obs'] += 1
             matched['n_pts'] += int(pts_n)
-            matched['range_m'] = min(matched['range_m'], rng)
+            matched['range_m'] = rng
             matched['miss_count'] = 0
             if matched['status'] not in ('approaching', 'obstacle'):
                 matched['status'] = 'candidate'
@@ -1427,34 +1427,63 @@ class FreeRobot(Node):
                 else:
                     ee_xyz = None
                     not_ee = np.ones(len(pts_b), dtype=bool)
-                # Keep above-floor points within 11 cm horizontally of the clicked surface point
+                # Keep clearly above-floor points (z > 0.024 m rejects carpet/floor noise) within 11 cm of clicked seed
                 near = (
                     not_chassis
                     & not_ee
-                    & (pts_b[:, 2] > 0.012)
+                    & (pts_b[:, 2] > 0.024)
                     & (pts_b[:, 2] < 0.28)
                     & (np.hypot(pts_b[:, 0] - seed[0], pts_b[:, 1] - seed[1]) < 0.11)
                 )
-                obj = pts_b[near]
-                if len(obj) >= 15:
-                    lo = np.percentile(obj, 3, axis=0)
-                    hi = np.percentile(obj, 97, axis=0)
-                    dims = hi - lo
-                    # Front-surface visible depth underestimates full X thickness for cylinders/boxes;
-                    # use lateral width (dy) as cross-section diameter when dx < dy for upright objects.
-                    height = float(hi[2])
-                    width_y = float(dims[1])
-                    depth_x = float(dims[0])
+                obj_all = pts_b[near]
+                if len(obj_all) >= 15:
+                    # Isolate ONLY the single 2D connected component containing the clicked seed (1.5 cm grid)
+                    # so adjacent walls, pillars, bins, or another object never inflate measured width!
+                    cell_m = 0.015
+                    gx_min = float(seed[0] - 0.12)
+                    gy_min = float(seed[1] - 0.12)
+                    gn = int(math.ceil(0.24 / cell_m)) + 1
+                    ix = np.clip(((obj_all[:, 0] - gx_min) / cell_m).astype(int), 0, gn - 1)
+                    iy = np.clip(((obj_all[:, 1] - gy_min) / cell_m).astype(int), 0, gn - 1)
+                    occ = np.zeros((gn, gn), dtype=np.uint8)
+                    occ[iy, ix] = 255
+                    _, lbl_img = cv2.connectedComponents(occ, connectivity=8)
+                    pt_lbls = lbl_img[iy, ix]
+                    # Pick the component nearest to seed
+                    d_seed = np.hypot(obj_all[:, 0] - seed[0], obj_all[:, 1] - seed[1])
+                    seed_lbl = int(pt_lbls[int(np.argmin(d_seed))])
+                    obj = obj_all[pt_lbls == seed_lbl] if seed_lbl > 0 else obj_all
+                    if len(obj) < 10:
+                        obj = obj_all
+                    # Trimmed 8%-92% bounds reject 1-2 px D435 flying-edge depth outliers
+                    lo = np.percentile(obj, 8, axis=0)
+                    hi = np.percentile(obj, 92, axis=0)
+                    height = float(np.percentile(obj[:, 2], 95))
+                    # Project onto the actual gripper approach frame (theta = atan2(cy0, cx0)):
+                    # across = true jaw-opening width perpendicular to arm link1!
+                    cx0 = float(0.5 * (lo[0] + hi[0]))
+                    cy0 = float(0.5 * (lo[1] + hi[1]))
+                    theta = math.atan2(cy0, cx0) if math.hypot(cx0, cy0) > 0.05 else 0.0
+                    ct, st = math.cos(theta), math.sin(theta)
+                    along = ct * obj[:, 0] + st * obj[:, 1]
+                    across = -st * obj[:, 0] + ct * obj[:, 1]
+                    depth_x = float(np.percentile(along, 92) - np.percentile(along, 8))
+                    width_y = float(np.percentile(across, 92) - np.percentile(across, 8))
                     upright = height > max(0.085, width_y * 1.15)
-                    est_thick_x = max(0.052, depth_x, min(0.070, width_y)) if upright else max(0.040, depth_x, min(0.070, height))
-                    cx = float(lo[0] + est_thick_x * 0.5)
-                    cy = float(0.5 * (lo[1] + hi[1]))
+                    est_thick = max(0.052, depth_x, min(0.070, width_y)) if upright else max(0.040, depth_x, min(0.070, height))
+                    along_c = float(np.percentile(along, 8) + est_thick * 0.5)
+                    across_c = float(0.5 * (np.percentile(across, 8) + np.percentile(across, 92)))
+                    cx = ct * along_c - st * across_c
+                    cy = st * along_c + ct * across_c
                     cz = float(max(0.055, min(0.075, height * 0.5))) if upright else float(max(0.026, min(0.045, height * 0.5)))
                     rec_pitch = 0.30 if upright else 1.00
-                    # Closer standoff for cuRobo dome-arc high-precision grasp zone
+                    # Radial arm reach supports sideways grasping via joint1 (+/-110 deg) without turning robot base
                     target_x = 0.215 if upright else 0.185
-                    approach_needed = (cx > 0.245 or cx < 0.175 or abs(cy) > 0.055) if upright else (cx > 0.220 or cx < 0.145 or abs(cy) > 0.055)
-                    graspable_width_ok = width_y <= 0.058
+                    rad_xy = math.hypot(cx, cy)
+                    ang_xy = abs(math.atan2(cy, cx)) if rad_xy > 0.01 else 0.0
+                    approach_needed = not ((0.165 <= rad_xy <= 0.265 if upright else 0.145 <= rad_xy <= 0.245) and ang_xy <= 1.92)
+                    # Real gripper inner pad gap is 68.2 mm (cans/bottles are 53-65 mm)
+                    graspable_width_ok = width_y <= 0.068
                     cluster_out = {
                         'pose_type': 'upright' if upright else 'lying_or_low',
                         'dims_m': [round(depth_x, 4), round(width_y, 4), round(height, 4)],
@@ -2343,16 +2372,17 @@ class FreeRobot(Node):
         views = []
         fx, fy, cx, cy = 610.0, 610.0, 320.0, 240.0
         for idx, j1 in enumerate(angles):
-            dur = (1.05 if idx == 0 else 0.55) if not self.sim_time else (1.0 if idx == 0 else 0.55)
+            # Slower, steadier sweep + longer settle & fresh-frame wait for crisp, blur-free cylindrical panorama
+            dur = (1.30 if idx == 0 else 0.95) if not self.sim_time else (1.0 if idx == 0 else 0.65)
             ok_step, det_step = self._send_smooth_arm([j1, j2, j3, j4], duration=dur)
             if not ok_step:
                 return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
-            time.sleep(0.25 if not self.sim_time else 0.20)
+            time.sleep(0.55 if not self.sim_time else 0.25)
             if not self.sim_time:
                 with self.lock:
                     prev_msg = self.cams['wrist']['rgb']
                 t_wait = time.monotonic()
-                while time.monotonic() - t_wait < 0.60:
+                while time.monotonic() - t_wait < 1.20:
                     with self.lock:
                         if self.cams['wrist']['rgb'] is not prev_msg:
                             break
