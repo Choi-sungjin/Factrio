@@ -200,7 +200,7 @@
         "flipVertical": false,
         "rotation": 0
       },
-      "foxglovePanelTitle": "CAM 2 · D435 Depth + Edge Detection (Grayscale)"
+      "foxglovePanelTitle": "CAM 2 · D435 Grayscale Depth (0.15-1.25m)"
     },
     "Image!pi_cam": {
       "cameraState": {

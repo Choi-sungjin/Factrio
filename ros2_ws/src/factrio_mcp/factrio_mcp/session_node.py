@@ -242,21 +242,12 @@ def encode_jpeg_b64(rgb: np.ndarray, quality: int = 80) -> str:
 def encode_depth_gray_b64(depth_m: np.ndarray, quality: int = 80) -> str:
     small = cv2.resize(depth_m, (320, 240), interpolation=cv2.INTER_NEAREST)
     valid = np.isfinite(small) & (small >= 0.10) & (small <= 2.2)
-    d_clean = cv2.medianBlur(np.where(valid, small, 0.0).astype(np.float32), 3)
     gray = np.zeros(small.shape, dtype=np.uint8)
     if np.any(valid):
-        # High-contrast near-field grayscale (0.15m=bright -> 1.35m=dark) + mild CLAHE so low objects pop
-        clipped = np.clip((d_clean - 0.15) / (1.35 - 0.15), 0.0, 1.0)
-        gray[valid] = np.round(32.0 + (1.0 - clipped[valid]) * 223.0).astype(np.uint8)
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        gray = np.where(valid, clahe.apply(gray), 0).astype(np.uint8)
-    valid_inner = cv2.erode(valid.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1) > 0
-    gx = cv2.Sobel(d_clean, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(d_clean, cv2.CV_32F, 0, 1, ksize=3)
-    edges = ((np.hypot(gx, gy) * 0.125 > 0.020) | (cv2.Canny(gray, 55, 130) > 0)) & valid_inner
-    vis = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-    vis[edges] = (212, 245, 0)  # Cyan depth-discontinuity edges on monochrome depth
-    ok, buf = cv2.imencode('.jpg', vis, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        # Clean monotonic high-contrast grayscale: close (0.15m) -> 255 (white), far (1.35m) -> 32 (dark gray), invalid -> 0 (black)
+        clipped = np.clip((small[valid] - 0.15) / (1.35 - 0.15), 0.0, 1.0)
+        gray[valid] = np.round(32.0 + (1.0 - clipped) * 223.0).astype(np.uint8)
+    ok, buf = cv2.imencode('.jpg', gray, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not ok:
         raise RuntimeError('depth jpeg encode failed')
     return base64.b64encode(buf.tobytes()).decode('ascii')
