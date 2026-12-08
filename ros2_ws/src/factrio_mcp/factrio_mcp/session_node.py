@@ -1389,15 +1389,36 @@ class FreeRobot(Node):
         py = min(h - 1, max(0, int(round(v * (h - 1)))))
         win = depth[max(0, py - 4):py + 5, max(0, px - 4):px + 5]
         valid = win[np.isfinite(win) & (win > 0.05) & (win < 4.0)]
+        eff_u, eff_v = u, v
         if valid.size == 0:
             win = depth[max(0, py - 10):py + 11, max(0, px - 10):px + 11]
             valid = win[np.isfinite(win) & (win > 0.05) & (win < 4.0)]
         if valid.size == 0:
+            # Near-field / transparent bottle fallback: find closest valid foreground pixel within +-22 px
+            y0, y1 = max(0, py - 22), min(h, py + 23)
+            x0, x1 = max(0, px - 22), min(w, px + 23)
+            sub = depth[y0:y1, x0:x1]
+            vm = np.isfinite(sub) & (sub > 0.05) & (sub < 1.8)
+            if np.any(vm):
+                sy, sx = np.nonzero(vm)
+                gy, gx = sy + y0, sx + x0
+                dists = (gx - px) ** 2 + (gy - py) ** 2
+                # Prefer foreground depth near the clicked point (reject distant wall behind transparent bottle)
+                z_fg = float(np.percentile(sub[vm], 20))
+                fg_mask = sub[sy, sx] <= z_fg + 0.12
+                cand_idx = np.nonzero(fg_mask)[0] if np.any(fg_mask) else np.arange(len(dists))
+                best = cand_idx[int(np.argmin(dists[cand_idx]))]
+                bpx, bpy = int(gx[best]), int(gy[best])
+                bwin = depth[max(0, bpy - 3):bpy + 4, max(0, bpx - 3):bpx + 4]
+                valid = bwin[np.isfinite(bwin) & (bwin > 0.05) & (bwin < 1.8)]
+                eff_u = bpx / float(max(1, w - 1))
+                eff_v = bpy / float(max(1, h - 1))
+        if valid.size == 0:
             return {'ok': False, 'message': f'no valid depth around ({u:.3f}, {v:.3f}) — object may be closer than D435 min depth (0.18m) or transparent; back up 0.10m with move_base(distance=-0.10) and re-measure on opaque cap/label'}
         z = float(np.median(valid))
         k = np.array(info_msg.k, dtype=float).reshape(3, 3)
-        xc = (u * (w - 1) - k[0, 2]) / k[0, 0] * z
-        yc = (v * (h - 1) - k[1, 2]) / k[1, 1] * z
+        xc = (eff_u * (w - 1) - k[0, 2]) / k[0, 0] * z
+        yc = (eff_v * (h - 1) - k[1, 2]) / k[1, 1] * z
         p_cam = np.array([xc, yc, z, 1.0])
         out = {'u': round(u, 4), 'v': round(v, 4), 'depth_m': round(z, 4), 'point_camera': [round(c, 4) for c in p_cam[:3]]}
         tf_base = None
@@ -2388,8 +2409,8 @@ class FreeRobot(Node):
 
     def scan_panorama(self, angles=None, stow_after: bool = True):
         if angles is None:
-            # 7 overlapping views (~40 deg step, ~42% overlap with D435 69 deg HFOV -> true seamless ~310 deg panorama)
-            angles = [2.10, 1.40, 0.70, 0.0, -0.70, -1.40, -2.10]
+            # 5 overlapping views (1.00 rad = 57.3 deg step, ~12 deg / ~75 px overlap with D435 69 deg HFOV -> fast ~298 deg seamless panorama)
+            angles = [2.00, 1.00, 0.0, -1.00, -2.00]
         angles = [max(-2.15, min(2.15, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
@@ -2403,17 +2424,17 @@ class FreeRobot(Node):
         views = []
         fx, fy, cx, cy = 610.0, 610.0, 320.0, 240.0
         for idx, j1 in enumerate(angles):
-            # Slower, steadier sweep + longer settle & fresh-frame wait for crisp, blur-free cylindrical panorama
-            dur = (1.30 if idx == 0 else 0.95) if not self.sim_time else (1.0 if idx == 0 else 0.65)
+            # Crisp, fast sweep: 0.95s first move, 0.72s per step, 0.35s settle + fresh-frame check
+            dur = (0.95 if idx == 0 else 0.72) if not self.sim_time else (0.85 if idx == 0 else 0.55)
             ok_step, det_step = self._send_smooth_arm([j1, j2, j3, j4], duration=dur)
             if not ok_step:
                 return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
-            time.sleep(0.55 if not self.sim_time else 0.25)
+            time.sleep(0.35 if not self.sim_time else 0.20)
             if not self.sim_time:
                 with self.lock:
                     prev_msg = self.cams['wrist']['rgb']
                 t_wait = time.monotonic()
-                while time.monotonic() - t_wait < 1.20:
+                while time.monotonic() - t_wait < 0.85:
                     with self.lock:
                         if self.cams['wrist']['rgb'] is not prev_msg:
                             break
@@ -2458,8 +2479,8 @@ class FreeRobot(Node):
                         self._record_tags_to_bin_memory('wrist', ftags, w_dep_f, w_dinfo_f)
                         views.append({'angle_rad': round(fj1, 3), 'mode': 'far_bin_horizon', 'tags': ftags})
         if stow_after:
-            self._send_smooth_arm([0.0, -1.40, 1.10, 0.30], duration=1.0)
-            time.sleep(0.15)
+            self._send_smooth_arm([0.0, -1.40, 1.10, 0.30], duration=0.80)
+            time.sleep(0.10)
         if not frames_with_angles:
             return {'ok': False, 'message': 'panorama failed: no wrist camera frames received', 'images': [], 'state': {}}
         pano = self._stitch_cylindrical_panorama(frames_with_angles, fx=fx, fy=fy, cx=cx, cy=cy)
