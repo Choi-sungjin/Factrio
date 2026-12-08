@@ -2,6 +2,7 @@
 """Autonomous MCP server for physical Astra TurtleBot3 Waffle + OpenManipulator-X robot."""
 from __future__ import annotations
 
+import glob
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
 
 _PKG_PARENT = str(Path(__file__).resolve().parents[1])
@@ -243,6 +245,68 @@ class Backend:
                 return {'ok': False, 'message': 'backend closed connection', 'images': [], 'state': {}}
             return json.loads(line)
 
+    def try_log(self, source: str, msg: str, level: int = 20, ai_text: str = '', rag: str = ''):
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if self.proc is None or self.proc.poll() is not None:
+                return
+            assert self.proc.stdin and self.proc.stdout
+            payload = {'op': 'codex_log', 'source': source, 'msg': msg, 'level': level}
+            if ai_text:
+                payload['ai_text'] = ai_text
+            if rag:
+                payload['rag'] = rag
+            self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + '\n')
+            self.proc.stdin.flush()
+            self.proc.stdout.readline()
+        except Exception:
+            pass
+        finally:
+            self.lock.release()
+
+
+def _start_codex_rollout_tailer(backend: Backend):
+    """Background daemon that tails the newest Codex rollout JSONL and streams AI reasoning to /astra/codex_log."""
+    def _loop():
+        cur_path = None
+        cur_pos = 0
+        while True:
+            try:
+                root = Path.home() / '.codex' / 'sessions'
+                if root.is_dir():
+                    files = sorted(glob.glob(str(root / '*' / '*' / '*' / 'rollout-*.jsonl')), key=os.path.getmtime, reverse=True)
+                    if files:
+                        newest = files[0]
+                        if newest != cur_path:
+                            cur_path = newest
+                            cur_pos = os.path.getsize(cur_path)
+                        sz = os.path.getsize(cur_path)
+                        if sz > cur_pos:
+                            with open(cur_path, 'r', encoding='utf-8', errors='ignore') as f:
+                                f.seek(cur_pos)
+                                chunk = f.read()
+                                cur_pos = f.tell()
+                            for line in chunk.splitlines():
+                                if not line.strip():
+                                    continue
+                                try:
+                                    d = json.loads(line)
+                                except Exception:
+                                    continue
+                                p = d.get('payload') or {}
+                                if p.get('type') == 'message' and p.get('role') == 'assistant':
+                                    texts = [c.get('text', '') for c in (p.get('content') or []) if isinstance(c, dict) and c.get('type') == 'output_text']
+                                    joined = ' | '.join(t.strip().replace('\n', ' ') for t in texts if t.strip())
+                                    if joined:
+                                        backend.try_log('ai', f'[Codex] {joined}', level=20, ai_text=joined)
+            except Exception:
+                pass
+            time.sleep(0.8)
+    threading.Thread(target=_loop, daemon=True).start()
+
 
 def send(msg: dict[str, Any]):
     sys.stdout.write(json.dumps(msg) + '\n')
@@ -251,6 +315,7 @@ def send(msg: dict[str, Any]):
 
 def main():
     backend = Backend()
+    _start_codex_rollout_tailer(backend)
     for raw in sys.stdin:
         if not raw.strip():
             continue
@@ -283,6 +348,8 @@ def main():
                     xyz=args.get('xyz'),
                     target_class=str(args.get('target_class', 'any')),
                 )
+                rag_hdr = text.splitlines()[0] if text else ''
+                backend.try_log('rag', f'RAG({args.get("category", "all")}) "{str(args.get("query", ""))[:60]}" -> {rag_hdr[:140]}', level=20, rag=rag_hdr)
                 send({'jsonrpc': '2.0', 'id': req_id, 'result': {'content': [{'type': 'text', 'text': text}], 'isError': False}})
                 continue
             resp = backend.call({'op': name, **args})

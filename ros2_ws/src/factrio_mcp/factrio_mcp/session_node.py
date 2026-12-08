@@ -47,10 +47,12 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
+from rcl_interfaces.msg import Log as RosLog
 from sensor_msgs.msg import CameraInfo, Image, JointState, LaserScan
 from std_msgs.msg import String as RosString
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
+from visualization_msgs.msg import Marker, MarkerArray
 
 BASE_FRAME = 'base_footprint'
 ARM_JOINTS = ['joint1', 'joint2', 'joint3', 'joint4']
@@ -435,6 +437,13 @@ class FreeRobot(Node):
         self.trash_pub = self.create_publisher(TrashTargets, '/trash_search_node/targets', latched_qos) if TrashTargets is not None else None
         self.bin_pub = self.create_publisher(TrashTargets, '/mission/bin_marks', latched_qos) if TrashTargets is not None else None
         self.goal_checker_pub = self.create_publisher(RosString, '/goal_checker_selector', latched_qos)
+        self.codex_log_pub = self.create_publisher(RosLog, '/astra/codex_log', 50)
+        self.codex_state_pub = self.create_publisher(RosString, '/astra/codex_latest', latched_qos)
+        self.marker_pub = self.create_publisher(MarkerArray, '/astra/mission_markers', latched_qos)
+        self._codex_turn = 0
+        self._last_codex_ai = ''
+        self._last_rag = ''
+        self._last_measure_map = None
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
@@ -466,6 +475,131 @@ class FreeRobot(Node):
             self.bin_memory = {}
         if self.bin_memory:
             self._publish_bin_marks()
+        self._publish_mission_markers()
+        self._publish_codex_log('session', 'Astra MCP session started — live Codex & mission telemetry ready')
+
+    def _publish_codex_log(self, source: str, message: str, level: int = 20):
+        try:
+            msg = RosLog()
+            msg.stamp = self.get_clock().now().to_msg()
+            msg.level = int(level)
+            msg.name = f'codex.{source}'
+            msg.msg = str(message)[:1200]
+            self.codex_log_pub.publish(msg)
+        except Exception:
+            pass
+
+    def _publish_mission_markers(self):
+        try:
+            ma = MarkerArray()
+            now = self.get_clock().now().to_msg()
+            bin_colors = {
+                30: (0.0, 0.96, 0.83, 0.90),   # CAN: neon cyan
+                31: (0.35, 0.65, 1.0, 0.90),   # PET: electric blue
+                32: (1.0, 0.82, 0.40, 0.90),   # PAPER: warm amber
+            }
+            mid = 1
+            for tid, b in sorted(self.bin_memory.items()):
+                mx, my = float(b['map_xy'][0]), float(b['map_xy'][1])
+                r, g, bl, a = bin_colors.get(int(tid), (0.8, 0.8, 0.8, 0.9))
+                m = Marker()
+                m.header.frame_id = 'map'
+                m.header.stamp = now
+                m.ns = 'bins'
+                m.id = mid; mid += 1
+                m.type = Marker.CUBE
+                m.action = Marker.ADD
+                m.pose.position.x, m.pose.position.y, m.pose.position.z = mx, my, 0.08
+                m.pose.orientation.w = 1.0
+                m.scale.x, m.scale.y, m.scale.z = 0.195, 0.14, 0.16
+                m.color.r, m.color.g, m.color.b, m.color.a = r, g, bl, 0.55
+                ma.markers.append(m)
+
+                t = Marker()
+                t.header.frame_id = 'map'
+                t.header.stamp = now
+                t.ns = 'bin_labels'
+                t.id = mid; mid += 1
+                t.type = Marker.TEXT_VIEW_FACING
+                t.action = Marker.ADD
+                t.pose.position.x, t.pose.position.y, t.pose.position.z = mx, my, 0.28
+                t.pose.orientation.w = 1.0
+                t.scale.z = 0.09
+                t.color.r, t.color.g, t.color.b, t.color.a = r, g, bl, 1.0
+                t.text = f'{TAG_KINDS.get(int(tid), "?").upper()} #{tid}'
+                ma.markers.append(t)
+
+            for kind, it in sorted(self.item_memory.items()):
+                mx, my = float(it['map_xy'][0]), float(it['map_xy'][1])
+                picked = it.get('status') == 'picked'
+                r, g, bl, a = (0.25, 0.73, 0.31, 0.45) if picked else (0.97, 0.47, 0.73, 0.95)
+                m = Marker()
+                m.header.frame_id = 'map'
+                m.header.stamp = now
+                m.ns = 'items'
+                m.id = mid; mid += 1
+                m.type = Marker.SPHERE
+                m.action = Marker.ADD
+                m.pose.position.x, m.pose.position.y, m.pose.position.z = mx, my, 0.05
+                m.pose.orientation.w = 1.0
+                m.scale.x = m.scale.y = m.scale.z = 0.075
+                m.color.r, m.color.g, m.color.b, m.color.a = r, g, bl, a
+                ma.markers.append(m)
+
+                t = Marker()
+                t.header.frame_id = 'map'
+                t.header.stamp = now
+                t.ns = 'item_labels'
+                t.id = mid; mid += 1
+                t.type = Marker.TEXT_VIEW_FACING
+                t.action = Marker.ADD
+                t.pose.position.x, t.pose.position.y, t.pose.position.z = mx, my, 0.16
+                t.pose.orientation.w = 1.0
+                t.scale.z = 0.075
+                t.color.r, t.color.g, t.color.b, t.color.a = r, g, bl, 1.0
+                t.text = f'{kind.upper()} ({"OK" if picked else "TODO"})'
+                ma.markers.append(t)
+
+            if self._last_measure_map is not None:
+                mx, my, mz = self._last_measure_map
+                m = Marker()
+                m.header.frame_id = 'map'
+                m.header.stamp = now
+                m.ns = 'measure_target'
+                m.id = 999
+                m.type = Marker.SPHERE
+                m.action = Marker.ADD
+                m.pose.position.x, m.pose.position.y, m.pose.position.z = mx, my, max(0.02, mz)
+                m.pose.orientation.w = 1.0
+                m.scale.x = m.scale.y = m.scale.z = 0.045
+                m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.95, 0.20, 1.0
+                ma.markers.append(m)
+
+            self.marker_pub.publish(ma)
+        except Exception:
+            pass
+
+    def _publish_codex_state(self, last_tool: str = '', last_ok=None, last_msg: str = '', extra: dict | None = None):
+        try:
+            payload = {
+                'turn': self._codex_turn,
+                'last_tool': last_tool,
+                'last_ok': last_ok,
+                'last_msg': str(last_msg)[:240],
+                'holding': bool(self._holding_item),
+                'last_rag': self._last_rag[:200],
+                'latest_ai_text': self._last_codex_ai[:400],
+                'known_items': {k: v.get('status') for k, v in self.item_memory.items()},
+                'known_bins': sorted(int(k) for k in self.bin_memory.keys()),
+            }
+            if extra:
+                payload.update(extra)
+            s = RosString()
+            s.data = json.dumps(payload, ensure_ascii=False)
+            self.codex_state_pub.publish(s)
+            self._publish_mission_markers()
+        except Exception:
+            pass
 
     def _set_cam(self, cam, key, msg):
         with self.lock:
@@ -2813,6 +2947,41 @@ class FreeRobot(Node):
 
     def dispatch(self, req: dict):
         op = req.get('op')
+        if op == 'codex_log':
+            src = str(req.get('source', 'ai'))
+            msg = str(req.get('msg', ''))
+            lvl = int(req.get('level', 20))
+            if req.get('ai_text'):
+                self._last_codex_ai = str(req['ai_text'])
+            if req.get('rag'):
+                self._last_rag = str(req['rag'])
+            if msg:
+                self._publish_codex_log(src, msg, level=lvl)
+            self._publish_codex_state(last_tool=src, last_ok=True, last_msg=msg[:160])
+            return {'ok': True, 'message': 'logged', 'images': [], 'state': {}}
+
+        self._codex_turn += 1
+        arg_preview = {k: v for k, v in req.items() if k != 'op'}
+        if op != 'observe':
+            self._publish_codex_log('tool', f'#{self._codex_turn} CALL {op}({json.dumps(arg_preview, ensure_ascii=False)[:180]})', level=20)
+        res = self._dispatch_inner(op, req)
+        ok = res.get('ok')
+        msg = str(res.get('message', ''))
+        st = res.get('state') if isinstance(res.get('state'), dict) else {}
+        if op == 'measure_pixel' and 'point_map' in st:
+            pm = st['point_map']
+            self._last_measure_map = (float(pm[0]), float(pm[1]), float(pm[2]))
+        lvl = 20 if ok else 30
+        if op != 'observe' or not ok:
+            extra_txt = f' p_base={st["point_base_footprint"]}' if 'point_base_footprint' in st else ''
+            self._publish_codex_log('tool', f'#{self._codex_turn} {"OK" if ok else "ERR"} {op}: {msg[:200]}{extra_txt}', level=lvl)
+        extra_state = {}
+        if 'throw_result' in st:
+            extra_state['throw_result'] = st['throw_result']
+        self._publish_codex_state(last_tool=str(op), last_ok=ok, last_msg=msg, extra=extra_state or None)
+        return res
+
+    def _dispatch_inner(self, op, req: dict):
         if op == 'observe':
             return self.observe()
         if op == 'measure_pixel':
