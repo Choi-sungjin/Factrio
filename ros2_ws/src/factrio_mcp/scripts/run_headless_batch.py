@@ -319,7 +319,7 @@ def main():
     ap.add_argument('--root', type=Path, default=Path('/home/pa12/Documents/AstraV2'))
     ap.add_argument('--seeds', type=int, nargs='+', default=[101, 202, 303])
     ap.add_argument('--trial-timeout', type=int, default=360)
-    ap.add_argument('--model', default='gpt-6-luna')
+    ap.add_argument('--model', default='gpt-6.1-terra')
     ap.add_argument('--effort', default='medium')
     ap.add_argument('--container', default='astrav2-experiment')
     args = ap.parse_args()
