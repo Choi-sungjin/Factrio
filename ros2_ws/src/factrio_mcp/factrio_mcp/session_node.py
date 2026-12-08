@@ -2739,62 +2739,109 @@ class FreeRobot(Node):
         )
         return res
 
-    def toss_item(self, power: float = 0.8, yaw: float = 0.0, release_ratio: float = 0.52):
-        """Experimental underhand toss (low-to-high forward arc) with synchronized gripper release on Pi."""
+    def toss_item(
+        self,
+        q1_aim: float = 0.0,
+        q2_wind: float = -1.38,
+        q3_wind: float = -0.35,
+        q4_wind: float = -0.75,
+        q2_end: float = 0.55,
+        q3_end: float = -0.25,
+        q4_end: float = 0.55,
+        t_swing: float = 0.27,
+        q2_release_rad: float | None = -0.95,
+        whip_exp: float = 1.25,
+        whip_delay: float = 0.10,
+        release_ratio: float | None = None,
+    ):
+        """Parabolic overhead whip throw (feat/throw-parabolic-v3) with AI-computed parameters & Pi-synced gripper release."""
         if not self.arm_client.wait_for_server(timeout_sec=5.0) or not self.gripper_client.wait_for_server(timeout_sec=5.0):
             return {'ok': False, 'message': 'arm_controller or gripper_controller unavailable', 'images': [], 'state': {}}
-        power = max(0.3, min(1.0, float(power)))
-        yaw = max(-1.2, min(1.2, float(yaw)))
-        release_ratio = max(0.30, min(0.75, float(release_ratio)))
 
-        q_windup = [yaw, -0.35, 0.95, 0.25]
-        q_mid    = [yaw,  0.10, 0.25, -0.15]
-        q_rel    = [yaw,  0.25, -0.25, -0.45]
-        q_follow = [yaw,  0.15, -0.55, -0.55]
+        def _clamp_q(q):
+            return [max(JOINT_LOWER[i] + 0.02, min(JOINT_UPPER[i] - 0.02, float(q[i]))) for i in range(4)]
 
-        # 1. Move smoothly to low-front windup pose (clear of chassis/LiDAR/floor)
-        ok_w, msg_w = self._send_smooth_arm(q_windup, duration=0.65, steps=12)
+        def _quintic(t: float) -> float:
+            t = min(max(t, 0.0), 1.0)
+            return t * t * t * (10.0 + t * (-15.0 + 6.0 * t))
+
+        def _whip_interp(frac: float, w_exp: float, w_delay: float) -> tuple[float, float]:
+            f = min(max(frac, 0.0), 1.0)
+            u_sh = math.sin(0.5 * math.pi * (f ** 0.85))
+            fd = min(max((f - w_delay) / max(0.22, 1.0 - w_delay), 0.0), 1.0)
+            u_dist = _quintic(fd ** w_exp)
+            return u_sh, u_dist
+
+        q1_aim = max(-2.65, min(2.65, float(q1_aim)))
+        qw = _clamp_q([q1_aim, q2_wind, q3_wind, q4_wind])
+        qe = _clamp_q([q1_aim, q2_end, q3_end, q4_end])
+        t_swing = max(0.16, min(0.60, float(t_swing)))
+        whip_exp = max(0.80, min(2.20, float(whip_exp)))
+        whip_delay = max(0.0, min(0.45, float(whip_delay)))
+
+        # Compute exact Pi-local release time t_rel from q2_release_rad (closed-form inverse of u_sh) or release_ratio
+        if release_ratio is not None:
+            f_rel = max(0.10, min(0.95, float(release_ratio)))
+            q2_rel_eff = qw[1] + (qe[1] - qw[1]) * math.sin(0.5 * math.pi * (f_rel ** 0.85))
+        else:
+            q2_rel_eff = float(q2_release_rad if q2_release_rad is not None else -0.95)
+            dq2 = qe[1] - qw[1]
+            if abs(dq2) > 0.05:
+                u_rel = max(0.05, min(0.96, (q2_rel_eff - qw[1]) / dq2))
+                f_rel = (math.asin(u_rel) / (0.5 * math.pi)) ** (1.0 / 0.85)
+            else:
+                f_rel = 0.55
+        t_rel = max(0.04, t_swing * f_rel)
+        t_open = t_rel + 0.055
+
+        # 1. Smoothly move to overhead windup pose & settle
+        ok_w, msg_w = self._send_smooth_arm(qw, duration=0.65, steps=14)
         if not ok_w:
             res = self.observe(wait_sec=0.8)
             res['ok'] = False
             res['message'] = f'toss_item windup failed: {msg_w}'
             return res
-        time.sleep(0.12)
+        time.sleep(0.10)
 
-        # 2. Build brisk low-to-high underhand swing trajectory
-        dur = max(0.36, 0.72 - 0.32 * power)
+        # 2. Build 20-point proximal-lead + distal-delayed parabolic whip trajectory + hold
         arm_goal = FollowJointTrajectory.Goal()
         arm_goal.trajectory.joint_names = ARM_JOINTS
-        wps = [(0.35 * dur, q_mid), (0.68 * dur, q_rel), (dur, q_follow)]
+        n_sw_pts = 20
+        eps_df = 1e-3
         pts = []
-        for idx, (t, q) in enumerate(wps):
+        for k_pt in range(1, n_sw_pts + 1):
+            s_f = k_pt / float(n_sw_pts)
+            u_sh, u_dist = _whip_interp(s_f, whip_exp, whip_delay)
+            u_sh2, u_dist2 = _whip_interp(min(1.0, s_f + eps_df), whip_exp, whip_delay)
+            du_sh = (u_sh2 - u_sh) / (eps_df * t_swing)
+            du_dist = (u_dist2 - u_dist) / (eps_df * t_swing)
+            us = [u_sh, u_sh, u_dist, u_dist]
+            dus = [du_sh, du_sh, du_dist, du_dist]
             pt = JointTrajectoryPoint()
-            pt.positions = q
-            if idx < len(wps) - 1:
-                t_prev = 0.0 if idx == 0 else wps[idx - 1][0]
-                q_prev = q_windup if idx == 0 else wps[idx - 1][1]
-                t_next, q_next = wps[idx + 1]
-                dt = max(0.05, t_next - t_prev)
-                pt.velocities = [(q_next[k] - q_prev[k]) / dt for k in range(4)]
-            else:
-                pt.velocities = [0.0] * 4
-            pt.time_from_start = BuiltinDuration(sec=int(t), nanosec=int((t - int(t)) * 1e9))
+            pt.positions = [float(qw[j] + (qe[j] - qw[j]) * us[j]) for j in range(4)]
+            pt.velocities = [0.0] * 4 if k_pt == n_sw_pts else [float((qe[j] - qw[j]) * dus[j]) for j in range(4)]
+            dur_pt = s_f * t_swing
+            pt.time_from_start = BuiltinDuration(sec=int(dur_pt), nanosec=int((dur_pt % 1.0) * 1e9))
             pts.append(pt)
+        pt_hold = JointTrajectoryPoint()
+        pt_hold.positions = [float(x) for x in qe]
+        pt_hold.velocities = [0.0] * 4
+        dur_hold = max(0.55, t_swing + 0.25)
+        pt_hold.time_from_start = BuiltinDuration(sec=int(dur_hold), nanosec=int((dur_hold % 1.0) * 1e9))
+        pts.append(pt_hold)
         arm_goal.trajectory.points = pts
 
-        # 3. Schedule synchronized gripper release on Pi timer (minimizes Wi-Fi jitter)
+        # 3. Synchronized Pi-local gripper snap-open trajectory (zero Wi-Fi jitter)
         with self.lock:
             cur_g = float(self.joints.get(GRIPPER_JOINT, -0.005))
-        t_rel = max(0.08, dur * release_ratio)
-        t_open = t_rel + 0.08
         grip_goal = FollowJointTrajectory.Goal()
         grip_goal.trajectory.joint_names = [GRIPPER_JOINT]
         gp1 = JointTrajectoryPoint()
         gp1.positions = [cur_g]
-        gp1.time_from_start = BuiltinDuration(sec=int(t_rel), nanosec=int((t_rel - int(t_rel)) * 1e9))
+        gp1.time_from_start = BuiltinDuration(sec=int(t_rel), nanosec=int((t_rel % 1.0) * 1e9))
         gp2 = JointTrajectoryPoint()
         gp2.positions = [0.0192]
-        gp2.time_from_start = BuiltinDuration(sec=int(t_open), nanosec=int((t_open - int(t_open)) * 1e9))
+        gp2.time_from_start = BuiltinDuration(sec=int(t_open), nanosec=int((t_open % 1.0) * 1e9))
         grip_goal.trajectory.points = [gp1, gp2]
 
         # Fire arm & gripper trajectories back-to-back
@@ -2802,16 +2849,33 @@ class FreeRobot(Node):
         grip_f = self.gripper_client.send_goal_async(grip_goal)
         arm_gh = wait_future(arm_f, 3.0)
         grip_gh = wait_future(grip_f, 3.0)
-        arm_res = wait_future(arm_gh.get_result_async(), dur + 4.0) if (arm_gh and arm_gh.accepted) else None
+        arm_res = wait_future(arm_gh.get_result_async(), dur_hold + 4.0) if (arm_gh and arm_gh.accepted) else None
         if grip_gh and grip_gh.accepted:
             wait_future(grip_gh.get_result_async(), t_open + 3.0)
-        time.sleep(0.25)
+        self._holding_item = None
+
+        # Wait for parabolic flight & bin landing settle, then stow smoothly
+        time.sleep(0.55)
         self._send_smooth_arm([0.0, -0.747, 0.648, 0.099], duration=0.70, steps=12)
         self._wait_fresh_wrist(timeout=1.8, settle_s=0.35)
         res = self.observe(wait_sec=1.0)
         ok = arm_res is not None and int(arm_res.status) == 4
         res['ok'] = ok
-        res['message'] = f'toss_item(power={power:.2f}, yaw={yaw:.2f}, release_ratio={release_ratio:.2f}, dur={dur:.2f}s, t_rel={t_rel:.2f}s) ok={ok}'
+        res['state']['throw_result'] = {
+            'q1_aim': round(q1_aim, 4),
+            'qw': [round(v, 4) for v in qw],
+            'qe': [round(v, 4) for v in qe],
+            't_swing_s': round(t_swing, 4),
+            'whip_exp': round(whip_exp, 3),
+            'whip_delay': round(whip_delay, 3),
+            'q2_release_rad': round(q2_rel_eff, 4),
+            'release_ratio': round(f_rel, 4),
+            't_rel_s': round(t_rel, 4),
+        }
+        res['message'] = (
+            f'toss_item(q1={q1_aim:+.2f}, t_swing={t_swing:.3f}s, q2_rel={q2_rel_eff:+.2f}, '
+            f't_rel={t_rel:.3f}s, exp={whip_exp:.2f}, delay={whip_delay:.2f}) ok={ok}'
+        )
         return res
 
     def dispatch(self, req: dict):
@@ -2837,9 +2901,18 @@ class FreeRobot(Node):
             )
         if op == 'toss_item':
             return self.toss_item(
-                power=float(req.get('power', 0.8)),
-                yaw=float(req.get('yaw', 0.0)),
-                release_ratio=float(req.get('release_ratio', 0.52)),
+                q1_aim=float(req.get('q1_aim', req.get('yaw', 0.0))),
+                q2_wind=float(req.get('q2_wind', -1.38)),
+                q3_wind=float(req.get('q3_wind', -0.35)),
+                q4_wind=float(req.get('q4_wind', -0.75)),
+                q2_end=float(req.get('q2_end', 0.55)),
+                q3_end=float(req.get('q3_end', -0.25)),
+                q4_end=float(req.get('q4_end', 0.55)),
+                t_swing=float(req.get('t_swing', 0.27)),
+                q2_release_rad=req.get('q2_release_rad', -0.95),
+                whip_exp=float(req.get('whip_exp', 1.25)),
+                whip_delay=float(req.get('whip_delay', 0.10)),
+                release_ratio=req.get('release_ratio'),
             )
         if op == 'move_base':
             return self.move_base(

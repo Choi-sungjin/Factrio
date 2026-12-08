@@ -79,6 +79,7 @@ SYNONYMS = (
     ("adjust", "reorient", "push", "nudge", "carpet", "friction", "수정", "밀기", "카펫", "마찰", "속도"),
     ("obstacle", "box", "brown", "avoid", "detour", "장애물", "박스", "갈색", "회피", "우회"),
     ("trajectory", "arc", "curobo", "sag", "궤적", "호", "처짐", "보정"),
+    ("throw", "toss", "toss_item", "parabolic", "whip", "던지기", "투척", "포물선", "채찍"),
 )
 
 
