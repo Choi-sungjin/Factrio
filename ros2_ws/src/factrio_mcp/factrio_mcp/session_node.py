@@ -1015,25 +1015,27 @@ class FreeRobot(Node):
         ang_arm = math.atan2(dy, dx)
         if r_arm < 0.14 or r_arm > 0.72 or abs(ang_arm) > 2.65:
             return None
-        # Clamp radial distance onto max-reach overhead ring (r_arm <= 0.372 m -> x <= 0.28 m at y=0) while aiming at exact bin center
-        max_drop_r = 0.372
-        r_drop = min(r_arm, max_drop_r)
-        tx_d = BASE_X + r_drop * math.cos(ang_arm)
-        ty_d = r_drop * math.sin(ang_arm)
-        within_opening = (r_arm - r_drop) <= 0.085
-        for cand_z, cand_p in ((0.27, -0.10), (0.28, 0.0), (0.25, 0.05)):
-            q_d, p_d = solve_arm_auto_pitch(tx_d, ty_d, cand_z, cand_p)
-            if q_d is not None:
-                return {
-                    'x': round(tx_d, 3),
-                    'y': round(ty_d, 3),
-                    'z': round(cand_z, 3),
-                    'pitch': round(p_d, 3),
-                    'bin_center_base': [round(cx, 3), round(cy, 3)],
-                    'ik_reachable': True,
-                    'within_bin_opening': within_opening,
-                    'source': src,
-                }
+        # Clamp radial distance onto max-reach overhead ring while aiming at exact bin center; step back 1cm if right at IK boundary
+        max_drop_r = 0.365
+        base_r = min(r_arm, max_drop_r)
+        for shrink in (0.0, 0.012, 0.025):
+            r_drop = max(0.16, base_r - shrink)
+            tx_d = BASE_X + r_drop * math.cos(ang_arm)
+            ty_d = r_drop * math.sin(ang_arm)
+            within_opening = (r_arm - r_drop) <= 0.095
+            for cand_z, cand_p in ((0.27, -0.10), (0.28, 0.0), (0.25, 0.05)):
+                q_d, p_d = solve_arm_auto_pitch(tx_d, ty_d, cand_z, cand_p)
+                if q_d is not None:
+                    return {
+                        'x': round(tx_d, 3),
+                        'y': round(ty_d, 3),
+                        'z': round(cand_z, 3),
+                        'pitch': round(p_d, 3),
+                        'bin_center_base': [round(cx, 3), round(cy, 3)],
+                        'ik_reachable': True,
+                        'within_bin_opening': within_opening,
+                        'source': src,
+                    }
         return None
 
     def _known_bins_summary(self):
