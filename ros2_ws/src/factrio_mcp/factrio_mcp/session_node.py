@@ -1672,6 +1672,7 @@ class FreeRobot(Node):
                 'known_items': self._known_items_summary(),
                 'known_obstacles': obstacles,
                 'costmap': cm_summary,
+                'bin_disposal_mode': self.bin_disposal_mode,
                 'image_timestamps': img_ts,
                 'sync_quality': {
                     'stationary_s': round(max(0.0, time.monotonic() - self.last_motion_t), 2),
