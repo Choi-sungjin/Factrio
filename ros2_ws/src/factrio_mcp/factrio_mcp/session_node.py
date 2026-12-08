@@ -1703,67 +1703,127 @@ class FreeRobot(Node):
             },
         }
 
-    def measure_pixel(self, u: float, v: float, camera: str = 'wrist', label: str | None = None):
-        if camera not in CAMERAS:
-            return {'ok': False, 'message': f'unknown camera {camera}'}
-        with self.lock:
-            rgb_msg = self.cams[camera]['rgb']
-            dep_msg = self.cams[camera]['depth']
-            info_msg = self.cams[camera]['depth_info'] or self.cams[camera]['rgb_info']
-        if dep_msg is None or info_msg is None:
-            return {'ok': False, 'message': f'{camera} depth/camera_info not ready'}
-        depth = decode_depth_m(dep_msg)
+    def _sample_depth_point(self, depth: np.ndarray, info_msg, tf_base, tf_map, u: float, v: float):
         h, w = depth.shape
         px = min(w - 1, max(0, int(round(u * (w - 1)))))
         py = min(h - 1, max(0, int(round(v * (h - 1)))))
-        win = depth[max(0, py - 4):py + 5, max(0, px - 4):px + 5]
+        # Tight +-2px (5x5) core median avoids bleeding into floor when clicking near thin object edges
+        win = depth[max(0, py - 2):py + 3, max(0, px - 2):px + 3]
         valid = win[np.isfinite(win) & (win > 0.05) & (win < 4.0)]
         eff_u, eff_v = u, v
         if valid.size == 0:
-            win = depth[max(0, py - 10):py + 11, max(0, px - 10):px + 11]
+            win = depth[max(0, py - 6):py + 7, max(0, px - 6):px + 7]
             valid = win[np.isfinite(win) & (win > 0.05) & (win < 4.0)]
         if valid.size == 0:
-            # Near-field / transparent bottle fallback: find closest valid foreground pixel within +-22 px
-            y0, y1 = max(0, py - 22), min(h, py + 23)
-            x0, x1 = max(0, px - 22), min(w, px + 23)
+            y0, y1 = max(0, py - 16), min(h, py + 17)
+            x0, x1 = max(0, px - 16), min(w, px + 17)
             sub = depth[y0:y1, x0:x1]
             vm = np.isfinite(sub) & (sub > 0.05) & (sub < 1.8)
             if np.any(vm):
                 sy, sx = np.nonzero(vm)
                 gy, gx = sy + y0, sx + x0
                 dists = (gx - px) ** 2 + (gy - py) ** 2
-                # Prefer foreground depth near the clicked point (reject distant wall behind transparent bottle)
                 z_fg = float(np.percentile(sub[vm], 20))
                 fg_mask = sub[sy, sx] <= z_fg + 0.12
                 cand_idx = np.nonzero(fg_mask)[0] if np.any(fg_mask) else np.arange(len(dists))
                 best = cand_idx[int(np.argmin(dists[cand_idx]))]
                 bpx, bpy = int(gx[best]), int(gy[best])
-                bwin = depth[max(0, bpy - 3):bpy + 4, max(0, bpx - 3):bpx + 4]
+                bwin = depth[max(0, bpy - 2):bpy + 3, max(0, bpx - 2):bpx + 3]
                 valid = bwin[np.isfinite(bwin) & (bwin > 0.05) & (bwin < 1.8)]
                 eff_u = bpx / float(max(1, w - 1))
                 eff_v = bpy / float(max(1, h - 1))
         if valid.size == 0:
-            return {'ok': False, 'message': f'no valid depth around ({u:.3f}, {v:.3f}) — object may be closer than D435 min depth (0.18m) or transparent; back up 0.10m with move_base(distance=-0.10) and re-measure on opaque cap/label'}
+            return None
         z = float(np.median(valid))
         k = np.array(info_msg.k, dtype=float).reshape(3, 3)
         xc = (eff_u * (w - 1) - k[0, 2]) / k[0, 0] * z
         yc = (eff_v * (h - 1) - k[1, 2]) / k[1, 1] * z
         p_cam = np.array([xc, yc, z, 1.0])
-        out = {'u': round(u, 4), 'v': round(v, 4), 'depth_m': round(z, 4), 'point_camera': [round(c, 4) for c in p_cam[:3]]}
+        res = {'u': round(u, 4), 'v': round(v, 4), 'depth_m': round(z, 4), 'point_camera': [round(float(c), 4) for c in p_cam[:3]]}
+        if tf_base is not None:
+            p = tf_base @ p_cam
+            res[f'point_{BASE_FRAME}'] = [round(float(c), 4) for c in p[:3]]
+        if tf_map is not None:
+            pm = tf_map @ p_cam
+            res['point_map'] = [round(float(c), 4) for c in pm[:3]]
+        return res
+
+    def measure_pixel(self, u: float, v: float, camera: str = 'wrist', label: str | None = None, points: list | None = None):
+        if camera not in CAMERAS:
+            return {'ok': False, 'message': f'unknown camera {camera}'}
+        with self.lock:
+            dep_msg = self.cams[camera]['depth']
+            info_msg = self.cams[camera]['depth_info'] or self.cams[camera]['rgb_info']
+        if dep_msg is None or info_msg is None:
+            return {'ok': False, 'message': f'{camera} depth/camera_info not ready'}
+        depth = decode_depth_m(dep_msg)
         tf_base = None
+        tf_base_err = None
         try:
             tf = self.buf.lookup_transform(BASE_FRAME, dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.5))
             tf_base = tf_to_matrix(tf)
-            p = tf_base @ p_cam
-            out[f'point_{BASE_FRAME}'] = [round(float(c), 4) for c in p[:3]]
         except Exception as e:
-            out[f'point_{BASE_FRAME}_error'] = str(e)
+            tf_base_err = str(e)
+        tf_map = None
         try:
-            tf_map = self.buf.lookup_transform('map', dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.15))
-            pm = tf_to_matrix(tf_map) @ p_cam
-            out['point_map'] = [round(float(c), 4) for c in pm[:3]]
+            tfm = self.buf.lookup_transform('map', dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.15))
+            tf_map = tf_to_matrix(tfm)
         except Exception:
             pass
+
+        out = self._sample_depth_point(depth, info_msg, tf_base, tf_map, float(u), float(v))
+        if out is None:
+            return {'ok': False, 'message': f'no valid depth around ({u:.3f}, {v:.3f}) — object may be closer than D435 min depth (0.18m) or transparent; use move_arm(preset="look_down") or back up 0.10m and re-measure on opaque cap/label'}
+        if tf_base_err is not None:
+            out[f'point_{BASE_FRAME}_error'] = tf_base_err
+
+        # Pure multi-point 3D geometry on AI-chosen pixels (zero heuristic clustering)
+        if points and isinstance(points, list) and tf_base is not None:
+            pts_out = []
+            pts_bf = []
+            if 'point_base_footprint' in out:
+                pts_bf.append(out['point_base_footprint'])
+            for item in points[:6]:
+                if not isinstance(item, dict) or 'u' not in item or 'v' not in item:
+                    continue
+                pu, pv = float(item['u']), float(item['v'])
+                sp = self._sample_depth_point(depth, info_msg, tf_base, tf_map, pu, pv)
+                if sp is not None:
+                    pts_out.append(sp)
+                    if 'point_base_footprint' in sp:
+                        pts_bf.append(sp['point_base_footprint'])
+            out['extra_points'] = pts_out
+            if len(pts_bf) >= 2:
+                arr = np.asarray(pts_bf, dtype=float)
+                mid = arr.mean(axis=0)
+                az = math.atan2(float(mid[1]), float(mid[0]) - BASE_X)
+                ca, sa = math.cos(az), math.sin(az)
+                rel = arr - mid
+                along = rel[:, 0] * ca + rel[:, 1] * sa
+                across = -rel[:, 0] * sa + rel[:, 1] * ca
+                span_along_mm = float(along.max() - along.min()) * 1000.0
+                span_across_mm = float(across.max() - across.min()) * 1000.0
+                span_z_mm = float(arr[:, 2].max() - arr[:, 2].min()) * 1000.0
+                best_d, best_yaw = 0.0, 0.0
+                for i in range(len(arr)):
+                    for j in range(i + 1, len(arr)):
+                        dx, dy = float(arr[j, 0] - arr[i, 0]), float(arr[j, 1] - arr[i, 1])
+                        d_ij = math.hypot(dx, dy)
+                        if d_ij > best_d:
+                            best_d = d_ij
+                            best_yaw = math.degrees(math.atan2(dy, dx))
+                out['geometry'] = {
+                    'num_points': int(len(arr)),
+                    'midpoint_base_footprint': [round(float(mid[0]), 4), round(float(mid[1]), 4), round(float(mid[2]), 4)],
+                    'max_z_m': round(float(arr[:, 2].max()), 4),
+                    'min_z_m': round(float(arr[:, 2].min()), 4),
+                    'span_xy_mm': round(best_d * 1000.0, 1),
+                    'span_along_mm': round(span_along_mm, 1),
+                    'span_across_jaw_mm': round(span_across_mm, 1),
+                    'span_z_mm': round(span_z_mm, 1),
+                    'axis_yaw_base_deg': round(best_yaw, 1),
+                    'jaw_fit_68mm': span_across_mm <= 68.0,
+                }
 
         # Lightweight single-point floor trash mark for Nav2 TrashMarkLayer avoidance
         if tf_base is not None and 'point_base_footprint' in out:
@@ -2861,7 +2921,9 @@ class FreeRobot(Node):
         whip_exp: float = 1.25,
         whip_delay: float = 0.10,
         release_ratio: float | None = None,
-        grip_lead_s: float = -0.012,
+        grip_lead_s: float = 0.045,
+        dxl_vel_unit: float | None = None,
+        dxl_acc_unit: float | None = None,
     ):
         """Parabolic overhead whip throw (feat/throw-parabolic-v3) with AI-computed parameters & Pi-synced gripper release."""
         if not self.arm_client.wait_for_server(timeout_sec=5.0) or not self.gripper_client.wait_for_server(timeout_sec=5.0):
@@ -2888,11 +2950,14 @@ class FreeRobot(Node):
         whip_exp = max(0.80, min(2.20, float(whip_exp)))
         whip_delay = max(0.0, min(0.45, float(whip_delay)))
 
-        # Compute release time t_rel:
-        # Default ('jacobian_vertical'): scan Jacobian velocity [v_r, v_z] = J(q)*qd along the whip trajectory
-        # and release at the exact zenith where the arm is perpendicular (90 deg) to the horizontal plane (v_z -> 0, v_r > 0)!
-        release_mode = 'jacobian_vertical'
-        jac_info = {}
+        # Compute release time t_rel using REAL Dynamixel XL430 arm profile velocity/acceleration dynamics!
+        # Default Pi profile: dxl_vel_unit=145 (3.48 rad/s), dxl_acc_unit=38 (14.2 rad/s^2)
+        dxl_v_u = float(dxl_vel_unit if dxl_vel_unit is not None else os.environ.get('ASTRA_DXL_ARM_VEL', '145'))
+        dxl_a_u = float(dxl_acc_unit if dxl_acc_unit is not None else os.environ.get('ASTRA_DXL_ARM_ACC', '38'))
+        vmax = max(1.0, dxl_v_u * 0.02398)
+        amax = max(4.0, dxl_a_u * 0.3745)
+        release_mode = 'dxl_jacobian_vertical'
+        jac_info = {'dxl_vel_unit': round(dxl_v_u, 1), 'dxl_acc_unit': round(dxl_a_u, 1)}
         if release_ratio is not None:
             release_mode = 'release_ratio'
             f_rel = max(0.05, min(0.95, float(release_ratio)))
@@ -2900,58 +2965,64 @@ class FreeRobot(Node):
             q2_rel_eff = qw[1] + (qe[1] - qw[1]) * u_sh_r
             t_rel = max(0.02, t_swing * f_rel)
         else:
-            best_f = None
-            best_abs_ang = 1e9
+            dt_sim = 0.002
+            q_sim = list(qw)
+            qd_sim = [0.0, 0.0, 0.0, 0.0]
+            t_sim = 0.0
+            best_t = None
+            best_state = None
+            best_abs_deg = 1e9
             prev_vz = None
-            prev_f = None
-            eps_j = 1e-3
-            n_scan = 200
-            for k in range(4, n_scan - 4):
-                sf = k / float(n_scan)
+            prev_t = None
+            while t_sim <= max(0.65, t_swing + 0.35):
+                sf = min(1.0, t_sim / t_swing)
                 us, ud = _whip_interp(sf, whip_exp, whip_delay)
-                us2, ud2 = _whip_interp(min(1.0, sf + eps_j), whip_exp, whip_delay)
-                dus = (us2 - us) / (eps_j * t_swing)
-                dud = (ud2 - ud) / (eps_j * t_swing)
-                qk = [q1_aim, qw[1] + (qe[1] - qw[1]) * us, qw[2] + (qe[2] - qw[2]) * ud, qw[3] + (qe[3] - qw[3]) * ud]
-                qd2, qd3, qd4 = (qe[1] - qw[1]) * dus, (qe[2] - qw[2]) * dud, (qe[3] - qw[3]) * dud
-                (jr2, jr3, jr4), (jz2, jz3, jz4), rk, zk = arm_jacobian_rz(qk)
-                vr = jr2 * qd2 + jr3 * qd3 + jr4 * qd4
-                vz = jz2 * qd2 + jz3 * qd3 + jz4 * qd4
-                if vr > 0.25:
-                    # Exact zero-crossing of vz (+ -> -) = arm perpendicular (90 deg) to horizontal plane!
+                q_des = [q1_aim, qw[1] + (qe[1] - qw[1]) * us, qw[2] + (qe[2] - qw[2]) * ud, qw[3] + (qe[3] - qw[3]) * ud]
+                for j in range(1, 4):
+                    err = q_des[j] - q_sim[j]
+                    qd_cmd = max(-vmax, min(vmax, err * 30.0))
+                    acc = max(-amax, min(amax, (qd_cmd - qd_sim[j]) / dt_sim))
+                    qd_sim[j] += acc * dt_sim
+                    q_sim[j] += qd_sim[j] * dt_sim
+                (jr2, jr3, jr4), (jz2, jz3, jz4), rk, zk = arm_jacobian_rz(q_sim)
+                vr = jr2 * qd_sim[1] + jr3 * qd_sim[2] + jr4 * qd_sim[3]
+                vz = jz2 * qd_sim[1] + jz3 * qd_sim[2] + jz4 * qd_sim[3]
+                arm_deg = math.degrees(math.atan2(zk - SHOULDER_Z, rk))
+                if vr > 0.30 and t_sim >= 0.02:
+                    # Exact real-DXL Jacobian vertical-zenith crossing (arm passes 90 deg perpendicular to horizontal, vz: + -> -)
                     if prev_vz is not None and prev_vz >= 0.0 and vz <= 0.0:
-                        frac_cross = prev_vz / max(1e-9, prev_vz - vz)
-                        best_f = prev_f + frac_cross * (sf - prev_f)
+                        frac_c = prev_vz / max(1e-9, prev_vz - vz)
+                        best_t = prev_t + frac_c * (t_sim - prev_t)
+                        best_state = (q_sim[1], rk, zk, vr, vz, arm_deg)
                         break
-                    ang_abs = abs(math.atan2(vz, vr))
-                    if ang_abs < best_abs_ang:
-                        best_abs_ang = ang_abs
-                        best_f = sf
+                    diff_90 = abs(arm_deg - 90.0)
+                    if diff_90 < best_abs_deg:
+                        best_abs_deg = diff_90
+                        best_t = t_sim
+                        best_state = (q_sim[1], rk, zk, vr, vz, arm_deg)
                 prev_vz = vz
-                prev_f = sf
-            f_rel = float(best_f) if best_f is not None else 0.20
-            us_r, ud_r = _whip_interp(f_rel, whip_exp, whip_delay)
-            us_r2, ud_r2 = _whip_interp(min(1.0, f_rel + eps_j), whip_exp, whip_delay)
-            dus_r = (us_r2 - us_r) / (eps_j * t_swing)
-            dud_r = (ud_r2 - ud_r) / (eps_j * t_swing)
-            q_rel_pt = [q1_aim, qw[1] + (qe[1] - qw[1]) * us_r, qw[2] + (qe[2] - qw[2]) * ud_r, qw[3] + (qe[3] - qw[3]) * ud_r]
-            qd_r = [(qe[1] - qw[1]) * dus_r, (qe[2] - qw[2]) * dud_r, (qe[3] - qw[3]) * dud_r]
-            (jr2, jr3, jr4), (jz2, jz3, jz4), r_r, z_r = arm_jacobian_rz(q_rel_pt)
-            vr_r = jr2 * qd_r[0] + jr3 * qd_r[1] + jr4 * qd_r[2]
-            vz_r = jz2 * qd_r[0] + jz3 * qd_r[1] + jz4 * qd_r[2]
-            q2_rel_eff = q_rel_pt[1]
-            t_rel = max(0.02, t_swing * f_rel)
-            jac_info = {
-                'jac_ee_rz_m': [round(r_r, 4), round(z_r, 4)],
-                'jac_vr_mps': round(vr_r, 3),
-                'jac_vz_mps': round(vz_r, 3),
-                'jac_vel_deg': round(math.degrees(math.atan2(vz_r, vr_r)), 2),
-                'jac_arm_deg': round(math.degrees(math.atan2(z_r - SHOULDER_Z, r_r)), 2),
-            }
+                prev_t = t_sim
+                t_sim += dt_sim
+            t_rel = float(best_t) if best_t is not None else max(0.04, t_swing * 0.5)
+            f_rel = min(1.0, t_rel / max(0.05, t_swing))
+            if best_state is not None:
+                q2_rel_eff, r_r, z_r, vr_r, vz_r, arm_deg_r = best_state
+                g = 9.81
+                disc = vz_r * vz_r + 2.0 * g * max(0.0, z_r - 0.16)
+                pred_x = (BASE_X + r_r) + vr_r * ((vz_r + math.sqrt(disc)) / g) if disc > 0 else (BASE_X + r_r)
+                jac_info.update({
+                    'jac_ee_rz_m': [round(r_r, 4), round(z_r, 4)],
+                    'jac_vr_mps': round(vr_r, 3),
+                    'jac_vz_mps': round(vz_r, 3),
+                    'jac_vel_deg': round(math.degrees(math.atan2(vz_r, vr_r)), 2),
+                    'jac_arm_deg': round(arm_deg_r, 2),
+                    'pred_x_land_m': round(pred_x, 3),
+                })
+            else:
+                q2_rel_eff = qw[1] + 0.5 * (qe[1] - qw[1])
 
         grip_lead_s = max(-0.15, min(0.15, float(grip_lead_s)))
-        # Positive grip_lead_s = open earlier; negative grip_lead_s (default -0.040s = +40ms hold) compensates
-        # real arm XL430 acceleration lag vs 10x faster gripper (accel=200) so jaws clear right at physical 90 deg zenith!
+        # With real-DXL t_rel (~270ms at 145/38, ~155ms at 260/120), subtract fast gripper open time (default +45ms)
         delta_s = t_rel - grip_lead_s
         if delta_s >= 0.0:
             t_rel_cmd = delta_s
@@ -3114,7 +3185,13 @@ class FreeRobot(Node):
         if op == 'observe':
             return self.observe()
         if op == 'measure_pixel':
-            return self.measure_pixel(float(req['u']), float(req['v']), str(req.get('camera', 'wrist')), req.get('label'))
+            return self.measure_pixel(
+                float(req['u']),
+                float(req['v']),
+                str(req.get('camera', 'wrist')),
+                req.get('label'),
+                req.get('points'),
+            )
         if op == 'navigate_to':
             return self.navigate_to(
                 x=float(req['x']),
@@ -3144,7 +3221,9 @@ class FreeRobot(Node):
                 whip_exp=float(req.get('whip_exp', 1.25)),
                 whip_delay=float(req.get('whip_delay', 0.10)),
                 release_ratio=req.get('release_ratio'),
-                grip_lead_s=float(req.get('grip_lead_s', -0.012)),
+                grip_lead_s=float(req.get('grip_lead_s', 0.045)),
+                dxl_vel_unit=req.get('dxl_vel_unit'),
+                dxl_acc_unit=req.get('dxl_acc_unit'),
             )
         if op == 'move_base':
             return self.move_base(
