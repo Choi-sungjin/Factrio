@@ -747,27 +747,26 @@ class FreeRobot(Node):
             missing = next(iter({30, 31, 32} - set(tids)))
             pa, pb = obs[tids[0]]['map_xy'], obs[tids[1]]['map_xy']
             d = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
-            # Real arena bins are 14cm wide (~0.25-0.35m adjacent -> ~0.46-0.75m outer pair); sim uses ~0.49m adjacent (~0.97m outer).
-            mid_min = 0.70 if self.sim_time else 0.45
-            adj_min = 0.25 if self.sim_time else 0.18
-            # Case 1: Outer pair -> missing bin is ALWAYS the exact midpoint for ANY permutation!
-            if mid_min <= d <= 1.45:
+            # Real & sim arena adjacent bin spacing is ~0.49-0.52 m (outer pair ~0.97-1.05 m).
+            # Case 1: Outer pair (>= 0.70 m) -> missing bin is ALWAYS the exact midpoint for ANY permutation!
+            if 0.70 <= d <= 1.45:
                 self.bin_memory[missing] = {
                     'tag_id': missing,
                     'kind': TAG_KINDS[missing],
                     'map_xy': [round(0.5 * (pa[0] + pb[0]), 3), round(0.5 * (pa[1] + pb[1]), 3)],
                     'source': f'inferred_midpoint_{tids[0]}_{tids[1]}',
                 }
-            # Case 2: Adjacent pair -> disambiguate left vs right extension using arena map bounds!
-            elif adj_min <= d < mid_min:
+            # Case 2: Adjacent pair (0.25..0.70 m) -> extrapolate with step clamped to <= 0.52 m & disambiguate via arena map bounds!
+            elif 0.25 <= d < 0.70:
                 tx, ty = (pb[0] - pa[0]) / d, (pb[1] - pa[1]) / d
+                step = min(d, 0.52)
                 nx, ny = -ty, tx
                 mid_x, mid_y = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
                 ref = robot_xy or next((b['robot_xy'] for b in obs.values() if 'robot_xy' in b), None)
                 if ref is not None and ((ref[0] - mid_x) * nx + (ref[1] - mid_y) * ny) < 0.0:
                     nx, ny = -nx, -ny
-                c1 = [round(2.0 * pb[0] - pa[0], 3), round(2.0 * pb[1] - pa[1], 3)]
-                c2 = [round(2.0 * pa[0] - pb[0], 3), round(2.0 * pa[1] - pb[1], 3)]
+                c1 = [round(pb[0] + step * tx, 3), round(pb[1] + step * ty, 3)]
+                c2 = [round(pa[0] - step * tx, 3), round(pa[1] - step * ty, 3)]
                 ok1 = self._map_xy_is_free(c1[0] + 0.55 * nx, c1[1] + 0.55 * ny)
                 ok2 = self._map_xy_is_free(c2[0] + 0.55 * nx, c2[1] + 0.55 * ny)
                 if ok1 is True and ok2 is False:

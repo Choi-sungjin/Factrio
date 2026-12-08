@@ -125,7 +125,7 @@ controller_server:
       plugin: "nav2_controller::PoseProgressChecker"
       required_movement_radius: 0.15
       required_movement_angle: 0.3    # rad: turning this far also counts as progress
-      movement_time_allowance: 10.0
+      movement_time_allowance: 5.0
     # Goal checker parameters
     #precise_goal_checker:
     #  plugin: "nav2_controller::SimpleGoalChecker"
@@ -403,10 +403,10 @@ behavior_server:
     global_frame: map
     robot_base_frame: base_link
     transform_tolerance: 0.1
-    simulate_ahead_time: 2.0
-    max_rotational_vel: 0.85
-    min_rotational_vel: 0.30
-    rotational_acc_lim: 1.00
+    simulate_ahead_time: 1.0
+    max_rotational_vel: 0.95
+    min_rotational_vel: 0.45
+    rotational_acc_lim: 1.40
 
 velocity_smoother:
   ros__parameters:
