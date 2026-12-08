@@ -2468,12 +2468,17 @@ class FreeRobot(Node):
                     best = d_copy
         return best
 
-    def align_to_bin(self, tag_id: int, standoff_m: float = 0.25, auto_navigate: bool = True):
-        """2-stage bin front alignment: (1) optional Nav2 precise staging at 0.55 m, (2) AprilTag visual-servo centering & straight approach."""
+    def align_to_bin(self, tag_id: int, standoff_m: float = 0.42, auto_navigate: bool = True):
+        """2-stage bin front alignment: (1) optional Nav2 precise staging at 0.55 m, (2) AprilTag visual-servo centering & straight approach.
+
+        AprilTag is on the BACK wall of the 19.5 cm deep bin, so standoff_m=0.42 m to the tag
+        places the bin front lip at ~0.225 m (~13 cm clear of the +9.5 cm front bumper) while
+        arm top-drop (x=0.26..0.28, z=0.28..0.30) reaches cleanly inside the bin opening.
+        """
         tag_id = int(tag_id)
         if tag_id not in TAG_KINDS:
             return {'ok': False, 'message': f'invalid bin tag_id={tag_id} (expected 30=can, 31=pet, 32=paper)', 'images': [], 'state': {}}
-        standoff_m = max(0.23, min(0.50, float(standoff_m)))
+        standoff_m = max(0.38, min(0.55, float(standoff_m)))
         steps = []
 
         det = self._find_live_tag(tag_id)
@@ -2518,7 +2523,7 @@ class FreeRobot(Node):
                     'steps': steps,
                     'recommended_drop': {
                         'x': 0.26, 'y': 0.0, 'z': 0.28, 'pitch': 0.0,
-                        'note': 'Real bin is 14x19.5x16 cm; held bottle/can hangs 6-10 cm below gripper. True top-drop at (x=0.26, y=0.0, z=0.28..0.30, pitch=0.0) cleanly clears the 16 cm wall — open gripper (0.0192) to drop straight in from above.',
+                        'note': 'AprilTag is on the BACK wall of the 19.5cm-deep bin: tag dist ~0.38-0.46m means bin front lip is at ~0.18-0.26m (bumper clear!) and arm (x=0.26, z=0.28..0.30, pitch=0.0) reaches cleanly inside the open top — drop immediately!',
                     },
                 }
                 res['message'] = f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned via known_bins (dist={rem_d}m) — ready to drop immediately without re-detecting tag'
