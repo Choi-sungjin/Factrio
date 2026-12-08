@@ -981,8 +981,70 @@ class FreeRobot(Node):
         if updated:
             self._infer_bins_and_approaches(robot_xy=robot_xy)
 
+    def _compute_bin_drop_target_base(self, tid: int, live_tag_pb=None):
+        """Compute exact IK-verified overhead drop target (x, y, z, pitch) in base_footprint for a bin's real position."""
+        cx = cy = None
+        src = None
+        half_depth_m = 0.0975  # AprilTag sits on back wall of 19.5 cm deep bin -> center is 9.75 cm closer
+        if live_tag_pb is not None and len(live_tag_pb) >= 2:
+            tx, ty = float(live_tag_pb[0]), float(live_tag_pb[1])
+            rr = math.hypot(tx, ty)
+            if rr > 0.12:
+                cx = tx - half_depth_m * (tx / rr)
+                cy = ty - half_depth_m * (ty / rr)
+                src = 'live_apriltag'
+        if cx is None and tid in self.bin_memory and 'map_xy' in self.bin_memory[tid]:
+            b = self.bin_memory[tid]
+            bx, by = float(b['map_xy'][0]), float(b['map_xy'][1])
+            face_yaw = None
+            if isinstance(b.get('approach_map'), dict) and 'yaw' in b['approach_map']:
+                face_yaw = float(b['approach_map']['yaw'])
+            if face_yaw is not None:
+                mx = bx - half_depth_m * math.cos(face_yaw)
+                my = by - half_depth_m * math.sin(face_yaw)
+            else:
+                mx, my = bx, by
+            bp = self._map_xy_to_base(mx, my)
+            if bp is not None:
+                cx, cy = float(bp[0]), float(bp[1])
+                src = 'known_bins_map'
+        if cx is None or cy is None:
+            return None
+        dx, dy = cx - BASE_X, cy
+        r_arm = math.hypot(dx, dy)
+        ang_arm = math.atan2(dy, dx)
+        if r_arm < 0.14 or r_arm > 0.72 or abs(ang_arm) > 2.65:
+            return None
+        # Clamp radial distance onto max-reach overhead ring (r_arm <= 0.372 m -> x <= 0.28 m at y=0) while aiming at exact bin center
+        max_drop_r = 0.372
+        r_drop = min(r_arm, max_drop_r)
+        tx_d = BASE_X + r_drop * math.cos(ang_arm)
+        ty_d = r_drop * math.sin(ang_arm)
+        within_opening = (r_arm - r_drop) <= 0.085
+        for cand_z, cand_p in ((0.27, -0.10), (0.28, 0.0), (0.25, 0.05)):
+            q_d, p_d = solve_arm_auto_pitch(tx_d, ty_d, cand_z, cand_p)
+            if q_d is not None:
+                return {
+                    'x': round(tx_d, 3),
+                    'y': round(ty_d, 3),
+                    'z': round(cand_z, 3),
+                    'pitch': round(p_d, 3),
+                    'bin_center_base': [round(cx, 3), round(cy, 3)],
+                    'ik_reachable': True,
+                    'within_bin_opening': within_opening,
+                    'source': src,
+                }
+        return None
+
     def _known_bins_summary(self):
-        return {str(tid): {k: v for k, v in b.items() if k != 'robot_xy'} for tid, b in sorted(self.bin_memory.items())}
+        out = {}
+        for tid, b in sorted(self.bin_memory.items()):
+            item = {k: v for k, v in b.items() if k != 'robot_xy'}
+            dt = self._compute_bin_drop_target_base(tid)
+            if dt is not None:
+                item['drop_target_base'] = dt
+            out[str(tid)] = item
+        return out
 
     def _map_xy_to_base(self, mx: float, my: float):
         cur_map = self.lookup_pose('map')
@@ -2159,8 +2221,19 @@ class FreeRobot(Node):
         q, solved_pitch = solve_arm_auto_pitch(float(x), float(y), float(z), pitch)
         if q is None:
             return {'ok': False, 'message': f'IK unreachable for ({float(x):.3f}, {float(y):.3f}, {float(z):.3f}) pitch={pitch}'}
+        # Dynamic 2-stage high-arc wall-clearing trajectory when carrying an item to an off-center/side overhead bin drop:
+        # 1) Swing joint1 at high carry height (z~0.30 m > 16 cm bin wall) toward target bin direction
+        # 2) Extend smoothly onto exact bin-center drop pose (x, y, z)
+        cur_arm = self.joint_summary().get('arm')
+        arc_note = ''
+        if self._holding_item and float(z) >= 0.20 and cur_arm is not None and abs(q[0] - cur_arm[0]) > 0.22:
+            q_high_swing = [float(q[0]), -0.747, 0.648, 0.099]
+            if arm_self_collision(q_high_swing) is None:
+                ok_sw, _ = self._send_smooth_arm(q_high_swing, duration=max(0.50, float(duration) * 0.70))
+                if ok_sw:
+                    arc_note = f' [high_arc_swing j1={q[0]:+.2f}rad]'
         res = self.move_joints(q, duration=duration)
-        res['message'] = f'move_arm ({float(x):.3f}, {float(y):.3f}, {float(z):.3f}, pitch={solved_pitch:.3f}) -> ' + res['message']
+        res['message'] = f'move_arm ({float(x):.3f}, {float(y):.3f}, {float(z):.3f}, pitch={solved_pitch:.3f}){arc_note} -> ' + res['message']
         return res
 
     def set_gripper(self, position: float, duration: float = 0.55):
@@ -2690,6 +2763,9 @@ class FreeRobot(Node):
                 rem_d = round(math.hypot(bx - cur2['x'], by - cur2['y']), 3) if cur2 else round(dist_m, 3)
                 res = self.observe(wait_sec=1.0)
                 res['ok'] = True
+                dyn_drop = self._compute_bin_drop_target_base(tag_id) or {
+                    'x': 0.28, 'y': 0.0, 'z': 0.27, 'pitch': -0.10, 'source': 'default_front',
+                }
                 res['state']['bin_alignment'] = {
                     'aligned': True,
                     'tag_id': tag_id,
@@ -2699,8 +2775,8 @@ class FreeRobot(Node):
                     'dist_m': rem_d,
                     'steps': steps,
                     'recommended_drop': {
-                        'x': 0.28, 'y': 0.0, 'z': 0.27, 'pitch': -0.10,
-                        'note': 'AprilTag is on the BACK wall of the 19.5cm-deep bin: tag dist ~0.37-0.43m puts bin DEAD CENTER at ~0.27-0.33m. Reach max-forward above 16cm wall (x=0.28, y=0.0, z=0.27, pitch=-0.10; or x=0.27, z=0.28, pitch=0.0) to drop right into the middle of the bin!',
+                        **dyn_drop,
+                        'note': 'Dynamic bin-center overhead drop target computed from this bin position (AprilTag back wall shifted 9.75 cm inward). Use move_arm(x, y, z, pitch) directly -> set_gripper(0.0192).',
                     },
                 }
                 res['message'] = f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned via known_bins (dist={rem_d}m) — ready to drop immediately without re-detecting tag'
@@ -2785,9 +2861,12 @@ class FreeRobot(Node):
             'steps': steps,
         }
         if aligned:
+            dyn_drop = self._compute_bin_drop_target_base(tag_id, live_tag_pb=pb_f) or {
+                'x': 0.28, 'y': 0.0, 'z': 0.27, 'pitch': -0.10, 'source': 'default_front',
+            }
             res['state']['bin_alignment']['recommended_drop'] = {
-                'x': 0.25, 'y': 0.0, 'z': 0.21, 'pitch': 0.25,
-                'note': 'Visually verify in the returned pi camera RGB image that the open white bin front is centered (u~0.5), then move_arm to top-center ABOVE the 16cm bin walls (x=0.25, y=0.0, z=0.21, pitch=0.25) and immediately open gripper (0.0192) to drop straight into the bin without touching the walls.',
+                **dyn_drop,
+                'note': 'Dynamic bin-center overhead drop target computed from live AprilTag pose (shifted 9.75 cm inward from back wall above 16 cm rim). Call move_arm(x, y, z, pitch) -> set_gripper(0.0192) immediately.',
             }
         res['message'] = (
             f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned={aligned}, '
