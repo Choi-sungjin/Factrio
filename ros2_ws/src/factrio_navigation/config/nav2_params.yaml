@@ -170,7 +170,7 @@ controller_server:
       min_approach_linear_velocity: 0.07
       approach_velocity_scaling_dist: 0.35
       use_collision_detection: true
-      max_allowed_time_to_collision_up_to_carrot: 0.4
+      max_allowed_time_to_collision_up_to_carrot: 0.25
       use_regulated_linear_velocity_scaling: true
       use_fixed_curvature_lookahead: false
       curvature_lookahead_dist: 0.35
@@ -210,7 +210,7 @@ local_costmap:
         targets_topic: /trash_search_node/targets
         padding_m: 0.005
         min_radius_m: 0.025
-        clearance_m: 0.03           # Tight INSCRIBED ring (0.10 -> 0.03): SmacPlannerLattice & MPPI already check full footprint
+        clearance_m: 0.0            # No INSCRIBED ring: avoid Invalid pose indices [0] when starting beside an adjacent item
         gradient_m: 0.08            # Tight cost slope (0.20 -> 0.08): avoids closing narrow corridors between obstacles
         cost_scaling_factor: 10.0
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
@@ -237,7 +237,7 @@ local_costmap:
         # 2026-12-04: 0.27 -> 0.20 -> 0.15 (paths may run closer to walls). Below the footprint's circumscribed radius
         # (0.26 m) MPPI checks the full footprint on every trajectory point instead of its shortcut: still
         # collision-safe, a bit more CPU (it logs an "inflation ... not set sufficiently" warning once).
-        inflation_radius: 0.12   # 0.07 -> 0.12 with steep cost_scaling_factor=12: smooth gradient for MPPI without blocking narrow gaps
+        inflation_radius: 0.08   # 0.12 -> 0.08: allow Nav2 to depart cleanly when standing near walls or adjacent floor items
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -292,7 +292,7 @@ global_costmap:
         targets_topic: /trash_search_node/targets
         padding_m: 0.005
         min_radius_m: 0.025
-        clearance_m: 0.03           # Tight INSCRIBED ring (0.10 -> 0.03): SmacPlannerLattice & MPPI already check full footprint
+        clearance_m: 0.0            # No INSCRIBED ring: avoid Invalid pose indices [0] when starting beside an adjacent item
         gradient_m: 0.08            # Tight cost slope (0.20 -> 0.08): avoids closing narrow corridors between obstacles
         cost_scaling_factor: 10.0
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
@@ -461,6 +461,7 @@ collision_monitor:
       action_type: "stop"
       points: "[[0.105, 0.175], [0.105, -0.175], [-0.220, -0.175], [-0.220, 0.175]]"
       min_points: 4
+      max_points: 4
       visualize: true
       polygon_pub_topic: "polygon_stop"
       enabled: true
