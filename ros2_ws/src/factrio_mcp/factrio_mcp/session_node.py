@@ -439,6 +439,7 @@ class FreeRobot(Node):
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None
         self._active_nav_goal = None
+        self._holding_item = False
         self.bin_memory_path = Path('/tmp/factrio_bin_memory.json')
         self.bin_memory: dict[int, dict] = {}
         self.item_memory_path = Path('/tmp/factrio_item_memory.json')
@@ -1345,8 +1346,13 @@ class FreeRobot(Node):
         return {'arm': arm, 'gripper': grip, 'ee_base_footprint': arm_fk(arm) if arm else None}
 
     def _is_holding_item(self) -> bool:
+        if not self._holding_item:
+            return False
         grip = self.joint_summary().get('gripper')
-        return grip is not None and (-0.0034 < grip < 0.014)
+        if grip is None or not (-0.0034 < grip < 0.014):
+            self._holding_item = False
+            return False
+        return True
 
     def observe(self, wait_sec: float = 10.0):
         deadline = time.monotonic() + wait_sec
@@ -1714,6 +1720,7 @@ class FreeRobot(Node):
             except Exception:
                 pass
             self._active_nav_goal = None
+        self._holding_item = False
         for _ in range(8):
             self._pub_twist(0.0, 0.0)
             time.sleep(0.04)
@@ -2152,6 +2159,10 @@ class FreeRobot(Node):
 
     def set_gripper(self, position: float, duration: float = 0.55):
         ok, measured = self._send_gripper(position, duration=duration)
+        if float(position) >= 0.012:
+            self._holding_item = False
+        elif float(position) < 0.0 and measured is not None and (-0.0034 < measured < 0.014):
+            self._holding_item = True
         res = self.observe(wait_sec=1.0)
         res['ok'] = ok
         res['message'] = f'set_gripper target={float(position):.4f} measured={measured}'
@@ -2399,6 +2410,7 @@ class FreeRobot(Node):
             self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='picked' if grasped else 'candidate')
             if grasped:
                 self._mark_item_picked_near_map(mp_grasp[0], mp_grasp[1], radius=0.30)
+        self._holding_item = bool(grasped)
         res = self.observe(wait_sec=1.0)
         res['ok'] = grasped
         res['message'] = (
