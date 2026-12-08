@@ -167,7 +167,7 @@
       "topics": {},
       "layers": {},
       "imageMode": {
-        "imageTopic": "/camera/color/image_raw",
+        "imageTopic": "/camera/color/image_raw/compressed",
         "calibrationTopic": "/camera/color/camera_info",
         "synchronize": false,
         "flipHorizontal": false,
@@ -225,7 +225,7 @@
       "topics": {},
       "layers": {},
       "imageMode": {
-        "imageTopic": "/pi_camera/image_raw",
+        "imageTopic": "/pi_camera/image_raw/compressed",
         "calibrationTopic": "/pi_camera/camera_info",
         "synchronize": false,
         "flipHorizontal": false,
