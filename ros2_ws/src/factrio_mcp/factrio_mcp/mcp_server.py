@@ -173,7 +173,7 @@ TOOLS = [
                 'whip_exp': {'type': 'number', 'minimum': 0.80, 'maximum': 2.20, 'description': 'Distal whip exponent (typical 1.05..1.55)'},
                 'whip_delay': {'type': 'number', 'minimum': 0.0, 'maximum': 0.45, 'description': 'Distal j3/j4 phase delay fraction (typical 0.02..0.25)'},
                 'release_ratio': {'type': 'number', 'minimum': 0.10, 'maximum': 0.95, 'description': 'Optional explicit release time fraction of t_swing (overrides q2_release_rad if set)'},
-                'grip_lead_s': {'type': 'number', 'minimum': -0.15, 'maximum': 0.15, 'description': 'Release timing offset in seconds (default +0.015s = balanced midpoint for accel=200 gripper; higher = earlier release, lower/negative = later release)'},
+                'grip_lead_s': {'type': 'number', 'minimum': -0.15, 'maximum': 0.15, 'description': 'Release timing offset in seconds (default -0.012s = tuned midpoint between +0.015s early and -0.040s late for accel=200 gripper; higher = earlier, lower/negative = later)'},
             },
             'additionalProperties': False,
         },
