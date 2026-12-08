@@ -4,7 +4,14 @@ set -eo pipefail
 DOMAIN_ID="${ASTRA_REAL_ROS_DOMAIN_ID:-42}"
 CONTAINER="${ASTRA_SIM_CONTAINER:-astrav2-experiment}"
 PI_HOST="${ASTRA_PI_HOST:-pa03.local}"
-PI_IP="${ASTRA_PI_IP:-$(getent ahostsv4 "${PI_HOST}" 2>/dev/null | awk '{print $1; exit}')}"
+PI_IP="${ASTRA_PI_IP:-}"
+if [[ -n "${PI_IP}" ]] && ! ping -c 1 -W 1 "${PI_IP}" >/dev/null 2>&1; then
+  echo "[start_factrio_pc] WARN: ASTRA_PI_IP=${PI_IP} unreachable; resolving ${PI_HOST} instead." >&2
+  PI_IP=""
+fi
+if [[ -z "${PI_IP}" ]]; then
+  PI_IP="$(getent ahostsv4 "${PI_HOST}" 2>/dev/null | awk '{print $1; exit}')"
+fi
 if [[ -z "${PI_IP}" ]]; then
   echo "[start_factrio_pc] ERROR: cannot resolve ${PI_HOST}. Set ASTRA_PI_IP=<ip>." >&2
   exit 1
