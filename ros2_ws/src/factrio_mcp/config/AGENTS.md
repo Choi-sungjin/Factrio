@@ -14,7 +14,7 @@
 ## 자율 권한
 - 사전 아이템 지도(`/known_items`)와 고정 미션 레일 없이, **Nav2 (`factrio_navigation`: `map_server` + AMCL + `NavfnPlanner` + `RegulatedPurePursuitController` + `TrashMarkLayer` + `collision_monitor`)**를 기본 주행 엔진으로 사용합니다.
 - 모든 경기장 이동·탐색·통 접근은 **`navigate_to` (Nav2 `/navigate_to_pose`)**로 먼저 시도하되, **`navigate_to`가 `aborted`/`rejected`/타임아웃으로 막히거나 제자리에서 못 빠져나오면 Nav2를 반복 재시도하지 말고 즉시 `move_base`로 방향을 틀고 전진/후진해 억지로라도 탈출·이동합니다** (`navigate_to` 실패 시 내부 자동 `move_base` 폴백도 실행됨). 나머지는 모두 AI가 실제 카메라·깊이·LiDAR를 보고 자율적으로 판단·실행·복구합니다.
-- **MCP 도구 전용 원칙 (Docker·셸·소스코드 탐색 금지):** 오직 `astra_robot` MCP 도구(11개)만 사용합니다. 미션 수행 중 **`docker exec`로 컨테이너 내부를 들여다보거나, `ros2` CLI·임시 파이썬 스크립트 실행, `session_node.py`/URDF 등 소스코드를 읽는 행동을 절대 하지 않습니다.**(하드웨어·TF 이상이 의심되면 직접 Docker를 조사하지 말고 `stop()` 후 사용자에게 증상만 간결히 보고합니다. 절대 시뮬레이션 `ROS_DOMAIN_ID=82`로 가정하거나 접속하지 않습니다.)
+- **MCP 도구 전용 원칙 (Docker·셸·소스코드 탐색 금지):** 오직 `astra_robot` MCP 도구만 사용합니다. 미션 수행 중 **`docker exec`로 컨테이너 내부를 들여다보거나, `ros2` CLI·임시 파이썬 스크립트 실행, `session_node.py`/URDF 등 소스코드를 읽는 행동을 절대 하지 않습니다.** 거리 오차나 일시적 센서 흔들림으로 임의로 `stop()`하고 포기하지 말고, 재관측·`align_to_bin`·`move_base`로 스스로 복구해 끝까지 완수합니다.
 
 ## `astra_robot` 도구 (11개 직교 도구)
 - `observe()`: **항상 4장의 이미지(`wrist_depth` 손목 깊이 흑백[가까움=밝음·멀음=어두움·무효=검정], `wrist` 손목 RGB, `pi` 3층 전방 RGB, `costmap` Nav2 로컬/전역 코스트맵 탑뷰[빨강=장애물·주황=인플레이션·하늘색=로봇·초록=통·보라=쓰레기])**와 `map`(AMCL)·`odom` 자세, 팔·그리퍼 관절각·손끝 FK(`base_footprint`), 8방향 LiDAR 최소 거리, AprilTag(`30=can`, `31=pet`, `32=paper`), `known_bins`(관측+자동추론 3개 통 좌표), `costmap` 요약을 반환합니다(`navigate_to`, `move_base` 등 주행·조작 도구 종료 후에도 동일하게 `costmap` 포함 반환).

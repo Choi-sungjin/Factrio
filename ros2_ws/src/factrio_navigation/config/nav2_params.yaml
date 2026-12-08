@@ -43,11 +43,11 @@ amcl:
     introspection_mode: "disabled"
     update_min_a: 0.05
     update_min_d: 0.05
-    z_hit: 0.5
+    z_hit: 0.85
     z_max: 0.05
-    z_rand: 0.5
+    z_rand: 0.15
     z_short: 0.05
-    scan_topic: scan
+    scan_topic: /scan_cm
     # Cartographer map origin = pose where mapping started. Start each run from the same
     # taped start mark, or re-seed with RViz "2D Pose Estimate" (/initialpose).
     # This seeds zero covariance; amcl_settle_node (navigation.launch.xml init_x/init_y/init_yaw_deg =
