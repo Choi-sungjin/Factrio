@@ -1250,8 +1250,8 @@ class FreeRobot(Node):
         angles = s.angle_min + np.arange(len(ranges)) * s.angle_increment
         xb = -0.064 + ranges * np.cos(angles)
         yb = ranges * np.sin(angles)
-        in_robot = (xb >= -0.220) & (xb <= 0.105) & (np.abs(yb) <= 0.175)
-        valid = np.isfinite(ranges) & (ranges >= max(0.125, s.range_min)) & (ranges <= s.range_max) & (~in_robot)
+        in_robot = (xb >= -0.195) & (xb <= 0.085) & (np.abs(yb) <= 0.150)
+        valid = np.isfinite(ranges) & (ranges >= max(0.105, s.range_min)) & (ranges <= s.range_max) & (~in_robot)
         sectors = [
             ('front', -0.39, 0.39), ('front_left', 0.39, 1.18), ('left', 1.18, 1.96),
             ('back_left', 1.96, 2.75), ('back_right', -2.75, -1.96), ('right', -1.96, -1.18),
@@ -1681,8 +1681,8 @@ class FreeRobot(Node):
         wrapped = np.arctan2(np.sin(angles), np.cos(angles))
         xb = -0.064 + ranges * np.cos(angles)
         yb = ranges * np.sin(angles)
-        in_robot = (xb >= -0.220) & (xb <= 0.105) & (np.abs(yb) <= 0.175)
-        valid = np.isfinite(ranges) & (ranges >= max(0.125, s.range_min)) & (ranges <= s.range_max) & (~in_robot)
+        in_robot = (xb >= -0.195) & (xb <= 0.085) & (np.abs(yb) <= 0.150)
+        valid = np.isfinite(ranges) & (ranges >= max(0.105, s.range_min)) & (ranges <= s.range_max) & (~in_robot)
         if mode == 'front':
             m = valid & (np.abs(wrapped) <= 0.61)
         elif mode == 'back':

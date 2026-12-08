@@ -28,13 +28,13 @@ public:
   {
     const auto in_topic = declare_parameter<std::string>("in", "/scan");
     const auto out_topic = declare_parameter<std::string>("out", "/scan_cm");
-    min_range_ = declare_parameter<double>("min_range", 0.12);
-    // LiDAR (base_scan) sits at x = -0.064 m in base_link; filter out all points inside the robot footprint box
-    // (cables, wires, arm base, chassis) so self-returns never trigger costmap/collision_monitor stops.
+    min_range_ = declare_parameter<double>("min_range", 0.10);
+    // LiDAR (base_scan) sits at x = -0.064 m in base_link; tight robot body box (280 x 300 mm)
+    // cuts only self-returns while preserving close external obstacles.
     lidar_x_offset_ = declare_parameter<double>("lidar_x_offset", -0.064);
-    box_min_x_ = declare_parameter<double>("box_min_x", -0.220);
-    box_max_x_ = declare_parameter<double>("box_max_x", 0.105);
-    box_half_y_ = declare_parameter<double>("box_half_y", 0.175);
+    box_min_x_ = declare_parameter<double>("box_min_x", -0.195);
+    box_max_x_ = declare_parameter<double>("box_max_x", 0.085);
+    box_half_y_ = declare_parameter<double>("box_half_y", 0.150);
     pub_ = create_publisher<sensor_msgs::msg::LaserScan>(out_topic, rclcpp::SensorDataQoS());
     sub_ = create_subscription<sensor_msgs::msg::LaserScan>(in_topic, rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::LaserScan::UniquePtr m) {
@@ -65,11 +65,11 @@ public:
   }
 
 private:
-  double min_range_{0.12};
+  double min_range_{0.10};
   double lidar_x_offset_{-0.064};
-  double box_min_x_{-0.220};
-  double box_max_x_{0.105};
-  double box_half_y_{0.175};
+  double box_min_x_{-0.195};
+  double box_max_x_{0.085};
+  double box_half_y_{0.150};
   rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr pub_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr sub_;
 };
