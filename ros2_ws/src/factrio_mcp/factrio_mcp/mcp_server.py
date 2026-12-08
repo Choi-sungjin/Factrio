@@ -34,7 +34,7 @@ TOOLS = [
     },
     {
         'name': 'measure_pixel',
-        'description': 'Measure 3D surface point (base_footprint and map) and object_cluster (pose_type upright|lying_or_low, dims_m, depth-based width_mm, center_base_footprint, recommended_grasp {x,y,z,pitch}, graspable_width_ok, approach_needed, suggested_move_base) from wrist D435 16-bit depth at normalized pixel (u, v). Pass optional label ("can"|"pet"|"paper") to persistently save this item map_xy into state.known_items (/tmp/factrio_item_memory.json).',
+        'description': 'Measure the raw 3D surface point at normalized wrist pixel (u, v) from D435 16-bit depth, returning ONLY {u, v, depth_m, point_camera, point_base_footprint, point_map} (no automatic pose/cluster heuristic). Call on multiple pixels of an object (e.g. ends, top/bottom, cap/neck/body/edges) to compute its 3D pose, orientation, width, and decide which part to grasp yourself. Pass optional label ("can"|"pet"|"paper") to save map_xy into state.known_items.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -98,7 +98,7 @@ TOOLS = [
     },
     {
         'name': 'grasp_at',
-        'description': 'One-shot grasp at object center (x, y, z) in base_footprint with pose-aligned pitch: opens gripper, moves to safe pre-grasp, enters along 8-step Cartesian line, closes gripper, verifies measured jaw width, and lifts into High Carry Tuck if grasped. Returns 3 post-action images + state.',
+        'description': 'One-shot grasp at your chosen target point (x, y, z) and pitch in base_footprint: opens gripper, moves to safe pre-grasp, enters along Cartesian line, closes gripper, verifies measured jaw width, and lifts into High Carry Tuck if grasped. Returns post-action images + state.',
         'inputSchema': {
             'type': 'object',
             'properties': {
