@@ -1,5 +1,5 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:macro name="turtlebot3_manipulation_system" params="name prefix wrist_lower:=-1.30 use_sim:=^|false use_fake_hardware:=^|false fake_sensor_commands:=^|false">
+  <xacro:macro name="turtlebot3_manipulation_system" params="name prefix wrist_lower:=-1.4745 use_sim:=^|false use_fake_hardware:=^|false fake_sensor_commands:=^|false">
     <xacro:unless value="${use_sim}">
       <ros2_control name="${name}" type="system">
         <hardware>
@@ -18,6 +18,8 @@
             <param name="dxl_joints_profile_velocity">145</param>
             <param name="dxl_gripper_profile_acceleration">20</param>
             <param name="dxl_gripper_profile_velocity">200</param>
+            <param name="gripper_meter_per_rad">-0.013383</param>  <!-- RM-X52 그리퍼 조그 실측 2026-12-07: 열림 3.220 rad=0.019, 닿음 5.387 rad=-0.010, 기계 끝 5.714 rad=-0.0144 -->
+            <param name="gripper_meter_offset">0.062092</param>
             <xacro:if value="$(arg pa18_arm)">
               <param name="park_on_deactivate">true</param>
               <param name="park_via_positions">0.0 -1.0 0.7 0.3</param>
@@ -134,7 +136,7 @@
       </state_interface>
     </joint>
   </xacro:macro>
-  <xacro:macro name="arm_interfaces" params="prefix wrist_lower:=-1.30">
+  <xacro:macro name="arm_interfaces" params="prefix wrist_lower:=-1.4745">
     <joint name="${prefix}joint1">
       <command_interface name="position">
         <param name="min">${arm_min[0]}</param>
@@ -149,8 +151,8 @@
     </joint>
     <joint name="${prefix}joint2">
       <command_interface name="position">
-        <param name="min">-2.15</param>
-        <param name="max">1.50</param>
+        <param name="min">${arm_min[1]}</param>  <!-- 12-08: 숫자 대신 arm_positions(pa18_arm 분기) -->
+        <param name="max">${arm_max[1]}</param>
       </command_interface>
       <state_interface name="position">
         <param name="initial_value">${arm_initial[1]}</param>
@@ -161,8 +163,8 @@
     </joint>
     <joint name="${prefix}joint3">
       <command_interface name="position">
-        <param name="min">-1.55</param>
-        <param name="max">1.68</param>
+        <param name="min">${arm_min[2]}</param>  <!-- 12-08: 숫자로 박혀 있어 pa18 실측(-2.0417)을 안 따랐다 -->
+        <param name="max">${arm_max[2]}</param>
       </command_interface>
       <state_interface name="position">
         <param name="initial_value">${arm_initial[2]}</param>

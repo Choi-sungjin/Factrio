@@ -13,8 +13,8 @@
     </xacro:if>
     <xacro:unless value="$(arg pa18_arm)">
       <!-- Unlocked real hardware range on PA34/tb3jje (alimit measured: j2 [-2.0985, +1.5064], j3 [-1.5324, +1.5064]) -->
-      <xacro:property name="arm_min" value="${[-pi, -2.15, -1.55, -1.7]}"/>
-      <xacro:property name="arm_max" value="${[pi, 1.51, 1.68, 1.97]}"/>
+      <xacro:property name="arm_min" value="${[-pi, -2.15, -1.7245, -1.8745]}"/>  <!-- 12-08 joint3 -10°, joint4 -10° -->
+      <xacro:property name="arm_max" value="${[pi, 1.51, 1.68, 2.1445]}"/>  <!-- 12-08 joint4 +10° -->
     </xacro:unless>
   </xacro:unless>
 </robot>

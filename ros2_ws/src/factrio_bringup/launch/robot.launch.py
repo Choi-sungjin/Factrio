@@ -5,6 +5,7 @@
   - approach_controller:=true: factrio_navigation approach_controller_node (ApproachPoint, closed loop on
     /odom on the robot) for the mission's fine approach / start-pose alignment
   - rgbd_relay:=true (hardware): factrio_perception rgbd_relay_node -> /rgbd/frame (5 Hz) for the PC
+  - body_cam:=true (hardware): factrio_perception body_cam_node -> /body_cam/image_raw/compressed (body Pi camera)
 Started by `sbr` (PC, over SSH), `br` and scripts/robot_bringup.sh (on the robot).
 
   ros2 launch factrio_bringup robot.launch.py mode:=hardware color_profile:=424,240,15 depth_profile:=424,240,15
@@ -57,6 +58,8 @@ def start(context):
         'opencr_port': arg('opencr_port'),
         'camera_mount_xyz': arg('camera_mount_xyz'),
         'camera_mount_rpy': arg('camera_mount_rpy'),
+        # 12-08: 안 넘기면 다른 로봇(PA34) 실측 한계 분기가 쓰여 joint3 하한이 -1.55로 좁았다(pa18 실측 -2.0417)
+        'pa18_arm': arg('pa18_arm'),
     }).toxml()
     clock = {'use_sim_time': simulated}
     config = controller_config(mode)
@@ -82,6 +85,9 @@ def start(context):
                     'depth_module.depth_profile': arg('depth_profile'), 'rgb_camera.color_profile': arg('color_profile'),
                 }.items()),
         ])
+    if mode == 'hardware' and arg('body_cam') == 'true':
+        # 차체 Pi 카메라(바퀴 위 앞): 잡기 전에는 손목 D435와 같이, 잡은 뒤에는 이것만으로 수거함·통로를 본다
+        nodes.append(Node(package='factrio_perception', executable='body_cam_node', output='screen'))
     if mode == 'hardware' and arg('rgbd_relay') == 'true':
         nodes.append(Node(package='factrio_perception', executable='rgbd_relay_node',
                           parameters=[{'rate_hz': 5.0}], output='screen'))
@@ -109,6 +115,10 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='hardware', choices=['hardware', 'mock', 'isaac']),
         DeclareLaunchArgument('approach_controller', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('pa18_arm', default_value='true', choices=['true', 'false'],
+                              description='Use PA18-measured arm joint limits and standby poses (arm_positions.xacro)'),
+        DeclareLaunchArgument('body_cam', default_value='true', choices=['true', 'false'],
+                              description='Body Pi camera -> /body_cam/image_raw/compressed (hardware only)'),
         DeclareLaunchArgument('rgbd_relay', default_value='true', choices=['true', 'false'],
                               description='RGB-D relay to /rgbd/frame for the PC (hardware only)'),
         DeclareLaunchArgument('stereo', default_value='false'),

@@ -39,7 +39,7 @@
   </joint>
 
   <!-- 손목 D435 브래킷이 있으면 joint4 아래 한계를 -1.30으로 좁힌다. 없으면 팔 한계(arm_positions.xacro, PA18 실모터 한계 포함)를 그대로 쓴다 -->
-  <xacro:property name="wrist_lower" value="${-1.30 if '$(arg project3_cameras)'.lower() == 'true' else arm_min[3]}"/>
+  <xacro:property name="wrist_lower" value="${-1.4745 if '$(arg project3_cameras)'.lower() == 'true' else arm_min[3]}"/>
   <xacro:property name="nominal_extrinsics" value="${'$(arg use_sim)'.lower() == 'true' or '$(arg use_fake_hardware)'.lower() == 'true'}"/>
 
   <xacro:open_manipulator_x prefix="$(arg prefix)" wrist_lower="${wrist_lower}" />
