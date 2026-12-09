@@ -341,6 +341,8 @@ public:
     cover_max_points_ = declare_parameter<int>("cover_max_points", 12);
     drive_detect_s_ = declare_parameter<double>("drive_detect_s", 1.0);       // Nav2 주행 중 손목 카메라로 바닥 물체 찾는 주기(0이면 끔)
     patrol_far_only_ = declare_parameter<bool>("patrol_far_only", true);      // 순찰 지점 파노라마는 먼 단만(가까운 곳은 주행 중에 본다)
+    // RGB 바닥 덩어리(detect_floor_blobs)가 이 횟수 연속 비면 현재 자세에 물체 없음 → 대기 없이 다음 탐색/제자리 회전
+    floor_empty_frames_ = declare_parameter<int>("floor_empty_frames", 3);
     force_rgb_ = declare_parameter<bool>("force_rgb", false);
     use_depth_pro2_ = declare_parameter<bool>("use_depth_pro2", true);
     rgb_source_ = declare_parameter<std::string>("rgb_source", "auto");            // auto | wrist | body
@@ -1322,7 +1324,11 @@ private:
         f = fresh_rgbd(now_s() + 0.1, 1.5);
         why.clear();
         auto out = detect_trash_depth(f, dbg, classify, why, around);
-        if (why.empty()) {dbg["mode"] = "depth"; return out;}
+        if (why.empty()) {
+          dbg["mode"] = "depth";
+          if (!out.empty()) {floor_empty_streak_ = 0;}   // 깊이로 물체를 보면 RGB 빈 프레임 연속도 끊긴다
+          return out;
+        }
       }
       dbg["depth_unavailable"] = why;
     }
@@ -1379,6 +1385,9 @@ private:
     cam.t = cv::Vec3d(T->getOrigin().x(), T->getOrigin().y(), T->getOrigin().z());
     factrio_brain_mission::FloorParams prm;
     auto blobs = factrio_brain_mission::detect_floor_blobs(bgr, cam, prm, &dbg);
+    // 연속 빈 프레임: 물체 덩어리가 없으면 카운트, 보이면 0으로 되돌린다(호출한 쪽이 다음 탐색/회전으로 넘김)
+    if (blobs.empty()) {++floor_empty_streak_;} else {floor_empty_streak_ = 0;}
+    dbg["empty_streak"] = floor_empty_streak_;
     const Pose p = pose();
     json cls = json::array();
     for (auto & b : blobs) {
@@ -3052,6 +3061,7 @@ private:
     const Pose p0 = pose();
     const int views = dry_run_ ? 1 : 8;
     json dbg = json::array();
+    const int empty_need = std::max(1, floor_empty_frames_);
     for (int v = 0; v < views && !cancel_; ++v) {
       if (v) {rotate_to(p0.yaw + v * M_PI / 4); msleep(600ms);}
       json d;
@@ -3064,9 +3074,16 @@ private:
         ": " + std::to_string(found.size()) + " trash [" + kinds + "]" +
         (d.contains("depth_unavailable") ? " (depth: " + d["depth_unavailable"].get<std::string>() + ")" : "") +
         (rgb.contains("blobs") ? " rgb blobs " + std::to_string(rgb["blobs"].size()) : "") +
+        (rgb.contains("empty_streak") ? " empty_streak " + std::to_string(rgb["empty_streak"].get<int>()) : "") +
         (rgb.contains("error") ? " rgb error: " + rgb["error"].get<std::string>() : "") +
         (d.contains("clusters") ? " depth clusters " + std::to_string(d["clusters"].size()) : ""));
       dbg.push_back(d);
+      // RGB 바닥 덩어리가 연속 empty_need프레임 비면 이 자리에서 더 돌지 않고 빠져 다음 탐색으로
+      if (floor_empty_streak_ >= empty_need) {
+        event("EMPTY_FRAME_SEARCH", "floor blobs empty x" + std::to_string(floor_empty_streak_) +
+          "; leave this pose without waiting (need " + std::to_string(empty_need) + ")");
+        break;
+      }
     }
     if (!dry_run_) {rotate_to(p0.yaw);}
     drain_injected();
@@ -3169,6 +3186,30 @@ private:
         }
       }
       Item * it = next_target(kinds);
+      // RGB 바닥이 연속 비었으면 idle_wait 없이 바로 다음 경유점 이동(또는 제자리 회전)
+      if (!it && floor_empty_streak_ >= std::max(1, floor_empty_frames_)) {
+        floor_empty_streak_ = 0;
+        json cov;
+        auto vps = coverage_viewpoints(cov);
+        if (vps.empty()) {vps = patrol_points();}
+        if (!vps.empty()) {
+          const auto [vx, vy] = vps[vp % vps.size()];
+          ++vp;
+          char b[128];
+          std::snprintf(b, sizeof(b), "empty x%d, go viewpoint %zu/%zu (%.2f, %.2f)",
+            std::max(1, floor_empty_frames_), (vp - 1) % vps.size() + 1, vps.size(), vx, vy);
+          set_state("PATROL", b, cycle);
+          event("EMPTY_FRAME_SEARCH", b);
+          json nav;
+          const auto r = navigate(vx, vy, 0.0, estops, nav);
+          if (r == "cancelled") {break;}
+        } else {
+          set_state("SURVEY", "empty frames, rotate in place", cycle);
+          event("EMPTY_FRAME_SEARCH", "no viewpoint; rotate in place +45 deg");
+          rotate_to(wrap(pose().yaw + M_PI / 4));
+        }
+        continue;
+      }
       if (!it) {
         ++idle;
         set_state("IDLE", "no trash found (idle " + std::to_string(idle) + "); waiting " + std::to_string(idle_wait_s_).substr(0, 4) + " s", cycle);
@@ -5386,6 +5427,8 @@ private:
   double bin_spacing_m_{0.486};
   double tag_range_scale_{0.965};
   double grip_empty_m_{0.003};
+  int floor_empty_frames_{3};     // detect_floor_blobs 연속 빈 프레임 임계(1이면 즉시)
+  int floor_empty_streak_{0};     // RGB 바닥 덩어리 연속 빈 횟수(물체 보이면 0)
   std::vector<int> bin_order_;
   double bin_clear_m_{0.17};
   double bin_reread_m_{1.2};
