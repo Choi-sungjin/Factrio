@@ -2921,7 +2921,7 @@ class FreeRobot(Node):
         whip_exp: float = 1.25,
         whip_delay: float = 0.10,
         release_ratio: float | None = None,
-        grip_lead_s: float = -0.015,
+        grip_lead_s: float = -0.055,
         dxl_vel_unit: float | None = None,
         dxl_acc_unit: float | None = None,
     ):
@@ -3030,7 +3030,7 @@ class FreeRobot(Node):
         else:
             t_rel_cmd = 0.0
             arm_delay_s = min(0.15, -delta_s)
-        t_open_cmd = t_rel_cmd + 0.015
+        t_open_cmd = t_rel_cmd + 0.025
 
         # 1. Smoothly move to overhead windup pose
         ok_w, msg_w = self._send_smooth_arm(qw, duration=0.65, steps=14)
