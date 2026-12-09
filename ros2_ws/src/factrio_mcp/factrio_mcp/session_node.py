@@ -1436,7 +1436,7 @@ class FreeRobot(Node):
                 if off_deg > 90.0:
                     off_deg = 180.0 - off_deg
                 upright = dz >= 0.095
-                rec_z = round(min(max(dz * 0.52, 0.065), 0.110), 3) if upright else 0.036
+                rec_z = round(min(max(dz * 0.52, 0.065), 0.110), 3) if upright else 0.032
                 rec_pitch = 0.30 if upright else 0.95
                 vis_objs.append({
                     'base_xy': [round(cx, 3), round(cy, 3)],
@@ -2691,9 +2691,6 @@ class FreeRobot(Node):
 
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
-        # Prevent gripper lower finger edge from dragging on carpet during steep top-down grasps
-        if pitch is not None and float(pitch) >= 0.75:
-            z = max(z, 0.036)
         r_arm = math.hypot(x - BASE_X, y)
         if r_arm > 0.275:
             dist = round(max(0.04, r_arm - 0.230), 3)
