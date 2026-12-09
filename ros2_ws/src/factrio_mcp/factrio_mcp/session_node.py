@@ -1648,7 +1648,8 @@ class FreeRobot(Node):
             return False
         return True
 
-    def observe(self, wait_sec: float = 10.0):
+    def observe(self, wait_sec: float = 10.0, include_images=None):
+        want = None if include_images is None else set(include_images)
         deadline = time.monotonic() + wait_sec
         while time.monotonic() < deadline:
             with self.lock:
@@ -1675,13 +1676,14 @@ class FreeRobot(Node):
         holding = (not self.sim_time) and self._is_holding_item()
         # When holding an item, rely ONLY on 3rd-floor pi camera + LiDAR/costmap (skip occluded wrist RGB/depth)
         if not holding and snap['wrist']['depth'] is not None:
-            dep = decode_depth_m(snap['wrist']['depth'])
             self._auto_scan_depth_to_costmap(snap['wrist']['depth'], snap['wrist']['depth_info'] or snap['wrist']['rgb_info'])
-            age = round(max(0.0, now_m - snap['wrist']['depth_rx']), 2)
-            # Use Laptop receive wall-clock (not raw Pi header.stamp) so Pi RTC-less clock drift never triggers false sync errors
-            st = round(now_w - age, 3)
-            images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
-            img_ts['wrist_depth'] = {'stamp': st, 'age_s': age}
+            if want is None or 'wrist_depth' in want:
+                dep = decode_depth_m(snap['wrist']['depth'])
+                age = round(max(0.0, now_m - snap['wrist']['depth_rx']), 2)
+                # Use Laptop receive wall-clock (not raw Pi header.stamp) so Pi RTC-less clock drift never triggers false sync errors
+                st = round(now_w - age, 3)
+                images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
+                img_ts['wrist_depth'] = {'stamp': st, 'age_s': age}
         rgb_cams = ('pi',) if holding else ('wrist', 'pi')
         if holding:
             tags['wrist'] = []
@@ -1690,15 +1692,18 @@ class FreeRobot(Node):
                 rgb = decode_rgb(snap[cam]['rgb'])
                 tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
                 self._record_tags_to_bin_memory(cam, tags[cam], snap[cam]['depth'], snap[cam]['depth_info'] or snap[cam]['rgb_info'])
-                small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
-                age = round(max(0.0, now_m - snap[cam]['rgb_rx']), 2)
-                st = round(now_w - age, 3)
-                images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
-                img_ts[cam] = {'stamp': st, 'age_s': age}
+                # When holding an item, if caller only asked for 'wrist', automatically provide 'pi' instead
+                send_cam = (want is None) or (cam in want) or (holding and cam == 'pi' and 'wrist' in want)
+                if send_cam:
+                    small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+                    age = round(max(0.0, now_m - snap[cam]['rgb_rx']), 2)
+                    st = round(now_w - age, 3)
+                    images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
+                    img_ts[cam] = {'stamp': st, 'age_s': age}
             else:
                 tags[cam] = []
         cm_b64, cm_summary = self._render_costmap()
-        if cm_b64 is not None:
+        if cm_b64 is not None and (want is None or 'costmap' in want):
             images.append({'camera': 'costmap', 'jpeg': cm_b64, 'stamp': cm_summary['stamp'], 'age_s': cm_summary['age_s']})
             img_ts['costmap'] = {'stamp': cm_summary['stamp'], 'age_s': cm_summary['age_s']}
         obstacles = [
@@ -2058,13 +2063,13 @@ class FreeRobot(Node):
             if allow_fb:
                 fb_ok, fb_msg, fb_info = self._force_move_base_toward_map(gx, gy, gyaw, yaw_requested=yaw_requested)
                 self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
-                res = self.observe(wait_sec=1.0)
+                res = self.observe(wait_sec=1.0, include_images=('pi', 'costmap'))
                 res['ok'] = fb_ok
                 res['state']['nav_fallback'] = fb_info
                 res['message'] = f'navigate_to {nav_fail_reason} -> {fb_msg}'
                 return res
             self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
-            res = self.observe(wait_sec=1.0)
+            res = self.observe(wait_sec=1.0, include_images=('pi', 'costmap'))
             res['ok'] = False
             res['state']['nav_fallback'] = {
                 'used': False,
@@ -2088,7 +2093,7 @@ class FreeRobot(Node):
             return res
 
         self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=1.0, include_images=('pi', 'costmap'))
         res['ok'] = True
         res['message'] = f'navigate_to succeeded target map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
         return res
@@ -2145,7 +2150,7 @@ class FreeRobot(Node):
             parts.append(r_msg)
             if not r_ok:
                 self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
-                res = self.observe(wait_sec=1.0)
+                res = self.observe(wait_sec=1.0, include_images=('pi', 'costmap'))
                 res['ok'] = False
                 res['message'] = f'move_base stopped during rotate: {r_msg}'
                 return res
@@ -2154,7 +2159,7 @@ class FreeRobot(Node):
             parts.append(d_msg)
             ok = d_ok
         self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=1.0, include_images=('pi', 'costmap'))
         res['ok'] = ok
         res['message'] = f'move_base ({" -> ".join(parts)})' if parts else 'move_base: no motion requested'
         return res
@@ -2364,7 +2369,7 @@ class FreeRobot(Node):
             return {'ok': False, 'message': 'joints must have 4 values [j1, j2, j3, j4]'}
         ok, detail = self._send_smooth_arm(joints, duration=duration)
         self._wait_fresh_wrist(timeout=2.4, settle_s=0.35, require_wrist=True)
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=1.0, include_images=('wrist',))
         res['ok'] = ok
         res['message'] = f'move_joints {detail} target={[round(float(v), 3) for v in joints]}'
         return res
@@ -2424,7 +2429,7 @@ class FreeRobot(Node):
             self._holding_item = False
         elif float(position) < 0.0 and measured is not None and (-0.0065 < measured < 0.014):
             self._holding_item = True
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=0.6, include_images=())
         res['ok'] = ok
         res['message'] = f'set_gripper target={float(position):.4f} measured={measured}'
         return res
@@ -2542,7 +2547,15 @@ class FreeRobot(Node):
             th.join()
 
         self._wait_fresh_wrist(timeout=2.4, settle_s=0.35, require_wrist=has_arm)
-        res = self.observe(wait_sec=0.9)
+        if has_base and has_arm:
+            inc = ('wrist', 'pi')
+        elif has_base:
+            inc = ('pi', 'costmap')
+        elif has_arm:
+            inc = ('wrist',)
+        else:
+            inc = ()
+        res = self.observe(wait_sec=0.9, include_images=inc)
         all_ok = all(v[0] for v in results.values())
         summary = ' | '.join(f'{k}={v[1]}' for k, v in results.items())
         res['ok'] = all_ok
@@ -2727,13 +2740,13 @@ class FreeRobot(Node):
         self._send_gripper(0.0185, duration=0.55)
         ok_pre, det_pre = self._send_smooth_arm(q_pre, duration=0.80)
         if not ok_pre:
-            res = self.observe(wait_sec=1.0)
+            res = self.observe(wait_sec=1.0, include_images=('wrist', 'pi'))
             res['ok'] = False
             res['message'] = f'grasp_at pregrasp failed ({det_pre})'
             return res
         ok_in, det_in = self._send_cartesian_line((px, py, pz), (x, y, z), p_sol, duration=0.75, preplanned=entry_qs)
         if not ok_in:
-            res = self.observe(wait_sec=1.0)
+            res = self.observe(wait_sec=1.0, include_images=('wrist', 'pi'))
             res['ok'] = False
             res['message'] = f'grasp_at entry failed ({det_in})'
             return res
@@ -2757,7 +2770,7 @@ class FreeRobot(Node):
             if grasped:
                 self._mark_item_picked_near_map(mp_grasp[0], mp_grasp[1], radius=0.30)
         self._holding_item = bool(grasped)
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=1.0, include_images=('pi',) if grasped else ('wrist', 'pi'))
         res['ok'] = grasped
         res['message'] = (
             f'grasp_at {"grasped_and_tucked" if grasped else "empty_close"} at ({x:.3f}, {y:.3f}, {z:.3f}, pitch={p_sol:.3f}) '
@@ -3294,7 +3307,7 @@ class FreeRobot(Node):
             and (ang_f is None or abs(ang_f) <= 0.09)
             and (dist_f is None or abs(dist_f - standoff_m) <= 0.08)
         )
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=1.0, include_images=('pi', 'costmap'))
         res['ok'] = aligned
         res['state']['bin_alignment'] = {
             'aligned': aligned,
