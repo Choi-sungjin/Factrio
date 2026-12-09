@@ -3,12 +3,12 @@ set -eo pipefail
 
 DOMAIN_ID="${ASTRA_REAL_ROS_DOMAIN_ID:-42}"
 CONTAINER="${ASTRA_SIM_CONTAINER:-astrav2-experiment}"
-BIN_MODE="${ASTRA_BIN_MODE:-throw_first}"
+BIN_MODE="${ASTRA_BIN_MODE:-place_first}"
 PASS_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bin-mode)
-      BIN_MODE="${2:-throw_first}"
+      BIN_MODE="${2:-place_first}"
       shift 2
       ;;
     --bin-mode=*)
@@ -24,8 +24,8 @@ done
 case "${BIN_MODE}" in
   throw_first|place_first|auto) ;;
   *)
-    echo "[start_factrio_pc] WARN: invalid BIN_MODE='${BIN_MODE}' (use throw_first|place_first|auto); defaulting to throw_first" >&2
-    BIN_MODE="throw_first"
+    echo "[start_factrio_pc] WARN: invalid BIN_MODE='${BIN_MODE}' (use throw_first|place_first|auto); defaulting to place_first" >&2
+    BIN_MODE="place_first"
     ;;
 esac
 PI_HOST="${ASTRA_PI_HOST:-pa03.local}"

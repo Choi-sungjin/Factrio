@@ -464,8 +464,8 @@ class FreeRobot(Node):
         self._last_codex_ai = ''
         self._last_rag = ''
         self._last_measure_map = None
-        _bm = os.environ.get('ASTRA_BIN_MODE', 'throw_first').strip().lower()
-        self.bin_disposal_mode = _bm if _bm in ('throw_first', 'place_first', 'auto') else 'throw_first'
+        _bm = os.environ.get('ASTRA_BIN_MODE', 'place_first').strip().lower()
+        self.bin_disposal_mode = _bm if _bm in ('throw_first', 'place_first', 'auto') else 'place_first'
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory', callback_group=self.group)
         self.gripper_client = ActionClient(self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory', callback_group=self.group)
         self.nav_client = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=self.group) if NavigateToPose is not None else None

@@ -26,7 +26,7 @@ LOCAL_DOCKER = os.environ.get('ASTRA_LOCAL_DOCKER', '0') == '1'
 WALL_TIME = os.environ.get('ASTRA_WALL_TIME', '1') == '1'
 ROS_LOCALHOST_ONLY = os.environ.get('ASTRA_ROS_LOCALHOST_ONLY', '0' if WALL_TIME else '1')
 FASTDDS_FILE = os.environ.get('ASTRA_FASTDDS_FILE', '')
-BIN_MODE = os.environ.get('ASTRA_BIN_MODE', 'throw_first')
+BIN_MODE = os.environ.get('ASTRA_BIN_MODE', 'place_first')
 BACKEND_SCRIPT = '/astra/ros2_ws/src/factrio_mcp/factrio_mcp/session_node.py'
 
 TOOLS = [
