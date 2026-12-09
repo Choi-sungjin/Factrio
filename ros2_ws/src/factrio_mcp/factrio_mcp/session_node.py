@@ -2731,10 +2731,22 @@ class FreeRobot(Node):
 
         def _capture_continuous_pass(j1_start, j1_end, milestones_rad, j2_p, j3_p, j4_p, tier_name):
             nonlocal fx, fy, cx, cy
+            with self.lock:
+                rx_before_init = float(self.cams['wrist']['rgb_rx'])
             ok_init, det_init = self._send_smooth_arm([j1_start, j2_p, j3_p, j4_p], duration=1.60)
             if not ok_init:
                 return None, f'panorama ({tier_name}) start move failed ({det_init})'
-            time.sleep(0.35 if not self.sim_time else 0.10)
+            # Wait for at least one fresh Wi-Fi frame AFTER reaching start pose so frame 0 is never stale
+            if not self.sim_time:
+                time.sleep(0.45)
+                t_pre = time.monotonic()
+                while time.monotonic() - t_pre < 1.50:
+                    with self.lock:
+                        if float(self.cams['wrist']['rgb_rx']) > rx_before_init:
+                            break
+                    time.sleep(0.03)
+            else:
+                time.sleep(0.10)
             with self.lock:
                 cur_j1_0 = float(self.joints.get('joint1', j1_start))
             dq = abs(j1_end - cur_j1_0)
@@ -2764,13 +2776,14 @@ class FreeRobot(Node):
             if gh is None or not gh.accepted:
                 return None, f'panorama ({tier_name}) continuous sweep rejected'
 
-            pass_frames = []
-            idx = 0
-            descending = (j1_end < j1_start)
-            t_sweep = time.monotonic()
-            max_wait = total_t + 6.0
+            # Record EVERY unique incoming Wi-Fi frame during the continuous sweep, with timestamped joint1
+            # compensated for ~0.25s Wi-Fi camera pipeline latency so no frame is ever duplicated or misaligned.
+            latency_comp_rad = (0.25 * sweep_speed_rad_s * v_sign) if not self.sim_time else 0.0
+            raw_samples = []  # list of (j1_eff, rgb_msg, dep_msg, info_msg, dep_info, rx_now)
             last_rx = -1.0
-            while idx < len(milestones_rad) and (time.monotonic() - t_sweep) < max_wait:
+            t_sweep = time.monotonic()
+            max_wait = total_t + 1.5
+            while (time.monotonic() - t_sweep) < max_wait:
                 with self.lock:
                     cur_j1 = self.joints.get('joint1')
                     rx_now = float(self.cams['wrist']['rgb_rx'])
@@ -2778,44 +2791,59 @@ class FreeRobot(Node):
                     dep_msg = self.cams['wrist']['depth']
                     info_msg = self.cams['wrist']['rgb_info']
                     dep_info = self.cams['wrist']['depth_info'] or info_msg
-                reached = (cur_j1 is not None) and (
-                    (cur_j1 <= milestones_rad[idx]) if descending else (cur_j1 >= milestones_rad[idx])
-                )
-                if reached:
-                    # Wait briefly (up to 0.35s) if Wi-Fi hasn't delivered a newer frame since the previous capture,
-                    # but NEVER drop a milestone so there are no black gaps in the stitched panorama.
-                    if rx_now <= last_rx:
-                        t_w = time.monotonic()
-                        while time.monotonic() - t_w < 0.35:
-                            with self.lock:
-                                rx_now = float(self.cams['wrist']['rgb_rx'])
-                                if rx_now > last_rx:
-                                    cur_j1 = self.joints.get('joint1', cur_j1)
-                                    rgb_msg = self.cams['wrist']['rgb']
-                                    dep_msg = self.cams['wrist']['depth']
-                                    info_msg = self.cams['wrist']['rgb_info']
-                                    dep_info = self.cams['wrist']['depth_info'] or info_msg
-                                    break
-                            time.sleep(0.01)
-                    if rgb_msg is not None:
-                        last_rx = max(last_rx, rx_now)
-                        if info_msg is not None and len(info_msg.k) >= 6 and float(info_msg.k[0]) > 10.0:
-                            fx, fy = float(info_msg.k[0]), float(info_msg.k[4])
-                            cx, cy = float(info_msg.k[2]), float(info_msg.k[5])
-                        rgb = decode_rgb(rgb_msg)
-                        tags = self._get_tags('wrist', rgb, info_msg)
-                        self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
-                        self._auto_scan_depth_to_costmap(dep_msg, dep_info)
-                        j1_val = float(cur_j1)
-                        pass_frames.append((j1_val, rgb, tags))
-                        views.append({'tier': tier_name, 'joint1_rad': round(j1_val, 3), 'deg': round(math.degrees(j1_val), 1), 'tags': tags})
-                    idx += 1
-                time.sleep(0.008)
+                if cur_j1 is not None and rgb_msg is not None and rx_now > last_rx:
+                    last_rx = rx_now
+                    j1_eff = max(-2.75, min(2.75, float(cur_j1) - latency_comp_rad))
+                    raw_samples.append((j1_eff, rgb_msg, dep_msg, info_msg, dep_info, rx_now))
+                if cur_j1 is not None and abs(float(cur_j1) - j1_end) < 0.06 and (time.monotonic() - t_sweep) > total_t * 0.85:
+                    # Wait 0.35s past motion end to catch final Wi-Fi frame at j1_end
+                    t_tail = time.monotonic()
+                    while time.monotonic() - t_tail < 0.35:
+                        with self.lock:
+                            rx_now = float(self.cams['wrist']['rgb_rx'])
+                            rgb_msg = self.cams['wrist']['rgb']
+                            dep_msg = self.cams['wrist']['depth']
+                            info_msg = self.cams['wrist']['rgb_info']
+                            dep_info = self.cams['wrist']['depth_info'] or info_msg
+                        if rgb_msg is not None and rx_now > last_rx:
+                            last_rx = rx_now
+                            raw_samples.append((float(j1_end), rgb_msg, dep_msg, info_msg, dep_info, rx_now))
+                        time.sleep(0.02)
+                    break
+                time.sleep(0.015)
+
             try:
-                wait_future(gh.get_result_async(), 2.5)
+                wait_future(gh.get_result_async(), 2.0)
             except Exception:
                 pass
-            time.sleep(0.15)
+            time.sleep(0.10)
+
+            # Pick the closest UNIQUE fresh frame for each target milestone (never duplicating a frame!)
+            used_indices = set()
+            pass_frames = []
+            for target_j1 in milestones_rad:
+                best_i = None
+                best_err = 1e9
+                for si, sample in enumerate(raw_samples):
+                    if si in used_indices:
+                        continue
+                    err = abs(sample[0] - target_j1)
+                    if err < best_err:
+                        best_err = err
+                        best_i = si
+                if best_i is None:
+                    continue
+                used_indices.add(best_i)
+                j1_val, rgb_msg, dep_msg, info_msg, dep_info, _ = raw_samples[best_i]
+                if info_msg is not None and len(info_msg.k) >= 6 and float(info_msg.k[0]) > 10.0:
+                    fx, fy = float(info_msg.k[0]), float(info_msg.k[4])
+                    cx, cy = float(info_msg.k[2]), float(info_msg.k[5])
+                rgb = decode_rgb(rgb_msg)
+                tags = self._get_tags('wrist', rgb, info_msg)
+                self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
+                self._auto_scan_depth_to_costmap(dep_msg, dep_info)
+                pass_frames.append((j1_val, rgb, tags))
+                views.append({'tier': tier_name, 'joint1_rad': round(j1_val, 3), 'deg': round(math.degrees(j1_val), 1), 'tags': tags})
             return pass_frames, None
 
         frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.50, -0.10, 0.42, 'upper_far')
