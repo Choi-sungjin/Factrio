@@ -41,8 +41,8 @@ arm_jog_node:
     pose_standby: [0.0, -1.95, 1.45, 0.55]
     pose_forward: [0.0, 0.15, 0.00, 0.00]
     pose_flat: [0.0, 1.3854, -1.3854, 0.0000]  # True max horizontal reach unlocked by joint3=-1.53r (x=300 mm, z=168 mm)
-    pose_look: [0.0169, -0.9173, 0.5952, 0.9403]
-    pose_look_gripper: 0.0192  # Open gripper in `look` pose so fingers stay clear of D435 FoV & ready to grasp
+    pose_look: [0.0169, -0.9173, 0.5952, 0.9403]  # gpt-action-policy kPoseLookRad
+    pose_look_gripper: 0.0185  # Jitter-free max open (1.6mm inside 0.0201m hard stop); fingers clear of D435 FoV
 
     # Empty = interactive keyboard jog; "home"|"standby"|"forward"|"flat"|"look" = one-shot preset move
     preset: ""

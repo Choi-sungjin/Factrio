@@ -2704,128 +2704,133 @@ class FreeRobot(Node):
             out = cv2.resize(out, (2048, max(200, int(round(out.shape[0] * scale)))), interpolation=cv2.INTER_AREA)
         return out
 
-    def scan_panorama(self, angles=None, stow_after: bool = True):
+    def scan_panorama(self, angles=None, stow_after: bool = True, sweep_speed_rad_s: float = 0.40):
         if angles is None:
-            # 8 symmetric views in [-2.72, +2.72] rad (0.777 rad = 44.5 deg step < 55.6 deg HFOV => 11 deg overlap, +-183.6 deg full 360!)
-            angles = [2.72, 1.94, 1.17, 0.39, -0.39, -1.17, -1.94, -2.72]
+            # 11 triggers at every 30 deg (+150 to -150 deg) during continuous +2.72 <-> -2.72 rad sweep
+            angles = [math.radians(d) for d in (150, 120, 90, 60, 30, 0, -30, -60, -90, -120, -150)]
         angles = [max(-2.75, min(2.75, float(a))) for a in angles]
+        sweep_speed_rad_s = max(0.15, min(2.0, float(sweep_speed_rad_s)))
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
         cur_grip = self.joint_summary().get('gripper')
         if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
             # Empty closed/half-closed gripper blocks bottom-center camera view; open wide automatically
             self._send_gripper(0.0185, duration=0.40)
-        # High vantage (z~0.42 m) with link5 pitch -0.18 rad + 30 deg D435 bracket = net ~20 deg down:
-        # Top ray reaches horizon (-1.6 deg) so all far objects & bins/AprilTags are visible; bottom ray reaches ~0.45 m floor!
-        j2, j3, j4 = -0.50, -0.10, 0.42
-        frames_with_angles = []
-        views = []
+        # Dual-tier continuous 360 panorama (non-stop sweep, 30 deg capture flags, zero blind spots):
+        #  - Pass 1 (UPPER / FAR):  j2=-0.50, j3=-0.10, j4=+0.42 (+2.72 -> -2.72 rad continuous)
+        #  - Pass 2 (LOWER / NEAR): j2=-0.9173, j3=+0.5952, j4=+0.9403 (-2.72 -> +2.72 rad continuous, reversed)
         fx, fy, cx, cy = 610.0, 610.0, 320.0, 240.0
-        for idx, j1 in enumerate(angles):
-            # Smooth sweep with encoder arrival check + camera pipeline flush (zero motion blur)
-            dur = (0.85 if idx == 0 else 0.60) if not self.sim_time else (0.75 if idx == 0 else 0.45)
-            ok_step, det_step = self._send_smooth_arm([j1, j2, j3, j4], duration=dur)
-            if not ok_step:
-                return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
-            if not self.sim_time:
-                # 1) Wait until ALL arm joints (esp. joint1 & joint2 shoulder) converge within +-5 deg (0.0873 rad)
-                #    AND encoder positions completely stop changing (<0.003 rad per 60ms for 3 consecutive ticks = 180ms motionless)
-                target_q_step = (j1, j2, j3, j4)
-                t_arr = time.monotonic()
-                prev_q = None
-                still_hits = 0
-                while time.monotonic() - t_arr < 2.20:
-                    with self.lock:
-                        cur_q = [self.joints.get(n) for n in ARM_JOINTS]
-                    if all(v is not None for v in cur_q):
-                        cur_q = [float(v) for v in cur_q]
-                        within_5deg = all(abs(cur_q[i] - target_q_step[i]) <= 0.0873 for i in range(4))
-                        stopped = (prev_q is not None) and all(abs(cur_q[i] - prev_q[i]) < 0.002 for i in range(4))
-                        if within_5deg and stopped:
-                            still_hits += 1
-                            if still_hits >= 3:
-                                break
-                        else:
-                            still_hits = 0
-                        prev_q = cur_q
-                    time.sleep(0.06)
-                # 2) Wait 0.45s past Wi-Fi pipeline latency so we never match two stale frames from the previous angle,
-                #    then drain until two consecutive new RGB frames are truly static (mean pixel diff < 1.6)
-                time.sleep(0.45)
-                prev_gray = None
-                seen_rx = float(self.cams['wrist']['rgb_rx'])
-                best_rgb_msg, best_dep_msg = None, None
-                t_flush = time.monotonic()
-                while (time.monotonic() - t_flush) < 2.80:
-                    with self.lock:
-                        rx_now = float(self.cams['wrist']['rgb_rx'])
-                        rm = self.cams['wrist']['rgb']
-                        dm = self.cams['wrist']['depth']
-                    if rx_now > seen_rx and rm is not None:
-                        seen_rx = rx_now
-                        best_rgb_msg, best_dep_msg = rm, dm
-                        try:
-                            cur_gray = cv2.resize(cv2.cvtColor(decode_rgb(rm), cv2.COLOR_RGB2GRAY), (160, 120))
-                            if prev_gray is not None:
-                                diff = float(np.mean(np.abs(cur_gray.astype(np.float32) - prev_gray.astype(np.float32))))
-                                if diff < 1.6:
-                                    break
-                            prev_gray = cur_gray
-                        except Exception:
-                            pass
-                    time.sleep(0.03)
-            else:
-                best_rgb_msg, best_dep_msg = None, None
-                time.sleep(0.18)
+        views = []
+
+        def _capture_continuous_pass(j1_start, j1_end, milestones_rad, j2_p, j3_p, j4_p, tier_name):
+            nonlocal fx, fy, cx, cy
+            ok_init, det_init = self._send_smooth_arm([j1_start, j2_p, j3_p, j4_p], duration=1.60)
+            if not ok_init:
+                return None, f'panorama ({tier_name}) start move failed ({det_init})'
+            time.sleep(0.35 if not self.sim_time else 0.10)
             with self.lock:
-                rgb_msg = best_rgb_msg or self.cams['wrist']['rgb']
-                dep_msg = best_dep_msg or self.cams['wrist']['depth']
-                info_msg = self.cams['wrist']['rgb_info']
-                dep_info = self.cams['wrist']['depth_info'] or info_msg
-            if rgb_msg is None:
-                continue
-            if info_msg is not None and len(info_msg.k) >= 6 and float(info_msg.k[0]) > 10.0:
-                fx, fy = float(info_msg.k[0]), float(info_msg.k[4])
-                cx, cy = float(info_msg.k[2]), float(info_msg.k[5])
-            rgb = decode_rgb(rgb_msg)
-            tags = self._get_tags('wrist', rgb, info_msg)
-            self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
-            self._auto_scan_depth_to_costmap(dep_msg, dep_info)
-            deg = math.degrees(j1)
-            frames_with_angles.append((j1, rgb, tags))
-            views.append({'joint1_rad': round(j1, 3), 'deg': round(deg, 1), 'tags': tags})
-        # If fewer than 2 bins were detected during floor panorama, do a quick horizontal far-range sweep
-        # (link5 pitch = -0.52 rad cancels the 30-deg downward D435 bracket so D435 looks level across the arena for far bin tags)
-        if len(self.bin_memory) < 2:
-            far_j2, far_j3, far_j4 = -0.55, 0.25, -0.22
-            for fj1 in (0.6, 0.0, -0.6):
-                if len(self.bin_memory) >= 2:
-                    break
-                ok_f, _ = self._send_smooth_arm([fj1, far_j2, far_j3, far_j4], duration=0.65)
-                if not ok_f:
-                    continue
-                self._wait_fresh_wrist(timeout=1.5, settle_s=0.35)
+                cur_j1_0 = float(self.joints.get('joint1', j1_start))
+            dq = abs(j1_end - cur_j1_0)
+            total_t = max(0.8, dq / sweep_speed_rad_s)
+            n_pts = 40
+            v_sign = -1.0 if j1_end < cur_j1_0 else 1.0
+            q_start = [cur_j1_0, j2_p, j3_p, j4_p]
+            q_end = [j1_end, j2_p, j3_p, j4_p]
+
+            goal = FollowJointTrajectory.Goal()
+            goal.trajectory.joint_names = ARM_JOINTS
+            goal.goal_tolerance = [
+                JointTolerance(name='joint1', position=0.15),
+                JointTolerance(name='joint2', position=0.10),
+            ]
+            pts = []
+            for i in range(1, n_pts + 1):
+                frac = i / float(n_pts)
+                pt = JointTrajectoryPoint()
+                pt.positions = [q_start[k] + (q_end[k] - q_start[k]) * frac for k in range(4)]
+                pt.velocities = [v_sign * sweep_speed_rad_s if i < n_pts else 0.0, 0.0, 0.0, 0.0]
+                t_pt = total_t * frac
+                pt.time_from_start = BuiltinDuration(sec=int(t_pt), nanosec=int((t_pt - int(t_pt)) * 1e9))
+                pts.append(pt)
+            goal.trajectory.points = pts
+            gh = wait_future(self.arm_client.send_goal_async(goal), 5.0)
+            if gh is None or not gh.accepted:
+                return None, f'panorama ({tier_name}) continuous sweep rejected'
+
+            pass_frames = []
+            idx = 0
+            descending = (j1_end < j1_start)
+            t_sweep = time.monotonic()
+            max_wait = total_t + 6.0
+            while idx < len(milestones_rad) and (time.monotonic() - t_sweep) < max_wait:
                 with self.lock:
-                    w_rgb_f = self.cams['wrist']['rgb']
-                    w_info_f = self.cams['wrist']['rgb_info']
-                    w_dep_f = self.cams['wrist']['depth']
-                    w_dinfo_f = self.cams['wrist']['depth_info'] or w_info_f
-                if w_rgb_f is not None:
-                    rgb_f = decode_rgb(w_rgb_f)
-                    ftags = self._get_tags('wrist', rgb_f, w_info_f)
-                    if ftags:
-                        self._record_tags_to_bin_memory('wrist', ftags, w_dep_f, w_dinfo_f)
-                        views.append({'angle_rad': round(fj1, 3), 'mode': 'far_bin_horizon', 'tags': ftags})
+                    cur_j1 = self.joints.get('joint1')
+                    rgb_msg = self.cams['wrist']['rgb']
+                    dep_msg = self.cams['wrist']['depth']
+                    info_msg = self.cams['wrist']['rgb_info']
+                    dep_info = self.cams['wrist']['depth_info'] or info_msg
+                reached = (cur_j1 is not None) and (
+                    (cur_j1 <= milestones_rad[idx]) if descending else (cur_j1 >= milestones_rad[idx])
+                )
+                if reached:
+                    if rgb_msg is not None:
+                        if info_msg is not None and len(info_msg.k) >= 6 and float(info_msg.k[0]) > 10.0:
+                            fx, fy = float(info_msg.k[0]), float(info_msg.k[4])
+                            cx, cy = float(info_msg.k[2]), float(info_msg.k[5])
+                        rgb = decode_rgb(rgb_msg)
+                        tags = self._get_tags('wrist', rgb, info_msg)
+                        self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
+                        self._auto_scan_depth_to_costmap(dep_msg, dep_info)
+                        j1_val = float(cur_j1)
+                        pass_frames.append((j1_val, rgb, tags))
+                        views.append({'tier': tier_name, 'joint1_rad': round(j1_val, 3), 'deg': round(math.degrees(j1_val), 1), 'tags': tags})
+                    idx += 1
+                time.sleep(0.008)
+            try:
+                wait_future(gh.get_result_async(), 2.5)
+            except Exception:
+                pass
+            time.sleep(0.15)
+            return pass_frames, None
+
+        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.50, -0.10, 0.42, 'upper_far')
+        if err_u:
+            return {'ok': False, 'message': err_u}
+        frames_lower, err_l = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.9173, 0.5952, 0.9403, 'lower_near')
+        if err_l:
+            return {'ok': False, 'message': err_l}
         if stow_after:
-            self._send_smooth_arm([0.0, -1.40, 1.10, 0.30], duration=0.80)
+            self._send_smooth_arm([0.0, -1.31, 1.05, 0.26], duration=0.90)
             time.sleep(0.10)
-        if not frames_with_angles:
+        if not frames_upper and not frames_lower:
             return {'ok': False, 'message': 'panorama failed: no wrist camera frames received', 'images': [], 'state': {}}
-        pano = self._stitch_cylindrical_panorama(frames_with_angles, fx=fx, fy=fy, cx=cx, cy=cy)
+
+        rows = []
+        for title, frs in (
+            (f'UPPER (FAR: arena & bins) | continuous {sweep_speed_rad_s:.2f} rad/s | j2=-0.50, j3=-0.10, j4=+0.42',
+             sorted(frames_upper, key=lambda x: x[0], reverse=True)),
+            (f'LOWER (NEAR: floor around robot) | continuous {sweep_speed_rad_s:.2f} rad/s | j2=-0.92, j3=+0.60, j4=+0.94',
+             sorted(frames_lower, key=lambda x: x[0], reverse=True)),
+        ):
+            if not frs:
+                continue
+            p = self._stitch_cylindrical_panorama(frs, fx=fx, fy=fy, cx=cx, cy=cy)
+            if p is None:
+                continue
+            bar = np.zeros((24, p.shape[1], 3), dtype=np.uint8)
+            cv2.putText(bar, title, (10, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (235, 245, 255), 1, cv2.LINE_AA)
+            rows.append(np.vstack([bar, p]))
+        w_max = max(r.shape[1] for r in rows)
+        aligned_rows = []
+        for r in rows:
+            if r.shape[1] < w_max:
+                r = np.hstack([r, np.zeros((r.shape[0], w_max - r.shape[1], 3), dtype=np.uint8)])
+            aligned_rows.append(r)
+        pano = np.vstack(aligned_rows) if len(aligned_rows) > 1 else aligned_rows[0]
         pano_b64 = encode_jpeg_b64(pano, quality=85)
         return {
             'ok': True,
-            'message': f'seamless cylindrical panorama stitched across {len(frames_with_angles)} angles ({angles[0]:+.2f} to {angles[-1]:+.2f} rad)',
+            'message': f'dual-tier continuous 360 panorama stitched at {sweep_speed_rad_s:.2f} rad/s (upper={len(frames_upper)}, lower={len(frames_lower)})',
             'images': [{'camera': 'wrist_panorama', 'jpeg': pano_b64}],
             'state': {
                 'pose_map': self.lookup_pose('map'),
