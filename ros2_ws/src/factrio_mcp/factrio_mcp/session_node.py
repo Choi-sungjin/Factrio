@@ -25,6 +25,7 @@ import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration as BuiltinDuration
 from control_msgs.action import FollowJointTrajectory
+from control_msgs.msg import JointTolerance
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
 try:
@@ -2246,6 +2247,10 @@ class FreeRobot(Node):
                 dur = max(dur, 0.90)
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ARM_JOINTS
+        goal.goal_tolerance = [
+            JointTolerance(name='joint1', position=0.0873),
+            JointTolerance(name='joint2', position=0.0873),
+        ]
         if q0 is None or steps <= 1:
             pt = JointTrajectoryPoint()
             pt.positions = q1
@@ -2318,10 +2323,10 @@ class FreeRobot(Node):
 
     def move_arm(self, x=None, y=None, z=None, pitch=None, joints=None, preset=None, duration: float = 0.85):
         presets = {
-            'stow': [0.0, -1.40, 1.10, 0.30],
+            'stow': [0.0, -1.31, 1.05, 0.26],
             'carry': [0.0, -0.747, 0.648, 0.099],
             'look_down': [0.0, -0.50, -0.10, 1.15],
-            'look_back': [-3.1416, -0.50, -0.10, 1.15],
+            'look_back': [-2.80, -0.50, -0.10, 1.15],
         }
         if preset is not None:
             if preset not in presets:
@@ -2407,6 +2412,10 @@ class FreeRobot(Node):
             dur = max(dur, 0.85)
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ARM_JOINTS
+        goal.goal_tolerance = [
+            JointTolerance(name='joint1', position=0.0873),
+            JointTolerance(name='joint2', position=0.0873),
+        ]
         pts = []
         for idx, (s, q) in enumerate(qs):
             t = dur * s
@@ -2446,6 +2455,10 @@ class FreeRobot(Node):
             dur = max(dur, 0.95)
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = ARM_JOINTS
+        goal.goal_tolerance = [
+            JointTolerance(name='joint1', position=0.0873),
+            JointTolerance(name='joint2', position=0.0873),
+        ]
         pts = []
         dt = dur / float(max(1, n - 1))
         for idx, q in enumerate(wps):
@@ -2692,36 +2705,45 @@ class FreeRobot(Node):
 
     def scan_panorama(self, angles=None, stow_after: bool = True):
         if angles is None:
-            # 5 views covering ~344 deg (front + left/right sides + rear-left/rear-right) within URDF joint1 +-2.827 rad limit
-            angles = [2.40, 1.20, 0.0, -1.20, -2.40]
-        angles = [max(-3.1416, min(2.82, float(a))) for a in angles]
+            # 8 symmetric views in [-2.80, +2.80] rad (within Pi URDF +-2.827 rad limit):
+            # 0.80 rad (45.8 deg) step < 55.6 deg D435 HFOV => +114 px overlap everywhere & +188.2/-188.2 deg (16.4 deg rear overlap at 180 deg!)
+            angles = [2.80, 2.00, 1.20, 0.40, -0.40, -1.20, -2.00, -2.80]
+        angles = [max(-2.80, min(2.80, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
         cur_grip = self.joint_summary().get('gripper')
-        if cur_grip is None or cur_grip <= 0.0005:
-            # Empty closed gripper blocks bottom-center camera view; open automatically (never open if holding an object)
+        if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
+            # Empty closed/half-closed gripper blocks bottom-center camera view; open wide automatically
             self._send_gripper(0.0185, duration=0.40)
-        # Pitch link5 steeper downward (+0.35 rad -> camera ~50.1 deg down at z~0.30m) so near-field floor from 0.20m right next to chassis is visible!
-        j2, j3, j4 = -0.72, 0.25, 0.82
+        # High vantage (z~0.42 m) with link5 pitch -0.18 rad + 30 deg D435 bracket = net ~20 deg down:
+        # Top ray reaches horizon (-1.6 deg) so all far objects & bins/AprilTags are visible; bottom ray reaches ~0.45 m floor!
+        j2, j3, j4 = -0.50, -0.10, 0.42
         frames_with_angles = []
         views = []
         fx, fy, cx, cy = 610.0, 610.0, 320.0, 240.0
         for idx, j1 in enumerate(angles):
-            # Crisp, fast sweep: 0.95s first move, 0.72s per step, 0.35s settle + fresh-frame check
-            dur = (0.95 if idx == 0 else 0.72) if not self.sim_time else (0.85 if idx == 0 else 0.55)
+            # Smooth sweep with encoder arrival check + camera pipeline flush (zero motion blur)
+            dur = (0.85 if idx == 0 else 0.60) if not self.sim_time else (0.75 if idx == 0 else 0.45)
             ok_step, det_step = self._send_smooth_arm([j1, j2, j3, j4], duration=dur)
             if not ok_step:
                 return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
-            time.sleep(0.35 if not self.sim_time else 0.20)
             if not self.sim_time:
-                with self.lock:
-                    prev_msg = self.cams['wrist']['rgb']
-                t_wait = time.monotonic()
-                while time.monotonic() - t_wait < 0.85:
+                t_arr = time.monotonic()
+                while time.monotonic() - t_arr < 0.80:
                     with self.lock:
-                        if self.cams['wrist']['rgb'] is not prev_msg:
+                        cur_j1 = self.joints.get('joint1')
+                    if cur_j1 is not None and abs(float(cur_j1) - j1) < 0.05:
+                        break
+                    time.sleep(0.03)
+                time.sleep(0.65)
+                t_settled = time.monotonic()
+                while time.monotonic() - t_settled < 0.90:
+                    with self.lock:
+                        if self.cams['wrist']['rgb_rx'] >= t_settled:
                             break
                     time.sleep(0.03)
+            else:
+                time.sleep(0.18)
             with self.lock:
                 rgb_msg = self.cams['wrist']['rgb']
                 dep_msg = self.cams['wrist']['depth']
