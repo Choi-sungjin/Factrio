@@ -1356,6 +1356,87 @@ class FreeRobot(Node):
             not_ee = np.linalg.norm(pts_b - ee_xyz, axis=1) > 0.12
         else:
             not_ee = np.ones(len(pts_b), dtype=bool)
+        # --- 1) Precompute near-field state.visible_objects (includes close grasp zone & low lying cans/packs!) ---
+        not_chassis_near = ~((pts_b[:, 0] > -0.23) & (pts_b[:, 0] < 0.125) & (np.abs(pts_b[:, 1]) < 0.165))
+        keep_near = (
+            not_chassis_near
+            & not_ee
+            & (pts_b[:, 2] > 0.024)
+            & (pts_b[:, 2] < 0.26)
+            & (rad_b < 0.75)
+        )
+        obj_near = pts_b[keep_near]
+        vis_objs = []
+        if len(obj_near) >= 15:
+            cell_n = 0.025
+            xn_min, xn_max = -0.80, 0.80
+            yn_min, yn_max = -0.80, 0.80
+            gwn = int(math.ceil((xn_max - xn_min) / cell_n))
+            ghn = int(math.ceil((yn_max - yn_min) / cell_n))
+            gxn = np.clip(((obj_near[:, 0] - xn_min) / cell_n).astype(int), 0, gwn - 1)
+            gyn = np.clip(((obj_near[:, 1] - yn_min) / cell_n).astype(int), 0, ghn - 1)
+            grid_n = np.zeros((ghn, gwn), dtype=np.uint8)
+            grid_n[gyn, gxn] = 255
+            n_lbls, lbls_n, _, _ = cv2.connectedComponentsWithStats(grid_n, connectivity=8)
+            pt_lbls_n = lbls_n[gyn, gxn]
+            for lbl in range(1, n_lbls):
+                cpts = obj_near[pt_lbls_n == lbl]
+                if len(cpts) < 15:
+                    continue
+                lo = np.percentile(cpts, 5, axis=0)
+                hi = np.percentile(cpts, 95, axis=0)
+                dx = float(hi[0] - lo[0])
+                dy = float(hi[1] - lo[1])
+                dz = float(hi[2])
+                if dx > 0.30 or dy > 0.30 or dx < 0.020 or dy < 0.020 or dz < 0.032:
+                    continue
+                if float(np.percentile(cpts[:, 2], 80)) < 0.035:
+                    continue
+                cx = float(0.5 * (lo[0] + hi[0]))
+                cy = float(0.5 * (lo[1] + hi[1]))
+                r_arm = math.hypot(cx - BASE_X, cy)
+                if r_arm > 0.70:
+                    continue
+                mp = self._base_xy_to_map(cx, cy)
+                if mp is not None:
+                    if self._map_xy_is_static_wall(mp[0], mp[1]):
+                        continue
+                    if any(math.hypot(mp[0] - b['map_xy'][0], mp[1] - b['map_xy'][1]) < 0.28 for b in self.bin_memory.values() if 'map_xy' in b):
+                        continue
+                az = math.atan2(cy, cx - BASE_X)
+                ca, sa = math.cos(az), math.sin(az)
+                rel = cpts[:, :2] - np.array([cx, cy])
+                along = rel[:, 0] * ca + rel[:, 1] * sa
+                across = -rel[:, 0] * sa + rel[:, 1] * ca
+                waist_mm = round(float(np.percentile(across, 95) - np.percentile(across, 5)) * 1000.0, 1)
+                span_along_mm = round(float(np.percentile(along, 95) - np.percentile(along, 5)) * 1000.0, 1)
+                cov = np.cov(rel.T) if len(rel) >= 4 else np.eye(2)
+                eigvals, eigvecs = np.linalg.eigh(cov)
+                v_maj = eigvecs[:, int(np.argmax(eigvals))]
+                axis_ang = math.atan2(float(v_maj[1]), float(v_maj[0]))
+                off_deg = abs(math.degrees(math.atan2(math.sin(axis_ang - az), math.cos(axis_ang - az))))
+                if off_deg > 90.0:
+                    off_deg = 180.0 - off_deg
+                upright = dz >= 0.095
+                rec_z = round(min(max(dz * 0.52, 0.065), 0.110), 3) if upright else 0.032
+                rec_pitch = 0.30 if upright else 0.95
+                vis_objs.append({
+                    'base_xy': [round(cx, 3), round(cy, 3)],
+                    'map_xy': [round(mp[0], 3), round(mp[1], 3)] if mp is not None else None,
+                    'r_arm_m': round(r_arm, 3),
+                    'in_grasp_range': bool(r_arm <= 0.275),
+                    'height_m': round(dz, 3),
+                    'pose_type': 'upright' if upright else 'lying',
+                    'waist_across_jaw_mm': waist_mm,
+                    'span_along_mm': span_along_mm,
+                    'axis_off_arm_deg': round(off_deg, 1),
+                    'jaw_fit_68mm': bool(waist_mm <= 68.0),
+                    'recommended_grasp': {'x': round(cx, 3), 'y': round(cy, 3), 'z': rec_z, 'pitch': rec_pitch},
+                })
+        vis_objs.sort(key=lambda o: o['r_arm_m'])
+        self._last_visible_objects = vis_objs[:5]
+
+        # --- 2) Arena-wide costmap trash/obstacle marks (excludes close chassis ring to avoid false costmap obstacles) ---
         keep = (
             not_chassis
             & not_ee
@@ -1382,7 +1463,6 @@ class FreeRobot(Node):
 
         added = 0
         seen_ids: set[int] = set()
-        vis_objs = []
         pt_labels = labels[gy, gx]
         for lbl in range(1, num_labels):
             cpts = obj[pt_labels == lbl]
@@ -1417,42 +1497,6 @@ class FreeRobot(Node):
                             tr['status'] = 'obstacle'
                     self._publish_trash_targets()
                 added += 1
-            # Precompute 3D grasp geometry so AI can grasp directly without extra measure_pixel LLM turns
-            r_arm = math.hypot(cx - BASE_X, cy)
-            if r_arm <= 0.70:
-                az = math.atan2(cy, cx - BASE_X)
-                ca, sa = math.cos(az), math.sin(az)
-                rel = cpts[:, :2] - np.array([cx, cy])
-                along = rel[:, 0] * ca + rel[:, 1] * sa
-                across = -rel[:, 0] * sa + rel[:, 1] * ca
-                waist_mm = round(float(np.percentile(across, 95) - np.percentile(across, 5)) * 1000.0, 1)
-                span_along_mm = round(float(np.percentile(along, 95) - np.percentile(along, 5)) * 1000.0, 1)
-                # Principal axis angle vs arm ray
-                cov = np.cov(rel.T) if len(rel) >= 4 else np.eye(2)
-                eigvals, eigvecs = np.linalg.eigh(cov)
-                v_maj = eigvecs[:, int(np.argmax(eigvals))]
-                axis_ang = math.atan2(float(v_maj[1]), float(v_maj[0]))
-                off_deg = abs(math.degrees(math.atan2(math.sin(axis_ang - az), math.cos(axis_ang - az))))
-                if off_deg > 90.0:
-                    off_deg = 180.0 - off_deg
-                upright = dz >= 0.095
-                rec_z = round(min(max(dz * 0.52, 0.065), 0.110), 3) if upright else 0.032
-                rec_pitch = 0.30 if upright else 0.95
-                vis_objs.append({
-                    'base_xy': [round(cx, 3), round(cy, 3)],
-                    'map_xy': [round(mp[0], 3), round(mp[1], 3)],
-                    'r_arm_m': round(r_arm, 3),
-                    'in_grasp_range': bool(r_arm <= 0.275),
-                    'height_m': round(dz, 3),
-                    'pose_type': 'upright' if upright else 'lying',
-                    'waist_across_jaw_mm': waist_mm,
-                    'span_along_mm': span_along_mm,
-                    'axis_off_arm_deg': round(off_deg, 1),
-                    'jaw_fit_68mm': bool(waist_mm <= 68.0),
-                    'recommended_grasp': {'x': round(cx, 3), 'y': round(cy, 3), 'z': rec_z, 'pitch': rec_pitch},
-                })
-        vis_objs.sort(key=lambda o: o['r_arm_m'])
-        self._last_visible_objects = vis_objs[:5]
         self._reconcile_visible_trash_with_depth(pts_b, seen_ids)
         return added
 
@@ -1685,7 +1729,7 @@ class FreeRobot(Node):
             return False
         return True
 
-    def observe(self, wait_sec: float = 10.0):
+    def observe(self, wait_sec: float = 10.0, include_images: bool = True):
         deadline = time.monotonic() + wait_sec
         while time.monotonic() < deadline:
             with self.lock:
@@ -1710,15 +1754,20 @@ class FreeRobot(Node):
         now_w = time.time()
         img_ts = {}
         holding = (not self.sim_time) and self._is_holding_item()
-        # When holding an item, rely ONLY on 3rd-floor pi camera + LiDAR/costmap (skip occluded wrist RGB/depth)
+        js_now = self.joint_summary()
+        ee_now = js_now.get('ee_base_footprint') or {}
+        looking_down = float(ee_now.get('pitch', 0.0)) >= 0.40
+        # Always scan depth -> costmap + state.visible_objects when not holding,
+        # but only attach wrist_depth JPEG when looking down (saves ~25% vision tokens during driving/stow!)
         if not holding and snap['wrist']['depth'] is not None:
             dep = decode_depth_m(snap['wrist']['depth'])
             self._auto_scan_depth_to_costmap(snap['wrist']['depth'], snap['wrist']['depth_info'] or snap['wrist']['rgb_info'])
             age = round(max(0.0, now_m - snap['wrist']['depth_rx']), 2)
             # Use Laptop receive wall-clock (not raw Pi header.stamp) so Pi RTC-less clock drift never triggers false sync errors
             st = round(now_w - age, 3)
-            images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
             img_ts['wrist_depth'] = {'stamp': st, 'age_s': age}
+            if include_images and looking_down:
+                images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
         rgb_cams = ('pi',) if holding else ('wrist', 'pi')
         if holding:
             tags['wrist'] = []
@@ -1727,17 +1776,16 @@ class FreeRobot(Node):
                 rgb = decode_rgb(snap[cam]['rgb'])
                 tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
                 self._record_tags_to_bin_memory(cam, tags[cam], snap[cam]['depth'], snap[cam]['depth_info'] or snap[cam]['rgb_info'])
-                small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
                 age = round(max(0.0, now_m - snap[cam]['rgb_rx']), 2)
                 st = round(now_w - age, 3)
-                images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
                 img_ts[cam] = {'stamp': st, 'age_s': age}
+                if include_images:
+                    small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+                    images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
             else:
                 tags[cam] = []
-        cm_b64, cm_summary = self._render_costmap()
-        if cm_b64 is not None:
-            images.append({'camera': 'costmap', 'jpeg': cm_b64, 'stamp': cm_summary['stamp'], 'age_s': cm_summary['age_s']})
-            img_ts['costmap'] = {'stamp': cm_summary['stamp'], 'age_s': cm_summary['age_s']}
+        # Keep numeric state.costmap summary, skip redundant costmap JPEG image (-25% vision tokens across all turns)
+        _, cm_summary = self._render_costmap()
         obstacles = [
             {'id': t['id'], 'status': t['status'], 'map_xy': [round(t['x'], 3), round(t['y'], 3)], 'size_xy': [round(t['length_m'], 3), round(t['width_m'], 3)]}
             for t in self.trash_registry
@@ -2462,7 +2510,7 @@ class FreeRobot(Node):
             self._holding_item = False
         elif float(position) < 0.0 and measured is not None and (-0.0065 < measured < 0.014):
             self._holding_item = True
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=0.5, include_images=False)
         res['ok'] = ok
         res['message'] = f'set_gripper target={float(position):.4f} measured={measured}'
         return res
