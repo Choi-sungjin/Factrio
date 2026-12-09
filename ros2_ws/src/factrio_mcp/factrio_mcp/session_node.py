@@ -2740,7 +2740,7 @@ class FreeRobot(Node):
                     if all(v is not None for v in cur_q):
                         cur_q = [float(v) for v in cur_q]
                         within_5deg = all(abs(cur_q[i] - target_q_step[i]) <= 0.0873 for i in range(4))
-                        stopped = (prev_q is not None) and all(abs(cur_q[i] - prev_q[i]) < 0.003 for i in range(4))
+                        stopped = (prev_q is not None) and all(abs(cur_q[i] - prev_q[i]) < 0.002 for i in range(4))
                         if within_5deg and stopped:
                             still_hits += 1
                             if still_hits >= 3:
@@ -2749,7 +2749,9 @@ class FreeRobot(Node):
                             still_hits = 0
                         prev_q = cur_q
                     time.sleep(0.06)
-                # 2) Drain Wi-Fi camera queue until two consecutive RGB frames are truly static (mean pixel diff < 1.6)
+                # 2) Wait 0.45s past Wi-Fi pipeline latency so we never match two stale frames from the previous angle,
+                #    then drain until two consecutive new RGB frames are truly static (mean pixel diff < 1.6)
+                time.sleep(0.45)
                 prev_gray = None
                 seen_rx = float(self.cams['wrist']['rgb_rx'])
                 best_rgb_msg, best_dep_msg = None, None
