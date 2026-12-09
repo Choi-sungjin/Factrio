@@ -2654,22 +2654,22 @@ class FreeRobot(Node):
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
         r_arm = math.hypot(x - BASE_X, y)
-        if r_arm > 0.320:
+        if r_arm > 0.280:
             ang = round(math.atan2(y, x - BASE_X), 3)
-            dist = round(max(0.03, r_arm - 0.265), 3)
+            dist = round(max(0.05, r_arm - 0.245), 3)
             return {
                 'ok': False,
                 'message': (
-                    f'grasp_at target too far (r={r_arm:.3f}m > 0.320m, x={x:.3f}m, y={y:.3f}m) — '
-                    f'move closer into optimal range (r<=0.320m, front x~0.185..0.240m) first: '
-                    f'move_base(angle={ang}, distance={dist}).'
+                    f'grasp_at target too far (r={r_arm:.3f}m > 0.280m, x={x:.3f}m, y={y:.3f}m) — '
+                    f'approach ~{int(round(dist*1000))}mm closer into optimal grasp sweet spot (r<=0.280m, target r~0.245m, front x~0.165m) first: '
+                    f'move_robot(angle={ang}, distance={dist}, arm_preset="look_down").'
                 ),
             }
         q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)
         if q_target is None:
             ang = round(math.atan2(y, x - BASE_X), 3)
-            dist = round(max(0.0, r_arm - 0.265), 3)
-            return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move closer first: move_base(angle={ang}, distance={dist}).'}
+            dist = round(max(0.05, r_arm - 0.245), 3)
+            return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move closer first: move_robot(angle={ang}, distance={dist}).'}
 
         mp_grasp = self._base_xy_to_map(x, y)
         if mp_grasp is not None:

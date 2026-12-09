@@ -121,7 +121,7 @@ class PiLidarEstop(Node):
             stop_msg.header.frame_id = 'pi_lidar_estop'
             self.cmd_pub.publish(stop_msg)
             if (not self.active) or (now - self.last_log_t > 1.0):
-                self.get_logger().warn(f'[PI_ESTOP] BRAKING! {reason}')
+                self.get_logger().warning(f'[PI_ESTOP] BRAKING! {reason}')
                 self.last_log_t = now
         elif self.active:
             self.get_logger().info('[PI_ESTOP] Cleared.')
