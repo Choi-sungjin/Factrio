@@ -2633,30 +2633,37 @@ class FreeRobot(Node):
         # Initial horizontal placement from exact servo angle delta (-f * delta_j1)
         j1_left = warped_list[0][0]
         offsets = []
-        cum_dx, cum_dy = 0.0, 0.0
+        cum_dy = 0.0
+        roi_y0 = 10
+        roi_y1 = max(40, int(0.62 * target_h))  # Exclude stationary gripper at bottom 38%
+        tpl_w = max(32, int(0.24 * target_w))
+        tpl_x0 = max(0, target_w - tpl_w - 10)
+
         for idx, (j1, warped, tags) in enumerate(warped_list):
-            nom_x = int(round(-f * (j1 - j1_left)))
             if idx == 0:
                 offsets.append((0, 0))
-            else:
-                prev_j1, prev_w, _ = warped_list[idx - 1]
-                prev_x, prev_y = offsets[-1]
-                step_px = int(round(-f * (j1 - prev_j1)))
-                ov_w = target_w - step_px
-                # Refine overlap shift by +/-18 px via phase correlation when overlap >= 40 px
-                dx_ref, dy_ref = 0.0, 0.0
-                if 40 <= ov_w <= target_w - 20:
-                    strip_a = cv2.cvtColor(prev_w[:, target_w - ov_w:target_w], cv2.COLOR_RGB2GRAY).astype(np.float32)
-                    strip_b = cv2.cvtColor(warped[:, 0:ov_w], cv2.COLOR_RGB2GRAY).astype(np.float32)
-                    try:
-                        (sdx, sdy), resp = cv2.phaseCorrelate(strip_a, strip_b)
-                        if resp > 0.12 and abs(sdx) <= 18.0 and abs(sdy) <= 12.0:
-                            dx_ref, dy_ref = float(sdx), float(sdy)
-                    except Exception:
-                        pass
-                cum_dx += dx_ref
-                cum_dy = max(-16.0, min(16.0, cum_dy + dy_ref))
-                offsets.append((int(round(nom_x - cum_dx)), int(round(-cum_dy))))
+                continue
+
+            prev_j1, prev_w, _ = warped_list[idx - 1]
+            prev_x, prev_y = offsets[-1]
+            nom_step_px = max(24, int(round(-f * (j1 - prev_j1))))
+            step_px = nom_step_px
+
+            try:
+                gray_prev = cv2.cvtColor(prev_w[roi_y0:roi_y1, :], cv2.COLOR_RGB2GRAY)
+                gray_cur = cv2.cvtColor(warped[roi_y0:roi_y1, :], cv2.COLOR_RGB2GRAY)
+                tpl = gray_prev[:, tpl_x0:tpl_x0 + tpl_w]
+                # Only refine shift when template has real visual texture (not uniform grey carpet)
+                if tpl.shape[1] >= 24 and float(np.std(tpl)) > 14.0 and gray_cur.shape[1] > tpl.shape[1] + 8:
+                    res = cv2.matchTemplate(gray_cur, tpl, cv2.TM_CCOEFF_NORMED)
+                    _, max_val, _, max_loc = cv2.minMaxLoc(res)
+                    cand_step = tpl_x0 - int(max_loc[0])
+                    if max_val >= 0.55 and abs(cand_step - nom_step_px) <= 28:
+                        step_px = cand_step
+            except Exception:
+                pass
+
+            offsets.append((prev_x + int(round(step_px)), int(round(-cum_dy))))
 
         min_x = min(ox for ox, _ in offsets)
         min_y = min(oy for _, oy in offsets)
@@ -2706,9 +2713,9 @@ class FreeRobot(Node):
 
     def scan_panorama(self, angles=None, stow_after: bool = True, sweep_speed_rad_s: float = 0.40):
         if angles is None:
-            # 11 triggers at every 30 deg (+150 to -150 deg) during continuous +2.72 <-> -2.72 rad sweep
-            angles = [math.radians(d) for d in (150, 120, 90, 60, 30, 0, -30, -60, -90, -120, -150)]
-        angles = [max(-2.75, min(2.75, float(a))) for a in angles]
+            # 8 symmetric views (44.0 deg step < 55.6 deg HFOV => narrow 11.6 deg overlap: zero blind spots AND zero parallax object duplication!)
+            angles = [2.68, 1.91, 1.15, 0.38, -0.38, -1.15, -1.91, -2.68]
+        angles = [max(-2.72, min(2.72, float(a))) for a in angles]
         sweep_speed_rad_s = max(0.15, min(2.0, float(sweep_speed_rad_s)))
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
@@ -2762,9 +2769,11 @@ class FreeRobot(Node):
             descending = (j1_end < j1_start)
             t_sweep = time.monotonic()
             max_wait = total_t + 6.0
+            last_rx = -1.0
             while idx < len(milestones_rad) and (time.monotonic() - t_sweep) < max_wait:
                 with self.lock:
                     cur_j1 = self.joints.get('joint1')
+                    rx_now = float(self.cams['wrist']['rgb_rx'])
                     rgb_msg = self.cams['wrist']['rgb']
                     dep_msg = self.cams['wrist']['depth']
                     info_msg = self.cams['wrist']['rgb_info']
@@ -2773,7 +2782,23 @@ class FreeRobot(Node):
                     (cur_j1 <= milestones_rad[idx]) if descending else (cur_j1 >= milestones_rad[idx])
                 )
                 if reached:
+                    # Wait briefly (up to 0.35s) if Wi-Fi hasn't delivered a newer frame since the previous capture,
+                    # but NEVER drop a milestone so there are no black gaps in the stitched panorama.
+                    if rx_now <= last_rx:
+                        t_w = time.monotonic()
+                        while time.monotonic() - t_w < 0.35:
+                            with self.lock:
+                                rx_now = float(self.cams['wrist']['rgb_rx'])
+                                if rx_now > last_rx:
+                                    cur_j1 = self.joints.get('joint1', cur_j1)
+                                    rgb_msg = self.cams['wrist']['rgb']
+                                    dep_msg = self.cams['wrist']['depth']
+                                    info_msg = self.cams['wrist']['rgb_info']
+                                    dep_info = self.cams['wrist']['depth_info'] or info_msg
+                                    break
+                            time.sleep(0.01)
                     if rgb_msg is not None:
+                        last_rx = max(last_rx, rx_now)
                         if info_msg is not None and len(info_msg.k) >= 6 and float(info_msg.k[0]) > 10.0:
                             fx, fy = float(info_msg.k[0]), float(info_msg.k[4])
                             cx, cy = float(info_msg.k[2]), float(info_msg.k[5])
