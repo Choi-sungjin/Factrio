@@ -2247,7 +2247,7 @@ class FreeRobot(Node):
         return False, f'status={result.status if result else "timeout"} err={max_err:.3f}rad'
 
     def _send_gripper(self, position: float, duration: float = 0.55):
-        max_open = 0.0195 if not self.sim_time else 0.020
+        max_open = 0.0185 if not self.sim_time else 0.020
         pos = max(-0.010, min(max_open, float(position)))
         if not self.gripper_client.wait_for_server(timeout_sec=10.0):
             return False, None
@@ -2493,7 +2493,7 @@ class FreeRobot(Node):
             self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='approaching')
 
         # Full maximum jaw opening (curobo rag_meta: 0.0192 m open, -0.0084 m close, -0.0034 m holding threshold)
-        self._send_gripper(0.0192, duration=0.55)
+        self._send_gripper(0.0185, duration=0.55)
         ok_pre, det_pre = self._send_smooth_arm(q_pre, duration=0.80)
         if not ok_pre:
             res = self.observe(wait_sec=1.0)
@@ -2650,7 +2650,7 @@ class FreeRobot(Node):
         cur_grip = self.joint_summary().get('gripper')
         if cur_grip is None or cur_grip <= 0.0005:
             # Empty closed gripper blocks bottom-center camera view; open automatically (never open if holding an object)
-            self._send_gripper(0.0192, duration=0.40)
+            self._send_gripper(0.0185, duration=0.40)
         # Pitch link5 steeper downward (+0.35 rad -> camera ~50.1 deg down at z~0.30m) so near-field floor from 0.20m right next to chassis is visible!
         j2, j3, j4 = -0.72, 0.25, 0.82
         frames_with_angles = []
@@ -3076,7 +3076,7 @@ class FreeRobot(Node):
         grip_goal.trajectory.joint_names = [GRIPPER_JOINT]
         if t_rel_cmd <= 0.010:
             gp2 = JointTrajectoryPoint()
-            gp2.positions = [0.0192]
+            gp2.positions = [0.0185]
             gp2.time_from_start = BuiltinDuration(sec=0, nanosec=15_000_000)
             grip_goal.trajectory.points = [gp2]
         else:
@@ -3084,7 +3084,7 @@ class FreeRobot(Node):
             gp1.positions = [cur_g]
             gp1.time_from_start = BuiltinDuration(sec=int(t_rel_cmd), nanosec=int((t_rel_cmd % 1.0) * 1e9))
             gp2 = JointTrajectoryPoint()
-            gp2.positions = [0.0192]
+            gp2.positions = [0.0185]
             gp2.time_from_start = BuiltinDuration(sec=int(t_open_cmd), nanosec=int((t_open_cmd % 1.0) * 1e9))
             grip_goal.trajectory.points = [gp1, gp2]
 
