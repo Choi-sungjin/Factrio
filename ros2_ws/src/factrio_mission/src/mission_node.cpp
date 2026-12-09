@@ -498,7 +498,7 @@ public:
     corridor_waypoints_enabled_ = declare_parameter<bool>("corridor_waypoints_enabled", true);
     corridor_wp_handoff_m_ = std::clamp(declare_parameter<double>("corridor_wp_handoff_m", 0.20), 0.08, 0.45);
     corridor_hubs_xy_ = declare_parameter<std::vector<double>>(
-      "corridor_hubs_xy", {-0.08, 0.30, 0.55, 0.24, 1.05, 0.28, 0.98, 0.78});
+      "corridor_hubs_xy", {-0.08, 0.30, 0.55, 0.28, 1.05, 0.30, 0.98, 0.78});
     // other slots: Nav2 straight to the stop; when it stalls within bin_finish_m (real run_1796620726: 9 bin legs, 0
     // arrived, several stopped 4-22 cm short: trajectory validator resets, Controller patience exceeded) the robot's
     // approach controller finishes straight in + turns to the tag. bin_stage_m > 0: Nav2 only to that distance first
@@ -3186,7 +3186,7 @@ private:
   std::vector<std::array<double, 2>> corridor_waypoints_for(double rx, double ry, double gx, double gy)
   {
     std::vector<std::array<double, 2>> out;
-    if (!corridor_waypoints_enabled_ || corridor_hubs_xy_.size() < 8 || std::hypot(gx - rx, gy - ry) < 0.48) {
+    if (!corridor_waypoints_enabled_ || corridor_hubs_xy_.size() < 8 || std::hypot(gx - rx, gy - ry) < 0.35) {
       return out;
     }
     const std::array<double, 2> w_west{corridor_hubs_xy_[0], corridor_hubs_xy_[1]};
@@ -3194,10 +3194,12 @@ private:
     const std::array<double, 2> w_east{corridor_hubs_xy_[4], corridor_hubs_xy_[5]};
     const std::array<double, 2> w_ne{corridor_hubs_xy_[6], corridor_hubs_xy_[7]};
 
-    const auto in_nw = [](double x, double y) {return x < 0.24 && y > 0.50;};
-    const auto in_east = [](double x, double /*y*/) {return x > 0.40;};
+    // Real arena interior partitions:
+    //   - North central partition: x ~ 0.10..0.25, y >= 0.80 (separates NW bay from east arena)
+    //   - South central partition: x ~ 0.93, y <= -0.16 (extends ~4 cm further north than static PGM)
+    const auto in_nw = [](double x, double y) {return x < 0.28 && y > 0.48;};
+    const auto in_east = [](double x, double /*y*/) {return x > 0.32;};
     const auto in_ne_bin = [](double x, double y) {return x > 0.88 && y > 0.58;};
-    const auto in_se_low = [](double x, double y) {return x > 0.92 && y < 0.10;};
 
     std::vector<std::array<double, 2>> raw;
     if (in_nw(rx, ry) && in_east(gx, gy)) {
@@ -3205,25 +3207,31 @@ private:
       raw.push_back(w_center);
       if (in_ne_bin(gx, gy)) {
         raw.push_back(w_ne);
-      } else if (in_se_low(gx, gy)) {
+      } else if (gx > 0.88) {
         raw.push_back(w_east);
       }
     } else if (in_east(rx, ry) && in_nw(gx, gy)) {
       if (in_ne_bin(rx, ry)) {
         raw.push_back(w_ne);
-      } else if (in_se_low(rx, ry)) {
+      } else if (rx > 0.88 && ry < 0.26) {
         raw.push_back(w_east);
       }
       raw.push_back(w_center);
       raw.push_back(w_west);
-    } else if ((in_se_low(rx, ry) && gx < 0.82) || (rx < 0.82 && in_se_low(gx, gy))) {
-      raw.push_back(w_east);
+    } else if (rx < 0.88 && gx > 0.90 && std::min(ry, gy) < 0.26) {
+      // West -> East crossing near the South central partition (e.g. target at y=-0.05 -> bin_pocket_31 entry y=+0.18)
+      raw.push_back(w_center);
+      raw.push_back(in_ne_bin(gx, gy) ? w_ne : w_east);
+    } else if (rx > 0.90 && gx < 0.88 && std::min(ry, gy) < 0.26) {
+      // East -> West crossing near the South central partition
+      raw.push_back(in_ne_bin(rx, ry) ? w_ne : w_east);
+      raw.push_back(w_center);
     }
 
     double prev_x = rx, prev_y = ry;
     for (size_t i = 0; i < raw.size(); ++i) {
       const double wx = raw[i][0], wy = raw[i][1];
-      if (std::hypot(wx - prev_x, wy - prev_y) < 0.24 || std::hypot(gx - wx, gy - wy) < 0.26) {continue;}
+      if (std::hypot(wx - prev_x, wy - prev_y) < 0.16 || std::hypot(gx - wx, gy - wy) < 0.15) {continue;}
       const double next_x = (i + 1 < raw.size()) ? raw[i + 1][0] : gx;
       const double next_y = (i + 1 < raw.size()) ? raw[i + 1][1] : gy;
       const double yaw_hint = std::atan2(next_y - wy, next_x - wx);
@@ -8232,7 +8240,7 @@ private:
   double pocket_entry_back_m_{0.10}, pocket_exit_drive_m_{0.45}, pocket_direct_max_m_{1.0}, sweep_pad_m_{0.01};
   bool corridor_waypoints_enabled_{true};
   double corridor_wp_handoff_m_{0.20};
-  std::vector<double> corridor_hubs_xy_{-0.08, 0.30, 0.55, 0.24, 1.05, 0.28, 0.98, 0.78};
+  std::vector<double> corridor_hubs_xy_{-0.08, 0.30, 0.55, 0.28, 1.05, 0.30, 0.98, 0.78};
   double bin_route_radius_m_{0.60}, bin_direct_max_m_{1.0};
   double bin_route_detour_max_m_{0.40}, bin_block_line_m_{0.45};
   bool bin_survey_at_start_{false};

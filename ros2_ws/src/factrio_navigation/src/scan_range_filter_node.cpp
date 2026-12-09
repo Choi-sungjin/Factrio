@@ -29,7 +29,9 @@ public:
     const auto in_topic = declare_parameter<std::string>("in", "/scan");
     const auto out_topic = declare_parameter<std::string>("out", "/scan_cm");
     min_range_ = declare_parameter<double>("min_range", 0.12);
-    pub_ = create_publisher<sensor_msgs::msg::LaserScan>(out_topic, rclcpp::SensorDataQoS());
+    // Publish /scan_cm with RELIABLE QoS (DDS-compatible with both RELIABLE and BEST_EFFORT subscribers) so
+    // localhost SHM bursts never drop filtered scans into collision_monitor and cause false stop-and-go braking.
+    pub_ = create_publisher<sensor_msgs::msg::LaserScan>(out_topic, rclcpp::QoS(10).reliable());
     sub_ = create_subscription<sensor_msgs::msg::LaserScan>(in_topic, rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::LaserScan::UniquePtr m) {
         const float cut = static_cast<float>(min_range_);
