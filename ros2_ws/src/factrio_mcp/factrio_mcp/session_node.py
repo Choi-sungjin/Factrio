@@ -66,7 +66,7 @@ FORE = 0.124
 HAND = 0.126
 UPPER = math.hypot(UPPER_X, UPPER_Z)
 OFFSET = math.atan2(UPPER_X, UPPER_Z)
-JOINT_LOWER = [-2.82, -1.79, -0.94, -1.79]
+JOINT_LOWER = [-3.1416, -1.79, -0.94, -1.79]
 JOINT_UPPER = [2.82, 1.57, 1.38, 2.04]
 
 CAMERAS = {
@@ -1204,7 +1204,7 @@ class FreeRobot(Node):
         dx, dy = cx - BASE_X, cy
         r_arm = math.hypot(dx, dy)
         ang_arm = math.atan2(dy, dx)
-        if r_arm < 0.14 or r_arm > 0.72 or abs(ang_arm) > 2.65:
+        if r_arm < 0.14 or r_arm > 0.72 or ang_arm < -3.1416 or ang_arm > 2.82:
             return None
         # Clamp radial distance onto max-reach overhead ring while aiming at exact bin center; step back 1cm if right at IK boundary
         max_drop_r = 0.365
@@ -2280,6 +2280,7 @@ class FreeRobot(Node):
             'stow': [0.0, -1.40, 1.10, 0.30],
             'carry': [0.0, -0.747, 0.648, 0.099],
             'look_down': [0.0, -0.50, -0.10, 1.15],
+            'look_back': [-3.1416, -0.50, -0.10, 1.15],
         }
         if preset is not None:
             if preset not in presets:
@@ -2644,7 +2645,7 @@ class FreeRobot(Node):
         if angles is None:
             # 5 views covering ~344 deg (front + left/right sides + rear-left/rear-right) within URDF joint1 +-2.827 rad limit
             angles = [2.40, 1.20, 0.0, -1.20, -2.40]
-        angles = [max(-2.65, min(2.65, float(a))) for a in angles]
+        angles = [max(-3.1416, min(2.82, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
         cur_grip = self.joint_summary().get('gripper')
@@ -2930,7 +2931,10 @@ class FreeRobot(Node):
             return {'ok': False, 'message': 'arm_controller or gripper_controller unavailable', 'images': [], 'state': {}}
 
         def _clamp_q(q):
-            return [max(JOINT_LOWER[i] + 0.02, min(JOINT_UPPER[i] - 0.02, float(q[i]))) for i in range(4)]
+            return [
+                max(JOINT_LOWER[0], min(JOINT_UPPER[0], float(q[0]))),
+                *[max(JOINT_LOWER[i] + 0.02, min(JOINT_UPPER[i] - 0.02, float(q[i]))) for i in range(1, 4)],
+            ]
 
         def _quintic(t: float) -> float:
             t = min(max(t, 0.0), 1.0)
@@ -2943,7 +2947,7 @@ class FreeRobot(Node):
             u_dist = _quintic(fd ** w_exp)
             return u_sh, u_dist
 
-        q1_aim = max(-2.65, min(2.65, float(q1_aim)))
+        q1_aim = max(-3.1416, min(2.82, float(q1_aim)))
         qw = _clamp_q([q1_aim, q2_wind, q3_wind, q4_wind])
         qe = _clamp_q([q1_aim, q2_end, q3_end, q4_end])
         t_swing = max(0.16, min(0.60, float(t_swing)))

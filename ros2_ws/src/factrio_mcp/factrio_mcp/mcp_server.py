@@ -98,11 +98,11 @@ TOOLS = [
     },
     {
         'name': 'move_arm',
-        'description': 'Move arm smoothly (minimum-jerk + self-collision guard) using ONE of: preset ("stow", "carry", or "look_down" high top-down pose inspection at z~0.37m pitch~52deg), direct joints [j1,j2,j3,j4] rad, or Cartesian (x, y, z) in base_footprint with optional pitch (rad, +down). Returns post-move images + state.',
+        'description': 'Move arm smoothly (minimum-jerk + self-collision guard) using ONE of: preset ("stow", "carry", "look_down" high top-down at z~0.39m pitch~31.5deg, or "look_back" rear view at joint1=-180 deg), direct joints [j1,j2,j3,j4] rad, or Cartesian (x, y, z) in base_footprint with optional pitch (rad, +down). Returns post-move images + state.',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'preset': {'type': 'string', 'enum': ['stow', 'carry', 'look_down']},
+                'preset': {'type': 'string', 'enum': ['stow', 'carry', 'look_down', 'look_back']},
                 'joints': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4},
                 'x': {'type': 'number'},
                 'y': {'type': 'number'},
@@ -175,7 +175,7 @@ TOOLS = [
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'q1_aim': {'type': 'number', 'minimum': -2.65, 'maximum': 2.65, 'description': 'Joint1 turret aim yaw (rad): atan2(y_bin, x_bin + 0.080)'},
+                'q1_aim': {'type': 'number', 'minimum': -3.142, 'maximum': 2.82, 'description': 'Joint1 turret aim yaw (rad): atan2(y_bin, x_bin + 0.080), supports down to -3.142 rad (-180 deg)'},
                 'q2_wind': {'type': 'number', 'minimum': -1.75, 'maximum': 0.0, 'description': 'Shoulder windup angle (rad, typical -1.55..-1.20)'},
                 'q3_wind': {'type': 'number', 'minimum': -0.92, 'maximum': 0.5, 'description': 'Elbow windup angle (rad, typical -0.80..-0.10)'},
                 'q4_wind': {'type': 'number', 'minimum': -1.75, 'maximum': 0.5, 'description': 'Wrist windup angle (rad, typical -1.05..-0.15)'},
