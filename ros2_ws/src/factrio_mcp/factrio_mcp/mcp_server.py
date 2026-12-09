@@ -187,7 +187,7 @@ TOOLS = [
                 'whip_exp': {'type': 'number', 'minimum': 0.80, 'maximum': 2.20, 'description': 'Distal whip exponent (typical 1.05..1.55)'},
                 'whip_delay': {'type': 'number', 'minimum': 0.0, 'maximum': 0.45, 'description': 'Distal j3/j4 phase delay fraction (typical 0.02..0.25)'},
                 'release_ratio': {'type': 'number', 'minimum': 0.10, 'maximum': 0.95, 'description': 'Optional explicit release time fraction of t_swing (overrides q2_release_rad if set)'},
-                'grip_lead_s': {'type': 'number', 'minimum': -0.25, 'maximum': 0.15, 'description': 'Gripper open lead before real-DXL Jacobian 90 deg zenith (default -0.025s => opens ~300ms at 145/38; higher = earlier, lower/more negative = later)'},
+                'grip_lead_s': {'type': 'number', 'minimum': -0.25, 'maximum': 0.15, 'description': 'Gripper open lead before real-DXL Jacobian 90 deg zenith (default +0.010s => opens ~264ms at 145/38; higher = earlier, lower = later)'},
                 'dxl_vel_unit': {'type': 'number', 'minimum': 50.0, 'maximum': 400.0, 'description': 'Optional DXL arm profile velocity unit for real-dynamics zenith sim (default 145)'},
                 'dxl_acc_unit': {'type': 'number', 'minimum': 15.0, 'maximum': 300.0, 'description': 'Optional DXL arm profile accel unit for real-dynamics zenith sim (default 38)'},
             },
