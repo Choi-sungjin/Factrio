@@ -239,8 +239,8 @@ def solve_arm_auto_pitch(x: float, y: float, z: float, pitch=None):
         q = arm_ik(x, y, z, p0)
         if q is not None:
             return q, p0
-        # Fallback: search nearby collision-free pitches within +-0.70 rad of requested pitch
-        for step in range(1, 15):
+        # Fallback: search nearby collision-free pitches within +-1.20 rad of requested pitch
+        for step in range(1, 25):
             for sign in (1, -1):
                 p = round(p0 + sign * step * 0.05, 3)
                 if -0.5 <= p <= 1.45:
@@ -2081,15 +2081,28 @@ class FreeRobot(Node):
             max_nav_t = max(5.0, float(timeout))
             stall_limit_s = 7.0 if not self.sim_time else max_nav_t
             last_prog_t = t_nav0
+            near_goal_since = None
             anchor_pose = self.lookup_pose('odom') or self.lookup_pose('map')
             result = None
             stalled_early = False
+            arrived_early = False
             while (time.monotonic() - t_nav0) < max_nav_t:
                 if res_fut.done():
                     result = res_fut.result()
                     break
                 now = time.monotonic()
-                cur_p = self.lookup_pose('odom') or self.lookup_pose('map')
+                cur_map = self.lookup_pose('map')
+                if cur_map is not None:
+                    rem_xy = math.hypot(gx - cur_map['x'], gy - cur_map['y'])
+                    if rem_xy <= 0.10:
+                        if near_goal_since is None:
+                            near_goal_since = now
+                        elif (now - near_goal_since) >= 2.5:
+                            arrived_early = True
+                            break
+                    else:
+                        near_goal_since = None
+                cur_p = self.lookup_pose('odom') or cur_map
                 if cur_p is not None and anchor_pose is not None:
                     d_xy = math.hypot(cur_p['x'] - anchor_pose['x'], cur_p['y'] - anchor_pose['y'])
                     d_yaw = abs(math.atan2(math.sin(cur_p['yaw_rad'] - anchor_pose['yaw_rad']),
@@ -2111,7 +2124,10 @@ class FreeRobot(Node):
                 except Exception:
                     pass
                 self._pub_twist(0.0, 0.0)
-                nav_fail_reason = f'stalled({stall_limit_s:.0f}s_no_progress)' if stalled_early else f'timeout({timeout:.1f}s)'
+                if arrived_early:
+                    nav_fail_reason = None
+                else:
+                    nav_fail_reason = f'stalled({stall_limit_s:.0f}s_no_progress)' if stalled_early else f'timeout({timeout:.1f}s)'
             else:
                 status = int(result.status)
                 if status != 4:
@@ -3379,7 +3395,8 @@ class FreeRobot(Node):
         aligned = (
             det_end is not None
             and (ang_f is None or abs(ang_f) <= 0.09)
-            and (dist_f is None or abs(dist_f - standoff_m) <= 0.08)
+            and (lat_f is None or abs(lat_f) <= 0.045)
+            and (dist_f is None or abs(dist_f - standoff_m) <= 0.11)
         )
         res = self.observe(wait_sec=1.0, pi_only=True)
         res['ok'] = aligned
@@ -3431,10 +3448,47 @@ class FreeRobot(Node):
             return arm_res
         g_ok, g_meas = self._send_gripper(0.0185, duration=0.40)
         self._holding_item = False
-        # Safe rear clearance check before 24cm backup + concurrent arm stow
-        rear_d = self.lidar_min_in_cone('back')
+        # Automatic look_back D435 floor-depth check so backup NEVER runs over low floor items behind the robot
+        rear_floor_note = 'clear'
+        rear_floor_clear_m = None
         want_back = max(0.0, min(0.35, float(backup_dist)))
+        if want_back >= 0.05 and not self.sim_time:
+            self._send_smooth_arm([-2.80, -0.50, -0.10, 1.15], duration=0.80)
+            self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
+            with self.lock:
+                d_msg = self.cams['wrist']['depth']
+                d_info = self.cams['wrist']['depth_info'] or self.cams['wrist']['rgb_info']
+            if d_msg is not None and d_info is not None:
+                try:
+                    dep_b = decode_depth_m(d_msg)
+                    tf_b = self.tf_buffer.lookup_transform(BASE_FRAME, d_msg.header.frame_id, Time())
+                    T_b = tf_to_matrix(tf_b)
+                    stride = 4
+                    h_d, w_d = dep_b.shape
+                    ys_d, xs_d = np.mgrid[0:h_d:stride, 0:w_d:stride]
+                    z_d = dep_b[0:h_d:stride, 0:w_d:stride]
+                    valid_d = np.isfinite(z_d) & (z_d >= 0.15) & (z_d <= 0.90)
+                    if np.any(valid_d):
+                        fx_d, fy_d = float(d_info.k[0]), float(d_info.k[4])
+                        cx_d, cy_d = float(d_info.k[2]), float(d_info.k[5])
+                        zc = z_d[valid_d]
+                        xc = (xs_d[valid_d] - cx_d) * zc / fx_d
+                        yc = (ys_d[valid_d] - cy_d) * zc / fy_d
+                        pts_c = np.stack([xc, yc, zc], axis=1)
+                        pts_r = (T_b[:3, :3] @ pts_c.T).T + T_b[:3, 3]
+                        # Rear corridor behind Waffle Pi rear bumper (x = -0.195m): check -0.50..-0.20m, |y|<0.21m, z=2.4..22cm
+                        in_rear = (pts_r[:, 0] < -0.20) & (pts_r[:, 0] > -0.52) & (np.abs(pts_r[:, 1]) < 0.21) & (pts_r[:, 2] > 0.024) & (pts_r[:, 2] < 0.22)
+                        if int(np.sum(in_rear)) >= 18:
+                            nearest_rear_x = float(np.percentile(pts_r[in_rear, 0], 90))  # closest to robot (least negative)
+                            rear_floor_clear_m = max(0.0, (-0.20 - nearest_rear_x) - 0.05)
+                            rear_floor_note = f'rear_floor_obj_at_{abs(nearest_rear_x):.2f}m(cap={rear_floor_clear_m:.2f}m)'
+                except Exception:
+                    pass
+        # Combine rear LiDAR (walls/bins) + rear D435 floor check (low items)
+        rear_d = self.lidar_min_in_cone('back')
         safe_back = want_back if rear_d is None else max(0.0, min(want_back, rear_d - 0.14))
+        if rear_floor_clear_m is not None:
+            safe_back = min(safe_back, rear_floor_clear_m)
         if safe_back >= 0.05:
             post = self.move_robot(distance=-safe_back, speed=0.10, arm_preset='stow', arm_duration=0.75)
         else:
@@ -3443,7 +3497,7 @@ class FreeRobot(Node):
         res['ok'] = bool(g_ok)
         res['message'] = (
             f'drop_in_bin(tag={tag_id} {TAG_KINDS[tag_id]}): dropped (gripper={g_meas}) '
-            f'and backed_up={safe_back:.2f}m + stowed'
+            f'rear_check={rear_floor_note} backed_up={safe_back:.2f}m + stowed'
         )
         return res
 
