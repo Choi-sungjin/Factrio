@@ -202,6 +202,36 @@ def arm_ik(x: float, y: float, z: float, pitch: float, check_collision: bool = T
     return q
 
 
+# Measured XM430 P-control gravity compliance [rad/(N*m)] from factrio_manipulation/config/jog.yaml
+# Gives <0.5 mm residual EE error across workspace (look..flat) with Wrist-D435 mounted on link5.
+K_SAG_RAD_PER_NM = (0.0, 0.0280, 0.0478, 0.0330)
+
+
+def compensate_gravity_sag(q_desired, payload_kg: float = 0.0):
+    """Pre-compensate XM430 P-control gravity droop on pitch joints (exact port of arm_fk.hpp)."""
+    q1, q2, q3, q4 = [float(v) for v in q_desired]
+    q23 = q2 + q3
+    q234 = q2 + q3 + q4
+    g = 9.81
+    m3, m4, m5 = 0.13851, 0.13275, 0.271386
+    r_j3 = 0.024 * math.cos(q2) + 0.128 * math.sin(q2)
+    r_j4 = r_j3 + 0.124 * math.cos(q23)
+    r_ee = r_j4 + 0.126 * math.cos(q234)
+    r_c3 = 0.01031 * math.cos(q2) + 0.10170 * math.sin(q2)
+    r_c4 = r_j3 + 0.09091 * math.cos(q23) + 0.00022 * math.sin(q23)
+    r_c5 = r_j4 + 0.050279 * math.cos(q234) + 0.025440 * math.sin(q234)
+    tau = (
+        0.0,
+        g * (m3 * r_c3 + m4 * r_c4 + m5 * r_c5 + payload_kg * r_ee),
+        g * (m4 * (r_c4 - r_j3) + m5 * (r_c5 - r_j3) + payload_kg * (r_ee - r_j3)),
+        g * (m5 * (r_c5 - r_j4) + payload_kg * (r_ee - r_j4)),
+    )
+    q_cmd = [q1, q2, q3, q4]
+    for j in range(1, 4):
+        q_cmd[j] = max(JOINT_LOWER[j], min(JOINT_UPPER[j], q_cmd[j] - K_SAG_RAD_PER_NM[j] * tau[j]))
+    return q_cmd
+
+
 def solve_arm_auto_pitch(x: float, y: float, z: float, pitch=None):
     if pitch is not None:
         p0 = float(pitch)
@@ -1812,6 +1842,15 @@ class FreeRobot(Node):
                         if d_ij > best_d:
                             best_d = d_ij
                             best_yaw = math.degrees(math.atan2(dy, dx))
+                # Angle [0..90 deg] between object long axis and arm radial approach ray (0=aligned, 90=sideways)
+                az_deg = math.degrees(az)
+                off_deg = abs(((best_yaw - az_deg + 180.0) % 360.0) - 180.0)
+                if off_deg > 90.0:
+                    off_deg = 180.0 - off_deg
+                # Waist-slice width within +-30mm of midpoint along arm ray (real 20mm finger contact zone)
+                waist_mask = np.abs(along) <= 0.030
+                waist_across_mm = float(across[waist_mask].max() - across[waist_mask].min()) * 1000.0 if int(waist_mask.sum()) >= 2 else span_across_mm
+                jaw_fit = (span_across_mm <= 68.0) or (off_deg <= 32.0 and waist_across_mm <= 68.0)
                 out['geometry'] = {
                     'num_points': int(len(arr)),
                     'midpoint_base_footprint': [round(float(mid[0]), 4), round(float(mid[1]), 4), round(float(mid[2]), 4)],
@@ -1820,9 +1859,11 @@ class FreeRobot(Node):
                     'span_xy_mm': round(best_d * 1000.0, 1),
                     'span_along_mm': round(span_along_mm, 1),
                     'span_across_jaw_mm': round(span_across_mm, 1),
+                    'waist_across_jaw_mm': round(waist_across_mm, 1),
                     'span_z_mm': round(span_z_mm, 1),
                     'axis_yaw_base_deg': round(best_yaw, 1),
-                    'jaw_fit_68mm': span_across_mm <= 68.0,
+                    'axis_off_arm_deg': round(off_deg, 1),
+                    'jaw_fit_68mm': bool(jaw_fit),
                 }
 
         # Lightweight single-point floor trash mark for Nav2 TrashMarkLayer avoidance
@@ -2307,6 +2348,8 @@ class FreeRobot(Node):
         q, solved_pitch = solve_arm_auto_pitch(tx, ty, tz, pitch)
         if q is None:
             return {'ok': False, 'message': f'IK unreachable for ({tx:.3f}, {ty:.3f}, {tz:.3f}) pitch={pitch}{wall_note}'}
+        if not self.sim_time:
+            q = compensate_gravity_sag(q, payload_kg=0.04 if self._holding_item else 0.0)
         # Dynamic 2-stage high-arc wall-clearing trajectory when carrying an item to an off-center/side overhead bin drop:
         # 1) Swing joint1 at high carry height (z~0.30 m > 16 cm bin wall) toward target bin direction
         # 2) Extend smoothly onto exact bin-center drop pose (x, y, z)
@@ -2345,6 +2388,8 @@ class FreeRobot(Node):
             q, cur_p = solve_arm_auto_pitch(px, py, pz, cur_p)
             if q is None:
                 return None, f'cartesian IK failed at step {i}/{steps}'
+            if not self.sim_time:
+                q = compensate_gravity_sag(q, payload_kg=0.04 if self._holding_item else 0.0)
             qs.append((s, q))
         return qs, 'ok'
 
@@ -2485,9 +2530,13 @@ class FreeRobot(Node):
             ang = round(math.atan2(y, max(0.05, x)), 3)
             dist = round(max(0.0, math.hypot(x, y) - 0.24), 3)
             return {'ok': False, 'message': f'grasp_at safe pregrasp/entry unreachable for ({x:.3f}, {y:.3f}, {z:.3f}). Move closer first: move_base(angle={ang}, distance={dist}).'}
+        if not self.sim_time:
+            q_pre = compensate_gravity_sag(q_pre, payload_kg=0.0)
         q_lift, _ = solve_arm_auto_pitch(x, y, z + max(0.05, float(lift_z)), p_sol)
         if q_lift is None:
             q_lift, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
+        if q_lift is not None and not self.sim_time:
+            q_lift = compensate_gravity_sag(q_lift, payload_kg=0.04)
 
         mp_grasp = self._base_xy_to_map(x, y)
         if mp_grasp is not None:
