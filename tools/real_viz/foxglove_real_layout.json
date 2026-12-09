@@ -1,0 +1,138 @@
+{
+ "configById": {
+  "3D!real": {
+   "cameraState": {
+    "distance": 3.0,
+    "perspective": true,
+    "phi": 50,
+    "thetaOffset": 200,
+    "targetOffset": [
+     0,
+     0,
+     0
+    ],
+    "target": [
+     0,
+     0,
+     0
+    ],
+    "targetOrientation": [
+     0,
+     0,
+     0,
+     1
+    ],
+    "fovy": 45,
+    "near": 0.01,
+    "far": 5000
+   },
+   "followMode": "follow-pose",
+   "followTf": "base_footprint",
+   "scene": {
+    "enableStats": false,
+    "transforms": {
+     "showLabel": false,
+     "axisScale": 0.3
+    }
+   },
+   "transforms": {},
+   "topics": {
+    "/brain_mission/map": {
+     "visible": true,
+     "colorMode": "map",
+     "alpha": 0.7
+    },
+    "/brain_mission/items": {
+     "visible": true
+    },
+    "/brain_mission/plan": {
+     "visible": true,
+     "lineWidth": 0.025,
+     "gradient": [
+      "#00e5ff",
+      "#00e5ff"
+     ]
+    },
+    "/scan": {
+     "visible": true,
+     "pointSize": 3,
+     "colorMode": "flat",
+     "flatColor": "#ff3b30"
+    },
+    "/map": {
+     "visible": true,
+     "colorMode": "map",
+     "alpha": 0.5
+    }
+   },
+   "layers": {
+    "grid": {
+     "layerId": "foxglove.Grid",
+     "visible": true,
+     "frameId": "odom",
+     "size": 8,
+     "divisions": 32
+    }
+   },
+   "publish": {
+    "type": "pose",
+    "poseTopic": "/goal_pose"
+   }
+  },
+  "Image!wrist": {
+   "imageMode": {
+    "imageTopic": "/brain_mission/wrist/compressed"
+   }
+  },
+  "Image!body": {
+   "imageMode": {
+    "imageTopic": "/body_cam/image_raw/compressed"
+   }
+  },
+  "RawMessages!state": {
+   "topicPath": "/brain_mission/state",
+   "diffEnabled": false,
+   "expansion": "all"
+  },
+  "RawMessages!events": {
+   "topicPath": "/brain_mission/events",
+   "diffEnabled": false,
+   "expansion": "all"
+  },
+  "RosOut!log": {
+   "searchTerms": [],
+   "minLogLevel": 2
+  }
+ },
+ "globalVariables": {},
+ "userNodes": {},
+ "playbackConfig": {
+  "speed": 1
+ },
+ "layout": {
+  "direction": "row",
+  "splitPercentage": 55,
+  "first": "3D!real",
+  "second": {
+   "direction": "column",
+   "splitPercentage": 50,
+   "first": {
+    "direction": "row",
+    "first": "Image!wrist",
+    "second": "Image!body",
+    "splitPercentage": 50
+   },
+   "second": {
+    "direction": "row",
+    "first": "RawMessages!events",
+    "second": {
+     "direction": "column",
+     "first": "RawMessages!state",
+     "second": "RosOut!log",
+     "splitPercentage": 50
+    },
+    "splitPercentage": 50
+   }
+  }
+ }
+}
