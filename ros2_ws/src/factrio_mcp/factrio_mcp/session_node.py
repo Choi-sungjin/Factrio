@@ -2921,7 +2921,7 @@ class FreeRobot(Node):
         whip_exp: float = 1.25,
         whip_delay: float = 0.10,
         release_ratio: float | None = None,
-        grip_lead_s: float = 0.045,
+        grip_lead_s: float = -0.025,
         dxl_vel_unit: float | None = None,
         dxl_acc_unit: float | None = None,
     ):
@@ -3021,7 +3021,7 @@ class FreeRobot(Node):
             else:
                 q2_rel_eff = qw[1] + 0.5 * (qe[1] - qw[1])
 
-        grip_lead_s = max(-0.15, min(0.15, float(grip_lead_s)))
+        grip_lead_s = max(-0.25, min(0.15, float(grip_lead_s)))
         # With real-DXL t_rel (~270ms at 145/38, ~155ms at 260/120), subtract fast gripper open time (default +45ms)
         delta_s = t_rel - grip_lead_s
         if delta_s >= 0.0:
