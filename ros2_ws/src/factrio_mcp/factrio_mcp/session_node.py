@@ -1382,6 +1382,7 @@ class FreeRobot(Node):
 
         added = 0
         seen_ids: set[int] = set()
+        vis_objs = []
         pt_labels = labels[gy, gx]
         for lbl in range(1, num_labels):
             cpts = obj[pt_labels == lbl]
@@ -1416,6 +1417,42 @@ class FreeRobot(Node):
                             tr['status'] = 'obstacle'
                     self._publish_trash_targets()
                 added += 1
+            # Precompute 3D grasp geometry so AI can grasp directly without extra measure_pixel LLM turns
+            r_arm = math.hypot(cx - BASE_X, cy)
+            if r_arm <= 0.70:
+                az = math.atan2(cy, cx - BASE_X)
+                ca, sa = math.cos(az), math.sin(az)
+                rel = cpts[:, :2] - np.array([cx, cy])
+                along = rel[:, 0] * ca + rel[:, 1] * sa
+                across = -rel[:, 0] * sa + rel[:, 1] * ca
+                waist_mm = round(float(np.percentile(across, 95) - np.percentile(across, 5)) * 1000.0, 1)
+                span_along_mm = round(float(np.percentile(along, 95) - np.percentile(along, 5)) * 1000.0, 1)
+                # Principal axis angle vs arm ray
+                cov = np.cov(rel.T) if len(rel) >= 4 else np.eye(2)
+                eigvals, eigvecs = np.linalg.eigh(cov)
+                v_maj = eigvecs[:, int(np.argmax(eigvals))]
+                axis_ang = math.atan2(float(v_maj[1]), float(v_maj[0]))
+                off_deg = abs(math.degrees(math.atan2(math.sin(axis_ang - az), math.cos(axis_ang - az))))
+                if off_deg > 90.0:
+                    off_deg = 180.0 - off_deg
+                upright = dz >= 0.095
+                rec_z = round(min(max(dz * 0.52, 0.065), 0.110), 3) if upright else 0.036
+                rec_pitch = 0.30 if upright else 0.95
+                vis_objs.append({
+                    'base_xy': [round(cx, 3), round(cy, 3)],
+                    'map_xy': [round(mp[0], 3), round(mp[1], 3)],
+                    'r_arm_m': round(r_arm, 3),
+                    'in_grasp_range': bool(r_arm <= 0.275),
+                    'height_m': round(dz, 3),
+                    'pose_type': 'upright' if upright else 'lying',
+                    'waist_across_jaw_mm': waist_mm,
+                    'span_along_mm': span_along_mm,
+                    'axis_off_arm_deg': round(off_deg, 1),
+                    'jaw_fit_68mm': bool(waist_mm <= 68.0),
+                    'recommended_grasp': {'x': round(cx, 3), 'y': round(cy, 3), 'z': rec_z, 'pitch': rec_pitch},
+                })
+        vis_objs.sort(key=lambda o: o['r_arm_m'])
+        self._last_visible_objects = vis_objs[:5]
         self._reconcile_visible_trash_with_depth(pts_b, seen_ids)
         return added
 
@@ -1718,6 +1755,7 @@ class FreeRobot(Node):
                 'tags': tags,
                 'known_bins': self._known_bins_summary(),
                 'known_items': self._known_items_summary(),
+                'visible_objects': getattr(self, '_last_visible_objects', []),
                 'known_obstacles': obstacles,
                 'costmap': cm_summary,
                 'bin_disposal_mode': self.bin_disposal_mode,
@@ -2653,6 +2691,9 @@ class FreeRobot(Node):
 
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
+        # Prevent gripper lower finger edge from dragging on carpet during steep top-down grasps
+        if pitch is not None and float(pitch) >= 0.75:
+            z = max(z, 0.036)
         r_arm = math.hypot(x - BASE_X, y)
         if r_arm > 0.275:
             dist = round(max(0.04, r_arm - 0.230), 3)
@@ -2688,11 +2729,12 @@ class FreeRobot(Node):
                 (x, y, z + 0.075),
             ]
         else:
+            # Prefer straight vertical top-down entry for lying objects so fingers never scrape across the carpet
             candidates = [
-                (x - back * math.cos(p_sol) * math.cos(az), y - back * math.cos(p_sol) * math.sin(az), z + back * math.sin(p_sol)),
-                (x - 0.04 * math.cos(az), y - 0.04 * math.sin(az), z + 0.075),
-                (x - 0.02 * math.cos(az), y - 0.02 * math.sin(az), z + 0.095),
                 (x, y, z + 0.080),
+                (x - 0.02 * math.cos(az), y - 0.02 * math.sin(az), z + 0.095),
+                (x - 0.04 * math.cos(az), y - 0.04 * math.sin(az), z + 0.075),
+                (x - back * math.cos(p_sol) * math.cos(az), y - back * math.cos(p_sol) * math.sin(az), z + back * math.sin(p_sol)),
             ]
         q_pre = None
         px = py = pz = 0.0
