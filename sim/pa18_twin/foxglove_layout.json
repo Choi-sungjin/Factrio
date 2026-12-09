@@ -1,0 +1,196 @@
+{
+ "configById": {
+  "3D!nav": {
+   "cameraState": {
+    "distance": 2.2,
+    "perspective": true,
+    "phi": 55,
+    "thetaOffset": 200,
+    "targetOffset": [
+     0,
+     0,
+     0
+    ],
+    "target": [
+     0,
+     0,
+     0
+    ],
+    "targetOrientation": [
+     0,
+     0,
+     0,
+     1
+    ],
+    "fovy": 45,
+    "near": 0.01,
+    "far": 5000
+   },
+   "followMode": "follow-pose",
+   "followTf": "base_footprint",
+   "scene": {
+    "enableStats": false,
+    "transforms": {
+     "showLabel": false,
+     "axisScale": 0.4
+    }
+   },
+   "transforms": {},
+   "topics": {
+    "/map": {
+     "visible": true,
+     "colorMode": "map"
+    },
+    "/global_costmap/costmap": {
+     "visible": false,
+     "colorMode": "costmap"
+    },
+    "/local_costmap/costmap": {
+     "visible": true,
+     "colorMode": "costmap",
+     "alpha": 0.6
+    },
+    "/scan_filtered": {
+     "visible": true,
+     "pointSize": 4,
+     "colorField": "range",
+     "colorMode": "flat",
+     "flatColor": "#ff3b30"
+    },
+    "/scan": {
+     "visible": false,
+     "pointSize": 2
+    },
+    "/plan": {
+     "visible": true,
+     "lineWidth": 0.02,
+     "gradient": [
+      "#00e5ff",
+      "#00e5ff"
+     ]
+    },
+    "/local_plan": {
+     "visible": true,
+     "lineWidth": 0.02
+    },
+    "/local_costmap/published_footprint": {
+     "visible": true
+    },
+    "/collision_monitor/stop_polygon": {
+     "visible": true
+    },
+    "/collision_monitor/slowdown_polygon": {
+     "visible": true
+    }
+   },
+   "layers": {
+    "grid": {
+     "layerId": "foxglove.Grid",
+     "visible": true,
+     "frameId": "map",
+     "size": 4,
+     "divisions": 8
+    },
+    "urdf": {
+     "layerId": "foxglove.Urdf",
+     "visible": true,
+     "sourceType": "url",
+     "url": "file:///home/pa12/.cache/factrio/twin/factrio_foxglove.urdf",
+     "framePrefix": "",
+     "displayMode": "auto",
+     "fallbackColor": "#ffffff"
+    }
+   },
+   "publish": {
+    "type": "pose",
+    "poseTopic": "/goal_pose"
+   }
+  },
+  "Image!wrist": {
+   "imageMode": {
+    "imageTopic": "/camera/color/image_raw"
+   }
+  },
+  "Plot!cmd": {
+   "paths": [
+    {
+     "value": "/cmd_vel_nav.twist.linear.x",
+     "enabled": true,
+     "label": "Nav2(MPPI)"
+    },
+    {
+     "value": "/cmd_vel_mission.twist.linear.x",
+     "enabled": true,
+     "label": "미션"
+    },
+    {
+     "value": "/cmd_vel_mux.twist.linear.x",
+     "enabled": true,
+     "label": "mux"
+    },
+    {
+     "value": "/cmd_vel.twist.linear.x",
+     "enabled": true,
+     "label": "최종(/cmd_vel)"
+    }
+   ],
+   "xAxisVal": "timestamp",
+   "showLegend": true,
+   "followingViewWidth": 30,
+   "title": "선속도 단계별"
+  },
+  "StateTransitions!cm": {
+   "paths": [
+    {
+     "value": "/collision_monitor_state.action_type",
+     "timestampMethod": "receiveTime"
+    },
+    {
+     "value": "/collision_monitor_state.polygon_name",
+     "timestampMethod": "receiveTime"
+    }
+   ],
+   "isSynced": true
+  },
+  "RawMessages!events": {
+   "topicPath": "/brain_mission/events",
+   "diffEnabled": false,
+   "expansion": "all"
+  },
+  "RosOut!log": {
+   "searchTerms": [],
+   "minLogLevel": 2
+  }
+ },
+ "globalVariables": {},
+ "userNodes": {},
+ "playbackConfig": {
+  "speed": 1
+ },
+ "layout": {
+  "direction": "row",
+  "first": "3D!nav",
+  "second": {
+   "direction": "column",
+   "first": {
+    "direction": "row",
+    "first": "Image!wrist",
+    "second": "RawMessages!events",
+    "splitPercentage": 55
+   },
+   "second": {
+    "direction": "column",
+    "first": "Plot!cmd",
+    "second": {
+     "direction": "row",
+     "first": "StateTransitions!cm",
+     "second": "RosOut!log",
+     "splitPercentage": 50
+    },
+    "splitPercentage": 50
+   },
+   "splitPercentage": 40
+  },
+  "splitPercentage": 55
+ }
+}

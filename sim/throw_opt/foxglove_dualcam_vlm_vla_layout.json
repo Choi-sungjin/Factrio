@@ -1,0 +1,124 @@
+{
+  "configById": {
+    "3D!arena_map": {
+      "cameraState": {
+        "distance": 2.65,
+        "perspective": true,
+        "phi": 48,
+        "thetaOffset": 180,
+        "targetOffset": [0.0, 0.05, 0.05],
+        "target": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "fovy": 45,
+        "near": 0.01,
+        "far": 100
+      },
+      "followMode": "follow-none",
+      "followTf": "map",
+      "scene": {
+        "enableStats": false,
+        "backgroundColor": "#141820",
+        "meshUpAxis": "z_up",
+        "transforms": {"showLabel": false, "axisScale": 0.2}
+      },
+      "transforms": {},
+      "topics": {
+        "/map": {"visible": true, "colorMode": "map"},
+        "/local_costmap/costmap": {"visible": true, "colorMode": "costmap", "alpha": 0.55},
+        "/plan": {"visible": true, "lineWidth": 0.025, "gradient": ["#00e5ff", "#00ff99"]},
+        "/local_costmap/published_footprint": {"visible": true},
+        "/scan_filtered": {"visible": true, "pointSize": 4, "colorMode": "flat", "flatColor": "#ff3b30"},
+        "/throw_viz/markers": {"visible": true}
+      },
+      "layers": {
+        "grid": {"layerId": "foxglove.Grid", "visible": true, "frameId": "map", "size": 3, "divisions": 12},
+        "urdf": {
+          "layerId": "foxglove.Urdf",
+          "visible": true,
+          "sourceType": "url",
+          "url": "file:///home/pa12/.cache/factrio/twin/factrio_foxglove.urdf",
+          "framePrefix": "",
+          "displayMode": "auto",
+          "fallbackColor": "#e0e6f0"
+        }
+      }
+    },
+    "Image!dual_hud": {
+      "imageMode": {"imageTopic": "/mission/dual_cam/image_raw"}
+    },
+    "Image!body_cam": {
+      "imageMode": {"imageTopic": "/pi_camera/image_raw"}
+    },
+    "Image!gripper_cam": {
+      "imageMode": {"imageTopic": "/camera/color/image_raw"}
+    },
+    "Publish!speed_pub": {
+      "topicName": "/mission/set_speed",
+      "datatype": "std_msgs/msg/Float32",
+      "buttonText": "실시간 배속 적용 (speed_scale)",
+      "buttonTooltip": "0.5 ~ 5.0 배속 입력 후 클릭하면 주행·매니퓰레이션 속도가 즉시 변경됩니다",
+      "buttonColor": "#00b894",
+      "advancedView": true,
+      "value": "{\n  \"data\": 3.0\n}"
+    },
+    "Parameters!params": {
+      "title": "실시간 배속(speed_scale) & 어프로치(astar_side)"
+    },
+    "RawMessages!events": {
+      "topicPath": "/brain_mission/events",
+      "diffEnabled": false,
+      "expansion": "all"
+    },
+    "Plot!swing": {
+      "paths": [
+        {"value": "/joint_states.position[0]", "enabled": true, "label": "joint1 (사이드파지/조준)"},
+        {"value": "/joint_states.position[1]", "enabled": true, "label": "joint2 (스윙)"},
+        {"value": "/joint_states.velocity[1]", "enabled": true, "label": "qd2 (각속도)"},
+        {"value": "/joint_states.position[4]", "enabled": true, "label": "gripper (파지/릴리즈)"}
+      ],
+      "xAxisVal": "timestamp",
+      "showLegend": true,
+      "followingViewWidth": 15,
+      "title": "astar_side 파지 & 토크-RAG 오버헤드 투척"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {"speed": 2.5},
+  "layout": {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "3D!arena_map",
+      "second": {
+        "direction": "row",
+        "first": "Publish!speed_pub",
+        "second": "Parameters!params",
+        "splitPercentage": 45
+      },
+      "splitPercentage": 80
+    },
+    "second": {
+      "direction": "column",
+      "first": "Image!dual_hud",
+      "second": {
+        "direction": "column",
+        "first": {
+          "direction": "row",
+          "first": "Image!body_cam",
+          "second": "Image!gripper_cam",
+          "splitPercentage": 50
+        },
+        "second": {
+          "direction": "row",
+          "first": "Plot!swing",
+          "second": "RawMessages!events",
+          "splitPercentage": 50
+        },
+        "splitPercentage": 52
+      },
+      "splitPercentage": 38
+    },
+    "splitPercentage": 48
+  }
+}
