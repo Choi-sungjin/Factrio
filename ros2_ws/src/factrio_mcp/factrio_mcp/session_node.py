@@ -3408,9 +3408,9 @@ class FreeRobot(Node):
         whip_delay = max(0.0, min(0.45, float(whip_delay)))
 
         # Compute release time t_rel using REAL Dynamixel XL430 arm profile velocity/acceleration dynamics!
-        # Default Pi profile: dxl_vel_unit=145 (3.48 rad/s), dxl_acc_unit=38 (14.2 rad/s^2)
-        dxl_v_u = float(dxl_vel_unit if dxl_vel_unit is not None else os.environ.get('ASTRA_DXL_ARM_VEL', '145'))
-        dxl_a_u = float(dxl_acc_unit if dxl_acc_unit is not None else os.environ.get('ASTRA_DXL_ARM_ACC', '38'))
+        # Default Pi profile: dxl_vel_unit=200 (4.80 rad/s), dxl_acc_unit=120 (44.9 rad/s^2)
+        dxl_v_u = float(dxl_vel_unit if dxl_vel_unit is not None else os.environ.get('ASTRA_DXL_ARM_VEL', '200'))
+        dxl_a_u = float(dxl_acc_unit if dxl_acc_unit is not None else os.environ.get('ASTRA_DXL_ARM_ACC', '120'))
         vmax = max(1.0, dxl_v_u * 0.02398)
         amax = max(4.0, dxl_a_u * 0.3745)
         release_mode = 'dxl_jacobian_vertical'
