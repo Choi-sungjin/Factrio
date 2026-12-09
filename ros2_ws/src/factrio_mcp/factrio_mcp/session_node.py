@@ -2666,22 +2666,14 @@ class FreeRobot(Node):
         canvas_w = max(target_w, max_x - min_x)
         canvas_h = max(target_h, max_y - min_y)
 
-        # Horizontal feather weights + soft gripper-silhouette downweight (so overlapping neighbor frames erase the gripper!)
-        wx = np.ones((target_h, target_w), dtype=np.float32)
-        ramp = min(64, target_w // 6)
-        ramp_vals = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, ramp, dtype=np.float32)))
-        wx[:, :ramp] = ramp_vals[None, :]
-        wx[:, -ramp:] = ramp_vals[::-1][None, :]
-        grip_mask = np.ones((target_h, target_w), dtype=np.float32)
-        grip_poly = np.array([
-            [int(0.24 * target_w), int(0.54 * target_h)],
-            [int(0.54 * target_w), int(0.54 * target_h)],
-            [int(0.64 * target_w), target_h],
-            [int(0.08 * target_w), target_h],
-        ], dtype=np.int32)
-        cv2.fillPoly(grip_mask, [grip_poly], 0.003)
-        grip_mask = cv2.GaussianBlur(grip_mask, (21, 21), 0)
-        weight_map = (wx * mask_f * grip_mask)[..., None]
+        # Sharp winner-takes-all center priority (tiny 14px seam feather) so parallax overlap NEVER causes double-exposure ghosting!
+        u_dist = np.abs(np.linspace(-1.0, 1.0, target_w, dtype=np.float32))
+        wx = np.exp(-6.0 * (u_dist ** 4))[None, :] * np.ones((target_h, 1), dtype=np.float32)
+        wx[:, :14] *= np.linspace(0.0, 1.0, 14, dtype=np.float32)[None, :]
+        wx[:, -14:] *= np.linspace(1.0, 0.0, 14, dtype=np.float32)[None, :]
+        weight_map = (wx * mask_f)[..., None]
+        # Hard-winner blend (power 6 sharpening) keeps each pixel from a single crisp frame while feathering only the 12px seam
+        weight_map = np.power(np.maximum(weight_map, 0.0), 6.0)
 
         acc = np.zeros((canvas_h, canvas_w, 3), dtype=np.float32)
         wsum = np.zeros((canvas_h, canvas_w, 1), dtype=np.float32)
@@ -2714,9 +2706,8 @@ class FreeRobot(Node):
 
     def scan_panorama(self, angles=None, stow_after: bool = True):
         if angles is None:
-            # 10 symmetric views in [-2.72, +2.72] rad (safely inside Pi URDF +-2.827 rad limit):
-            # 0.604 rad (34.6 deg) step < 55.6 deg HFOV => 21 deg overlap & +-183.6 deg (7.2 deg rear overlap at 180 deg!)
-            angles = [2.72, 2.12, 1.51, 0.91, 0.30, -0.30, -0.91, -1.51, -2.12, -2.72]
+            # 8 symmetric views in [-2.72, +2.72] rad (0.777 rad = 44.5 deg step < 55.6 deg HFOV => 11 deg overlap, +-183.6 deg full 360!)
+            angles = [2.72, 1.94, 1.17, 0.39, -0.39, -1.17, -1.94, -2.72]
         angles = [max(-2.75, min(2.75, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
@@ -2754,25 +2745,35 @@ class FreeRobot(Node):
                             still_hits = 0
                         prev_j1 = cur_j1
                     time.sleep(0.05)
-                # 2) Flush Wi-Fi camera buffer: wait 0.40s after physical stop, then require 2 fresh RGB frames
-                time.sleep(0.40)
-                seen_rx = 0.0
-                with self.lock:
-                    seen_rx = float(self.cams['wrist']['rgb_rx'])
+                # 2) Flush Wi-Fi camera buffer & pick the SHARPEST (max Laplacian variance) of 3 post-stop frames (zero motion blur!)
+                time.sleep(0.55)
+                best_rgb_msg, best_dep_msg, best_score = None, None, -1.0
+                seen_rx = float(self.cams['wrist']['rgb_rx'])
                 got_fresh = 0
                 t_flush = time.monotonic()
-                while got_fresh < 2 and (time.monotonic() - t_flush) < 1.20:
+                while got_fresh < 3 and (time.monotonic() - t_flush) < 1.80:
                     with self.lock:
                         rx_now = float(self.cams['wrist']['rgb_rx'])
-                    if rx_now > seen_rx:
+                        rm = self.cams['wrist']['rgb']
+                        dm = self.cams['wrist']['depth']
+                    if rx_now > seen_rx and rm is not None:
                         seen_rx = rx_now
                         got_fresh += 1
+                        try:
+                            g_img = cv2.cvtColor(decode_rgb(rm), cv2.COLOR_RGB2GRAY)
+                            sc = float(cv2.Laplacian(g_img[:int(g_img.shape[0] * 0.65), :], cv2.CV_64F).var())
+                        except Exception:
+                            sc = 0.0
+                        if sc > best_score:
+                            best_score = sc
+                            best_rgb_msg, best_dep_msg = rm, dm
                     time.sleep(0.03)
             else:
+                best_rgb_msg, best_dep_msg = None, None
                 time.sleep(0.18)
             with self.lock:
-                rgb_msg = self.cams['wrist']['rgb']
-                dep_msg = self.cams['wrist']['depth']
+                rgb_msg = best_rgb_msg or self.cams['wrist']['rgb']
+                dep_msg = best_dep_msg or self.cams['wrist']['depth']
                 info_msg = self.cams['wrist']['rgb_info']
                 dep_info = self.cams['wrist']['depth_info'] or info_msg
             if rgb_msg is None:
