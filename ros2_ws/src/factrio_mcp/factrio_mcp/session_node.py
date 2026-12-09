@@ -290,8 +290,8 @@ def encode_jpeg_b64(rgb: np.ndarray, quality: int = 80) -> str:
     return base64.b64encode(buf.tobytes()).decode('ascii')
 
 
-def encode_depth_gray_b64(depth_m: np.ndarray, quality: int = 80) -> str:
-    small = cv2.resize(depth_m, (320, 240), interpolation=cv2.INTER_NEAREST)
+def encode_depth_gray_b64(depth_m: np.ndarray, quality: int = 75) -> str:
+    small = cv2.resize(depth_m, (224, 168), interpolation=cv2.INTER_NEAREST)
     valid = np.isfinite(small) & (small >= 0.10) & (small <= 2.2)
     gray = np.zeros(small.shape, dtype=np.uint8)
     if np.any(valid):
@@ -1729,7 +1729,7 @@ class FreeRobot(Node):
             return False
         return True
 
-    def observe(self, wait_sec: float = 10.0, include_images: bool = True):
+    def observe(self, wait_sec: float = 10.0, include_images: bool = True, pi_only: bool = False):
         deadline = time.monotonic() + wait_sec
         while time.monotonic() < deadline:
             with self.lock:
@@ -1758,7 +1758,7 @@ class FreeRobot(Node):
         ee_now = js_now.get('ee_base_footprint') or {}
         looking_down = float(ee_now.get('pitch', 0.0)) >= 0.40
         # Always scan depth -> costmap + state.visible_objects when not holding,
-        # but only attach wrist_depth JPEG when looking down (saves ~25% vision tokens during driving/stow!)
+        # but only attach wrist_depth JPEG when looking down and not pi_only
         if not holding and snap['wrist']['depth'] is not None:
             dep = decode_depth_m(snap['wrist']['depth'])
             self._auto_scan_depth_to_costmap(snap['wrist']['depth'], snap['wrist']['depth_info'] or snap['wrist']['rgb_info'])
@@ -1766,10 +1766,10 @@ class FreeRobot(Node):
             # Use Laptop receive wall-clock (not raw Pi header.stamp) so Pi RTC-less clock drift never triggers false sync errors
             st = round(now_w - age, 3)
             img_ts['wrist_depth'] = {'stamp': st, 'age_s': age}
-            if include_images and looking_down:
+            if include_images and looking_down and not pi_only:
                 images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
-        rgb_cams = ('pi',) if holding else ('wrist', 'pi')
-        if holding:
+        rgb_cams = ('pi',) if (holding or pi_only) else ('wrist', 'pi')
+        if holding or pi_only:
             tags['wrist'] = []
         for cam in rgb_cams:
             if snap[cam]['rgb'] is not None:
@@ -1780,7 +1780,7 @@ class FreeRobot(Node):
                 st = round(now_w - age, 3)
                 img_ts[cam] = {'stamp': st, 'age_s': age}
                 if include_images:
-                    small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+                    small = cv2.resize(rgb, (224, 168), interpolation=cv2.INTER_AREA)
                     images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
             else:
                 tags[cam] = []
@@ -2174,7 +2174,7 @@ class FreeRobot(Node):
             return res
 
         self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=1.0, pi_only=True)
         res['ok'] = True
         res['message'] = f'navigate_to succeeded target map=({gx:.3f}, {gy:.3f}, yaw={gyaw:.3f})'
         return res
@@ -3381,7 +3381,7 @@ class FreeRobot(Node):
             and (ang_f is None or abs(ang_f) <= 0.09)
             and (dist_f is None or abs(dist_f - standoff_m) <= 0.08)
         )
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=1.0, pi_only=True)
         res['ok'] = aligned
         res['state']['bin_alignment'] = {
             'aligned': aligned,
@@ -3405,6 +3405,45 @@ class FreeRobot(Node):
         res['message'] = (
             f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned={aligned}, '
             f'dist={dist_f}m, lateral_y={lat_f}m, angle={ang_f}rad'
+        )
+        return res
+
+    def drop_in_bin(self, tag_id: int, standoff_m: float = 0.39, auto_navigate: bool = True, backup_dist: float = 0.24):
+        """One-shot place_first bin drop: align_to_bin -> extend arm over bin -> release -> safe 24cm backup + stow."""
+        tag_id = int(tag_id)
+        if tag_id not in TAG_KINDS:
+            return {'ok': False, 'message': f'invalid tag_id {tag_id} (expected 30, 31, or 32)', 'images': [], 'state': {}}
+        al = self.align_to_bin(tag_id=tag_id, standoff_m=float(standoff_m), auto_navigate=bool(auto_navigate))
+        if not al.get('ok'):
+            al['message'] = f'drop_in_bin(tag={tag_id}) aborted at align: ' + str(al.get('message', ''))
+            return al
+        ba = (al.get('state') or {}).get('bin_alignment') or {}
+        rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.275, 'pitch': -0.10}
+        arm_res = self.move_arm(
+            x=float(rec.get('x', 0.255)),
+            y=float(rec.get('y', 0.0)),
+            z=float(rec.get('z', 0.275)),
+            pitch=float(rec.get('pitch', -0.10)),
+            duration=0.75,
+        )
+        if not arm_res.get('ok'):
+            arm_res['message'] = f'drop_in_bin(tag={tag_id}) aborted at move_arm: ' + str(arm_res.get('message', ''))
+            return arm_res
+        g_ok, g_meas = self._send_gripper(0.0185, duration=0.40)
+        self._holding_item = False
+        # Safe rear clearance check before 24cm backup + concurrent arm stow
+        rear_d = self.lidar_min_in_cone('back')
+        want_back = max(0.0, min(0.35, float(backup_dist)))
+        safe_back = want_back if rear_d is None else max(0.0, min(want_back, rear_d - 0.14))
+        if safe_back >= 0.05:
+            post = self.move_robot(distance=-safe_back, speed=0.10, arm_preset='stow', arm_duration=0.75)
+        else:
+            post = self.move_arm(preset='stow', duration=0.75)
+        res = self.observe(wait_sec=0.8, pi_only=True)
+        res['ok'] = bool(g_ok)
+        res['message'] = (
+            f'drop_in_bin(tag={tag_id} {TAG_KINDS[tag_id]}): dropped (gripper={g_meas}) '
+            f'and backed_up={safe_back:.2f}m + stowed'
         )
         return res
 
@@ -3700,6 +3739,13 @@ class FreeRobot(Node):
                 tag_id=int(req['tag_id']),
                 standoff_m=float(req.get('standoff_m', 0.28)),
                 auto_navigate=bool(req.get('auto_navigate', True)),
+            )
+        if op == 'drop_in_bin':
+            return self.drop_in_bin(
+                tag_id=int(req['tag_id']),
+                standoff_m=float(req.get('standoff_m', 0.39)),
+                auto_navigate=bool(req.get('auto_navigate', True)),
+                backup_dist=float(req.get('backup_dist', 0.24)),
             )
         if op == 'toss_item':
             return self.toss_item(

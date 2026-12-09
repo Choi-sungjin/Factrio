@@ -209,6 +209,21 @@ TOOLS = [
         },
     },
     {
+        'name': 'drop_in_bin',
+        'description': 'One-shot place_first bin drop: aligns to tag_id (30=can, 31=pet, 32=paper) at standoff_m (default 0.39m), extends arm safely over bin center, opens gripper to release, then backs up safely (default 0.24m) while stowing arm concurrently. Replaces 5 separate tool turns.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'tag_id': {'type': 'integer', 'enum': [30, 31, 32], 'description': '30=can, 31=pet, 32=paper'},
+                'standoff_m': {'type': 'number', 'minimum': 0.30, 'maximum': 0.50},
+                'auto_navigate': {'type': 'boolean'},
+                'backup_dist': {'type': 'number', 'minimum': 0.0, 'maximum': 0.35},
+            },
+            'required': ['tag_id'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'toss_item',
         'description': 'Parabolic overhead whip throw with real-DXL Jacobian vertical-zenith release (automatically computes [v_r, v_z] = J(q)*qd along the whip trajectory and releases where the arm is perpendicular 90 deg to the horizontal plane, v_z->0, v_r>0, with pre-open lead compensation). AI computes throw parameters from bin bearing/distance (q1_aim = atan2(y_bin, x_bin + 0.080)), weight, and pose.',
         'inputSchema': {
