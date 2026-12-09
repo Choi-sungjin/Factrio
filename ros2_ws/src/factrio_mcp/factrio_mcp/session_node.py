@@ -2110,7 +2110,7 @@ class FreeRobot(Node):
                     wait_future(gh.cancel_goal_async(), 2.0)
                 except Exception:
                     pass
-                self._stop_wheels()
+                self._pub_twist(0.0, 0.0)
                 nav_fail_reason = f'stalled({stall_limit_s:.0f}s_no_progress)' if stalled_early else f'timeout({timeout:.1f}s)'
             else:
                 status = int(result.status)
