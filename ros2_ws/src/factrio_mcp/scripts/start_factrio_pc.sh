@@ -73,6 +73,7 @@ exec "${HOME}/.local/bin/codex" \
   -m "${ASTRA_REAL_MODEL:-gpt-6.2-sol}" \
   -c "model_reasoning_effort=\"${ASTRA_REAL_REASONING:-medium}\"" \
   -c "service_tier=\"${ASTRA_REAL_SERVICE_TIER:-ultrafast}\"" \
+  -c "model_auto_compact_token_limit=${ASTRA_AUTO_COMPACT_TOKENS:-35000}" \
   -c 'features.shell_tool=true' \
   -c 'mcp_servers.astra_robot.command="/usr/bin/python3"' \
   -c "mcp_servers.astra_robot.args=[\"${PKG_DIR}/factrio_mcp/mcp_server.py\"]" \
