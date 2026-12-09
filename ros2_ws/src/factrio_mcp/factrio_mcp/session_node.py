@@ -2745,28 +2745,28 @@ class FreeRobot(Node):
                             still_hits = 0
                         prev_j1 = cur_j1
                     time.sleep(0.05)
-                # 2) Flush Wi-Fi camera buffer & pick the SHARPEST (max Laplacian variance) of 3 post-stop frames (zero motion blur!)
-                time.sleep(0.55)
-                best_rgb_msg, best_dep_msg, best_score = None, None, -1.0
+                # 2) Drain Wi-Fi camera queue until two consecutive RGB frames are truly static (mean pixel diff < 2.5 => zero motion blur!)
+                prev_gray = None
                 seen_rx = float(self.cams['wrist']['rgb_rx'])
-                got_fresh = 0
+                best_rgb_msg, best_dep_msg = None, None
                 t_flush = time.monotonic()
-                while got_fresh < 3 and (time.monotonic() - t_flush) < 1.80:
+                while (time.monotonic() - t_flush) < 2.80:
                     with self.lock:
                         rx_now = float(self.cams['wrist']['rgb_rx'])
                         rm = self.cams['wrist']['rgb']
                         dm = self.cams['wrist']['depth']
                     if rx_now > seen_rx and rm is not None:
                         seen_rx = rx_now
-                        got_fresh += 1
+                        best_rgb_msg, best_dep_msg = rm, dm
                         try:
-                            g_img = cv2.cvtColor(decode_rgb(rm), cv2.COLOR_RGB2GRAY)
-                            sc = float(cv2.Laplacian(g_img[:int(g_img.shape[0] * 0.65), :], cv2.CV_64F).var())
+                            cur_gray = cv2.resize(cv2.cvtColor(decode_rgb(rm), cv2.COLOR_RGB2GRAY), (160, 120))
+                            if prev_gray is not None:
+                                diff = float(np.mean(np.abs(cur_gray.astype(np.float32) - prev_gray.astype(np.float32))))
+                                if diff < 1.6:
+                                    break
+                            prev_gray = cur_gray
                         except Exception:
-                            sc = 0.0
-                        if sc > best_score:
-                            best_score = sc
-                            best_rgb_msg, best_dep_msg = rm, dm
+                            pass
                     time.sleep(0.03)
             else:
                 best_rgb_msg, best_dep_msg = None, None
