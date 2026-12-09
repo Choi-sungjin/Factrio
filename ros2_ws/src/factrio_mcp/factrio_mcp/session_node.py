@@ -2714,10 +2714,10 @@ class FreeRobot(Node):
 
     def scan_panorama(self, angles=None, stow_after: bool = True):
         if angles is None:
-            # 10 symmetric views in [-2.80, +2.80] rad (0.62 rad = 35.6 deg step < 55.6 deg HFOV => 20 deg / ~195 px overlap):
-            # Wide overlap lets neighboring frames completely fill in the floor occluded behind the gripper finger!
-            angles = [2.80, 2.18, 1.56, 0.93, 0.31, -0.31, -0.93, -1.56, -2.18, -2.80]
-        angles = [max(-2.80, min(2.80, float(a))) for a in angles]
+            # 10 symmetric views in [-2.72, +2.72] rad (safely inside Pi URDF +-2.827 rad limit):
+            # 0.604 rad (34.6 deg) step < 55.6 deg HFOV => 21 deg overlap & +-183.6 deg (7.2 deg rear overlap at 180 deg!)
+            angles = [2.72, 2.12, 1.51, 0.91, 0.30, -0.30, -0.91, -1.51, -2.12, -2.72]
+        angles = [max(-2.75, min(2.75, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
         cur_grip = self.joint_summary().get('gripper')
@@ -2737,19 +2737,36 @@ class FreeRobot(Node):
             if not ok_step:
                 return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
             if not self.sim_time:
+                # 1) Wait until joint1 is physically stationary (within 0.03 rad of target AND <0.004 rad/50ms drift)
                 t_arr = time.monotonic()
-                while time.monotonic() - t_arr < 0.80:
+                prev_j1 = None
+                still_hits = 0
+                while time.monotonic() - t_arr < 1.20:
                     with self.lock:
                         cur_j1 = self.joints.get('joint1')
-                    if cur_j1 is not None and abs(float(cur_j1) - j1) < 0.05:
-                        break
-                    time.sleep(0.03)
-                time.sleep(0.65)
-                t_settled = time.monotonic()
-                while time.monotonic() - t_settled < 0.90:
+                    if cur_j1 is not None:
+                        cur_j1 = float(cur_j1)
+                        if abs(cur_j1 - j1) < 0.035 and prev_j1 is not None and abs(cur_j1 - prev_j1) < 0.004:
+                            still_hits += 1
+                            if still_hits >= 2:
+                                break
+                        else:
+                            still_hits = 0
+                        prev_j1 = cur_j1
+                    time.sleep(0.05)
+                # 2) Flush Wi-Fi camera buffer: wait 0.40s after physical stop, then require 2 fresh RGB frames
+                time.sleep(0.40)
+                seen_rx = 0.0
+                with self.lock:
+                    seen_rx = float(self.cams['wrist']['rgb_rx'])
+                got_fresh = 0
+                t_flush = time.monotonic()
+                while got_fresh < 2 and (time.monotonic() - t_flush) < 1.20:
                     with self.lock:
-                        if self.cams['wrist']['rgb_rx'] >= t_settled:
-                            break
+                        rx_now = float(self.cams['wrist']['rgb_rx'])
+                    if rx_now > seen_rx:
+                        seen_rx = rx_now
+                        got_fresh += 1
                     time.sleep(0.03)
             else:
                 time.sleep(0.18)
