@@ -3426,8 +3426,9 @@ class FreeRobot(Node):
             best_t = None
             best_state = None
             best_abs_deg = 1e9
-            prev_vz = None
+            prev_arm_deg = None
             prev_t = None
+            target_arm_deg = 89.0
             while t_sim <= max(0.65, t_swing + 0.35):
                 sf = min(1.0, t_sim / t_swing)
                 us, ud = _whip_interp(sf, whip_exp, whip_delay)
@@ -3443,18 +3444,18 @@ class FreeRobot(Node):
                 vz = jz2 * qd_sim[1] + jz3 * qd_sim[2] + jz4 * qd_sim[3]
                 arm_deg = math.degrees(math.atan2(zk - SHOULDER_Z, rk))
                 if vr > 0.30 and t_sim >= 0.02:
-                    # Exact real-DXL Jacobian vertical-zenith crossing (arm passes 90 deg perpendicular to horizontal, vz: + -> -)
-                    if prev_vz is not None and prev_vz >= 0.0 and vz <= 0.0:
-                        frac_c = prev_vz / max(1e-9, prev_vz - vz)
+                    # Exact real-DXL crossing at target_arm_deg (89.0 deg, sweeping from >90 deg down through 89 deg)
+                    if prev_arm_deg is not None and prev_arm_deg >= target_arm_deg and arm_deg <= target_arm_deg:
+                        frac_c = (prev_arm_deg - target_arm_deg) / max(1e-9, prev_arm_deg - arm_deg)
                         best_t = prev_t + frac_c * (t_sim - prev_t)
-                        best_state = (q_sim[1], rk, zk, vr, vz, arm_deg)
+                        best_state = (q_sim[1], rk, zk, vr, vz, target_arm_deg)
                         break
-                    diff_90 = abs(arm_deg - 90.0)
-                    if diff_90 < best_abs_deg:
-                        best_abs_deg = diff_90
+                    diff_t = abs(arm_deg - target_arm_deg)
+                    if diff_t < best_abs_deg:
+                        best_abs_deg = diff_t
                         best_t = t_sim
                         best_state = (q_sim[1], rk, zk, vr, vz, arm_deg)
-                prev_vz = vz
+                prev_arm_deg = arm_deg
                 prev_t = t_sim
                 t_sim += dt_sim
             t_rel = float(best_t) if best_t is not None else max(0.04, t_swing * 0.5)
