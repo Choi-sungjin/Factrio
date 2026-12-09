@@ -1993,14 +1993,42 @@ class FreeRobot(Node):
             nav_fail_reason = 'rejected'
         else:
             self._active_nav_goal = gh
-            result = wait_future(gh.get_result_async(), max(5.0, float(timeout)))
+            res_fut = gh.get_result_async()
+            t_nav0 = time.monotonic()
+            max_nav_t = max(5.0, float(timeout))
+            stall_limit_s = 7.0 if not self.sim_time else max_nav_t
+            last_prog_t = t_nav0
+            anchor_pose = self.lookup_pose('odom') or self.lookup_pose('map')
+            result = None
+            stalled_early = False
+            while (time.monotonic() - t_nav0) < max_nav_t:
+                if res_fut.done():
+                    result = res_fut.result()
+                    break
+                now = time.monotonic()
+                cur_p = self.lookup_pose('odom') or self.lookup_pose('map')
+                if cur_p is not None and anchor_pose is not None:
+                    d_xy = math.hypot(cur_p['x'] - anchor_pose['x'], cur_p['y'] - anchor_pose['y'])
+                    d_yaw = abs(math.atan2(math.sin(cur_p['yaw_rad'] - anchor_pose['yaw_rad']),
+                                           math.cos(cur_p['yaw_rad'] - anchor_pose['yaw_rad'])))
+                    if d_xy >= 0.025 or d_yaw >= 0.12:
+                        anchor_pose = cur_p
+                        last_prog_t = now
+                elif cur_p is not None:
+                    anchor_pose = cur_p
+                    last_prog_t = now
+                if (now - t_nav0) >= 4.0 and (now - last_prog_t) >= stall_limit_s:
+                    stalled_early = True
+                    break
+                time.sleep(0.25)
             self._active_nav_goal = None
             if result is None:
                 try:
                     wait_future(gh.cancel_goal_async(), 2.0)
                 except Exception:
                     pass
-                nav_fail_reason = f'timeout({timeout:.1f}s)'
+                self._stop_wheels()
+                nav_fail_reason = f'stalled({stall_limit_s:.0f}s_no_progress)' if stalled_early else f'timeout({timeout:.1f}s)'
             else:
                 status = int(result.status)
                 if status != 4:
