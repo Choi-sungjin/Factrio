@@ -2473,14 +2473,14 @@ class FreeRobot(Node):
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
         r_arm = math.hypot(x - BASE_X, y)
-        if r_arm > 0.295:
+        if r_arm > 0.320:
             ang = round(math.atan2(y, x - BASE_X), 3)
             dist = round(max(0.03, r_arm - 0.265), 3)
             return {
                 'ok': False,
                 'message': (
-                    f'grasp_at target too far (r={r_arm:.3f}m > 0.295m, x={x:.3f}m, y={y:.3f}m) — '
-                    f'move closer into optimal range (r<=0.295m, front x~0.185m) first: '
+                    f'grasp_at target too far (r={r_arm:.3f}m > 0.320m, x={x:.3f}m, y={y:.3f}m) — '
+                    f'move closer into optimal range (r<=0.320m, front x~0.185..0.240m) first: '
                     f'move_base(angle={ang}, distance={dist}).'
                 ),
             }
