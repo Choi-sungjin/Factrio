@@ -47,6 +47,9 @@ inline DetectorParams declare_detector_params(rclcpp::Node & n)
   p.max_extent_m = n.declare_parameter("detector.max_extent_m", p.max_extent_m);
   p.wall_margin_m = n.declare_parameter("detector.wall_margin_m", p.wall_margin_m);
   p.blob_wall_margin_m = n.declare_parameter("detector.blob_wall_margin_m", p.blob_wall_margin_m);
+  p.far_range_m = n.declare_parameter("detector.far_range_m", p.far_range_m);
+  p.far_min_blob_pts = n.declare_parameter("detector.far_min_blob_pts", p.far_min_blob_pts);
+  p.upright_min_height_m = n.declare_parameter("detector.upright_min_height_m", p.upright_min_height_m);
   p.max_trash_height_m = n.declare_parameter("detector.max_trash_height_m", p.max_trash_height_m);
   const auto ex = n.declare_parameter<std::vector<double>>("detector.exclude_circles", std::vector<double>{});
   for (size_t k = 0; k + 2 < ex.size(); k += 3) {p.exclude_circles.push_back({ex[k], ex[k + 1], ex[k + 2]});}

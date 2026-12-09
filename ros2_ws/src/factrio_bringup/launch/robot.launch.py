@@ -96,6 +96,10 @@ def start(context):
                               '--controller-ros-args',
                               '-r /diff_drive_controller/cmd_vel:=/cmd_vel -r /diff_drive_controller/odom:=/odom -r /imu_broadcaster/imu:=/imu'])
     nodes.append(spawner)
+    if mode == 'hardware':
+        # own spawner: a battery broadcaster that fails to load must not hold back the arm / base group
+        nodes.append(Node(package='controller_manager', executable='spawner',
+                          arguments=['battery_broadcaster', '--param-file', config, '--switch-timeout', '120']))
     home = arg('home')
     if home == 'true' or (home == 'auto' and mode == 'hardware'):
         # Move the arm to the HOME pose once the controllers are active.

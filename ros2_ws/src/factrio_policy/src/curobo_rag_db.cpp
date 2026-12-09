@@ -579,10 +579,19 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
   bool use_hw_sag_comp,
   const std::string & preferred_record_id,
   const std::optional<std::array<double, 4>> & current_q_opt,
-  const std::string & wall_side) const
+  const std::string & wall_side,
+  double min_grasp_pitch_deg,
+  double sag_scale) const
 {
   SmoothArcPlanResult res;
   res.target_base_xyz_m = target_base_xyz_m;
+  const std::string app_key = use_hw_sag_comp ? "approach_arc_sag_20hz_rad" : "approach_arc_20hz_rad";
+  // pitch (deg, down +) at the end of a record's approach arc
+  auto arc_end_pitch_deg = [&app_key](const RagRecordSummary & r) {
+    if (!r.full_json.contains(app_key) || r.full_json.at(app_key).empty()) {return -1e9;}
+    const auto & e = r.full_json.at(app_key).back();
+    return (e[1].get<double>() + e[2].get<double>() + e[3].get<double>()) * 180.0 / M_PI;
+  };
 
   std::optional<RagRecordSummary> ref_opt;
   if (!preferred_record_id.empty() && preferred_record_id != "none") {
@@ -615,9 +624,13 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
     }
   }
   if (!ref_opt) {
-    auto hits = retrieveByXyz(target_base_xyz_m, "any", 1, 3, false);
+    // Real run 20261208-221304: a lying PET got grid_arc_0108 (sag arc ends at 12 deg pitch): the level jaws only
+    // grazed the bottle top and closed on air 3 times. Lying items skip such records (36 of 133 lying cells).
+    auto hits = retrieveByXyz(target_base_xyz_m, "any", 1, min_grasp_pitch_deg > 0.0 ? 30 : 3, false);
     for (const auto & h : hits) {
-      if (h.source == "curobo_grid_20hz") {
+      if (h.source == "curobo_grid_20hz" &&
+        (min_grasp_pitch_deg <= 0.0 || arc_end_pitch_deg(h) >= min_grasp_pitch_deg - 1.0))
+      {
         ref_opt = h;
         break;
       }
@@ -648,7 +661,6 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
   }
 
   const auto & j = ref.full_json;
-  const std::string app_key = use_hw_sag_comp ? "approach_arc_sag_20hz_rad" : "approach_arc_20hz_rad";
   const std::string lift_key = use_hw_sag_comp ? "lift_arc_sag_20hz_rad" : "lift_arc_20hz_rad";
 
   std::vector<std::array<double, 4>> base_app;
@@ -667,7 +679,7 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
   double sag_lift_m = 0.0;
   if (use_hw_sag_comp) {
     // Recompute exact hardware sag lift at nominal grasp or use stored `hw_sag_lift_z_mm`
-    sag_lift_m = FactrioKinematics::computeHardwareSagLiftM(ref.q_grasp_rad);
+    sag_lift_m = std::clamp(sag_scale, 0.0, 1.0) * FactrioKinematics::computeHardwareSagLiftM(ref.q_grasp_rad);
   }
   const std::array<double, 3> tcp_goal{
     target_base_xyz_m[0], target_base_xyz_m[1], target_base_xyz_m[2] + sag_lift_m};
@@ -677,7 +689,7 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
   const double end_pitch_deg =
     (base_app.back()[1] + base_app.back()[2] + base_app.back()[3]) * 180.0 / M_PI;
   double chosen_pitch_deg = end_pitch_deg;
-  for (int p_int = 12; p_int <= 84; ++p_int) {
+  for (int p_int = std::max(12, static_cast<int>(std::ceil(min_grasp_pitch_deg))); p_int <= 84; ++p_int) {
     const double p_deg = static_cast<double>(p_int);
     if (std::abs(p_deg - end_pitch_deg) > 32.0 && std::abs(p_deg - ref.pitch_deg) > 32.0) {
       continue;
@@ -972,12 +984,14 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothPlaceFromRag(
   final_desc.back() = q_place;
 
   std::vector<std::array<double, 4>> final_ret(base_ret.size());
+  const bool keep_side_turret = std::abs(q_place[0]) > 0.18;
   for (size_t i = 0; i < base_ret.size(); ++i) {
     const double s = (base_ret.size() <= 1) ? 0.0 :
       1.0 - static_cast<double>(i) / static_cast<double>(base_ret.size() - 1);
     const double w = s * s * (3.0 - 2.0 * s);
     for (size_t k = 0; k < 4; ++k) {
-      final_ret[i][k] = base_ret[i][k] + w * dq_end[k];
+      const double wk = (k == 0 && keep_side_turret) ? 1.0 : w;
+      final_ret[i][k] = base_ret[i][k] + wk * dq_end[k];
     }
   }
 

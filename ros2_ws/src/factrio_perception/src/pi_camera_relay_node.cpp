@@ -90,7 +90,15 @@ public:
   {
     rate_hz_ = declare_parameter<double>("rate_hz", 3.0);
     jpeg_quality_ = declare_parameter<int>("jpeg_quality", 68);
-    flip_180_ = declare_parameter<bool>("flip_180", true);
+    // "highlight": expose for the brightest 2 % (the white bins) so their inner tags do not wash out; "mean": the old
+    // mean-luma exposure. ae_max_gain: analog gain cap when brightening (232 = sensor max, noisy).
+    ae_mode_ = declare_parameter<std::string>("ae_mode", "highlight");
+    ae_highlight_target_ = declare_parameter<double>("ae_highlight_target", 200.0);
+    ae_max_gain_ = static_cast<int32_t>(declare_parameter<int>("ae_max_gain", 176));
+    ae_roi_top_ = declare_parameter<double>("ae_roi_top", 0.30);   // highlight statistics from this image height down
+    // false (2026-12-07): the sensor delivers upright images on this robot; true turned /pi_cam/compressed and the tag
+    // detection upside down (carpet at the top in rqt), so tag y / z came out mirrored
+    flip_180_ = declare_parameter<bool>("flip_180", false);
     // solvePnP uses the black square's corners: tutor assets (project3_isaac_assets tools/make_tags.py) print the
     // tag 60 mm with a 1-cell white quiet zone -> black square 48 mm (6 mm cells). 0.060 (the paper size) made
     // every tag distance 1.25x too long (Isaac 2026-12-05: bins registered 16-17 cm behind their position).
@@ -275,6 +283,10 @@ private:
     cv::Mat bgr(out_h, out_w, CV_8UC3);
 
     double sum_r = 1.0, sum_g = 1.0, sum_b = 1.0;
+    std::array<int, 256> hist{};   // raw green level (black-level corrected, 8-bit) for the highlight exposure
+    // rows above ae_roi_top hold the ceiling lights / whiteboard: left out of the highlight statistics, else they set the
+    // exposure and the bins come out dark (rqt 2026-12-07)
+    const int roi_y0 = static_cast<int>(std::clamp(ae_roi_top_, 0.0, 0.9) * out_h);
     for (int y = 0; y < out_h; ++y) {
       const uint8_t * row0 = raw + (2 * y) * bytes_per_line_;
       const uint8_t * row1 = raw + (2 * y + 1) * bytes_per_line_;
@@ -298,6 +310,10 @@ private:
         sum_r += r0 + r1;
         sum_g += g_a + g_b;
         sum_b += b0 + b1;
+        if (y >= roi_y0) {
+          ++hist[std::min(255, g_a)];
+          ++hist[std::min(255, g_b)];
+        }
 
         dst[x] = cv::Vec3b(
           static_cast<uint8_t>(std::min(255, static_cast<int>(b0 * wb_b_))),
@@ -312,37 +328,87 @@ private:
       }
     }
 
-    // Smoothly update AWB & Auto-Exposure gains for next frame (target mean luma ~115)
     const double n_px = static_cast<double>(out_w * out_h);
     const double mean_g = sum_g / n_px;
+    if (ae_mode_ == "mean") {
+      // old: target mean luma ~115. Dark carpet + walls fill most of the view, so the white bins clipped to 255 and the
+      // tags inside them washed out (real 2026-12-07: exposure 1200 / gain 232, both at their limits)
+      if (mean_g > 4.0) {
+        const double target_r = std::clamp(mean_g / (sum_r / n_px), 0.7, 2.8);
+        const double target_b = std::clamp(mean_g / (sum_b / n_px), 0.7, 2.8);
+        const double dig_gain = std::clamp(118.0 / std::max(28.0, mean_g), 0.85, 2.20);
+        wb_r_ = 0.80 * wb_r_ + 0.20 * (target_r * dig_gain);
+        wb_g_ = 0.80 * wb_g_ + 0.20 * dig_gain;
+        wb_b_ = 0.80 * wb_b_ + 0.20 * (target_b * dig_gain);
+      }
+      if (mean_g < 65.0 || mean_g > 155.0) {
+        const double ratio = std::clamp(108.0 / std::max(8.0, mean_g), 0.65, 1.55);
+        exposure_lines_ = std::clamp(static_cast<int32_t>(exposure_lines_ * ratio), 80, 1200);
+        if (exposure_lines_ >= 1100 && mean_g < 75.0) {
+          analog_gain_ = std::clamp(static_cast<int32_t>(analog_gain_ * 1.18), 64, 232);
+        } else if (mean_g > 155.0 && analog_gain_ > 64) {
+          analog_gain_ = std::clamp(static_cast<int32_t>(analog_gain_ * 0.85), 64, 232);
+        }
+        setV4l2Ctrl(sfd_, V4L2_CID_EXPOSURE, exposure_lines_);
+        setV4l2Ctrl(sfd_, V4L2_CID_ANALOGUE_GAIN, analog_gain_);
+      }
+      return bgr;
+    }
+
+    // highlight exposure: the brightest 2 % of the raw green (the white bins, not the floor) is held near
+    // ae_highlight_target (sensor clips at ~239 after the black level), so the black tag stays separated from the
+    // white bin wall. AWB from the mean colour; the digital gain maps that highlight level to ~235, never above.
+    int acc = 0, p98 = 0, clipped = 0;
+    const int total = 2 * static_cast<int>(out_w / 2) * (out_h - roi_y0);
+    for (int v = 255; v >= 0; --v) {
+      acc += hist[v];
+      if (v >= 235) {clipped += hist[v];}
+      if (acc >= 0.02 * total) {p98 = v; break;}
+    }
+    p98 = std::max(p98, 8);
     if (mean_g > 4.0) {
       const double target_r = std::clamp(mean_g / (sum_r / n_px), 0.7, 2.8);
       const double target_b = std::clamp(mean_g / (sum_b / n_px), 0.7, 2.8);
-      // Mild sRGB gamma boost via digital gain so indoor targets look clear
-      const double dig_gain = std::clamp(118.0 / std::max(28.0, mean_g), 0.85, 2.20);
+      const double dig_gain = std::clamp(235.0 / p98, 0.85, 2.20);
       wb_r_ = 0.80 * wb_r_ + 0.20 * (target_r * dig_gain);
       wb_g_ = 0.80 * wb_g_ + 0.20 * dig_gain;
       wb_b_ = 0.80 * wb_b_ + 0.20 * (target_b * dig_gain);
     }
-    if (mean_g < 65.0 || mean_g > 155.0) {
-      const double ratio = std::clamp(108.0 / std::max(8.0, mean_g), 0.65, 1.55);
-      exposure_lines_ = std::clamp(static_cast<int32_t>(exposure_lines_ * ratio), 80, 1200);
-      if (exposure_lines_ >= 1100 && mean_g < 75.0) {
-        analog_gain_ = std::clamp(static_cast<int32_t>(analog_gain_ * 1.18), 64, 232);
-      } else if (mean_g > 155.0 && analog_gain_ > 64) {
-        analog_gain_ = std::clamp(static_cast<int32_t>(analog_gain_ * 0.85), 64, 232);
+    const double target = ae_highlight_target_;
+    const bool too_bright = p98 > target + 25.0 || clipped > 0.01 * total;
+    const bool too_dark = p98 < target - 30.0;
+    if (too_bright || too_dark) {
+      double ratio = std::clamp(target / p98, 0.6, 1.5);
+      if (too_bright && clipped > 0.01 * total) {ratio = std::min(ratio, 0.75);}   // clipped: the true level is unknown
+      if (ratio < 1.0) {
+        // darker: analog gain down first (less noise), then exposure
+        const int32_t g = std::clamp(static_cast<int32_t>(analog_gain_ * ratio), 64, 232);
+        const double rest = ratio * analog_gain_ / std::max(1, g);
+        analog_gain_ = g;
+        exposure_lines_ = std::clamp(static_cast<int32_t>(exposure_lines_ * rest), 40, 1200);
+      } else {
+        // brighter: exposure up first (motion blur is small: the robot stands while reading tags), then gain
+        const int32_t e = std::clamp(static_cast<int32_t>(exposure_lines_ * ratio), 40, 1200);
+        const double rest = ratio * exposure_lines_ / std::max(1, e);
+        exposure_lines_ = e;
+        analog_gain_ = std::clamp(static_cast<int32_t>(analog_gain_ * rest), 64, ae_max_gain_);
       }
       setV4l2Ctrl(sfd_, V4L2_CID_EXPOSURE, exposure_lines_);
       setV4l2Ctrl(sfd_, V4L2_CID_ANALOGUE_GAIN, analog_gain_);
+    }
+    if (++ae_log_count_ % 30 == 0) {
+      RCLCPP_INFO(get_logger(), "AE(highlight): p98 %d (target %.0f), clipped %.1f %%, mean %.0f -> exposure %d, gain %d",
+        p98, target, 100.0 * clipped / std::max(1, total), mean_g, exposure_lines_, analog_gain_);
     }
     return bgr;
   }
 
   void processAndPublishFrame(
-    const cv::Mat & bgr_640, const rclcpp::Time & stamp, bool publish_img, bool detect_tag)
+    const cv::Mat & bgr_640, const cv::Mat & bgr_tag, const rclcpp::Time & stamp,
+    bool publish_img, bool detect_tag)
   {
     // Sony IMX219 f=3.04mm, sensor=3.6736x2.7597mm -> @ 640x480 full FoV: fx=529.62, fy=528.76
-    constexpr double fx = 529.62, fy = 528.76, cx = 320.0, cy = 240.0;
+    constexpr double fx_640 = 529.62, fy_640 = 528.76, cx_640 = 320.0, cy_640 = 240.0;
 
     if (publish_img) {
       sensor_msgs::msg::CameraInfo ci;
@@ -352,9 +418,9 @@ private:
       ci.height = 480;
       ci.distortion_model = "plumb_bob";
       ci.d = {0.0, 0.0, 0.0, 0.0, 0.0};
-      ci.k = {fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0};
+      ci.k = {fx_640, 0.0, cx_640, 0.0, fy_640, cy_640, 0.0, 0.0, 1.0};
       ci.r = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
-      ci.p = {fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0};
+      ci.p = {fx_640, 0.0, cx_640, 0.0, 0.0, fy_640, cy_640, 0.0, 0.0, 0.0, 1.0, 0.0};
       info_pub_->publish(ci);
 
       sensor_msgs::msg::CompressedImage out_img;
@@ -364,13 +430,16 @@ private:
       img_pub_->publish(out_img);
     }
 
-    if (!detect_tag) {
+    if (!detect_tag || bgr_tag.empty()) {
       return;
     }
 
-    // Detect 60mm AprilTag 36h11 sorting bin markers (30=can, 31=pet_bottle, 32=paper_pack)
+    // Detect 60mm AprilTag 36h11 sorting bin markers on full-res buffer (820x616 on RPi -> fx=678.6 px, +28% range!)
+    const double sx = static_cast<double>(bgr_tag.cols) / 640.0;
+    const double sy = static_cast<double>(bgr_tag.rows) / 480.0;
+    const double fx = fx_640 * sx, fy = fy_640 * sy, cx = cx_640 * sx, cy = cy_640 * sy;
     cv::Mat gray;
-    cv::cvtColor(bgr_640, gray, cv::COLOR_BGR2GRAY);
+    cv::cvtColor(bgr_tag, gray, cv::COLOR_BGR2GRAY);
     std::vector<int> ids;
     std::vector<std::vector<cv::Point2f>> corners;
 #if FACTRIO_OPENCV_NEW_ARUCO
@@ -505,8 +574,10 @@ private:
           cv::rotate(bgr, bgr, cv::ROTATE_180);
         }
         cv::Mat bgr_640;
-        cv::resize(bgr, bgr_640, cv::Size(640, 480), 0.0, 0.0, cv::INTER_AREA);
-        processAndPublishFrame(bgr_640, this->now(), need_img, need_tag);
+        if (need_img) {
+          cv::resize(bgr, bgr_640, cv::Size(640, 480), 0.0, 0.0, cv::INTER_AREA);
+        }
+        processAndPublishFrame(bgr_640, bgr, this->now(), need_img, need_tag);
       }
 
       ioctl(vfd_, VIDIOC_QBUF, &dq);
@@ -521,21 +592,22 @@ private:
     cv::Mat raw(
       static_cast<int>(msg->height), static_cast<int>(msg->width), CV_8UC3,
       const_cast<uint8_t *>(msg->data.data()), msg->step);
-    cv::Mat bgr;
+    cv::Mat bgr_full;
     if (msg->encoding == "rgb8") {
-      cv::cvtColor(raw, bgr, cv::COLOR_RGB2BGR);
+      cv::cvtColor(raw, bgr_full, cv::COLOR_RGB2BGR);
     } else {
-      bgr = raw.clone();
+      bgr_full = raw.clone();
     }
-    if (bgr.cols != 640 || bgr.rows != 480) {
-      cv::resize(bgr, bgr, cv::Size(640, 480));
+    cv::Mat bgr_640 = bgr_full;
+    if (bgr_full.cols != 640 || bgr_full.rows != 480) {
+      cv::resize(bgr_full, bgr_640, cv::Size(640, 480), 0.0, 0.0, cv::INTER_AREA);
     }
-    processAndPublishFrame(bgr, msg->header.stamp, true, true);
+    processAndPublishFrame(bgr_640, bgr_full, msg->header.stamp, true, true);
   }
 
   double rate_hz_{3.0};
   int jpeg_quality_{68};
-  bool flip_180_{true};
+  bool flip_180_{false};
   double tag_size_m_{0.048};
   double cam_x_base_m_{0.0764}, cam_y_base_m_{0.0}, cam_z_base_m_{0.0706};
   double idle_stop_s_{3.0};
@@ -545,6 +617,11 @@ private:
   int sfd_{-1}, vfd_{-1};
   int raw_w_{1640}, raw_h_{1232}, bytes_per_line_{2080};
   int32_t exposure_lines_{550}, analog_gain_{128};
+  std::string ae_mode_{"highlight"};
+  double ae_highlight_target_{200.0};
+  int32_t ae_max_gain_{176};
+  double ae_roi_top_{0.30};
+  uint64_t ae_log_count_{0};
   double wb_r_{1.55}, wb_g_{1.15}, wb_b_{1.65};
   std::vector<MmapBuf> bufs_;
   bool streaming_{false};

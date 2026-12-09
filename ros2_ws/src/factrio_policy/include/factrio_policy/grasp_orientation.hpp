@@ -80,13 +80,22 @@ inline Footprint footprint_pca(const std::vector<std::array<double, 2>> & xy, si
   return f;
 }
 
-// `xy` and `f` in base_link; joint1 sits at (joint1_x, 0)
+// `xy` and `f` in base_link; joint1 sits at (joint1_x, 0). The span is taken over the points the finger pads can
+// touch: within +-pad_half_m of the grasp centre along joint1 -> item. The whole footprint overstated it (Isaac
+// 2026-12-08: a 114 x 46 mm carton 16 deg off the arm read 63.4 mm > 63 mm, twice pick_bad_orientation).
 inline JawCheck check_jaw(
-  const Footprint & f, const std::vector<std::array<double, 2>> & xy, double joint1_x, double grip_max_width_m)
+  const Footprint & f, const std::vector<std::array<double, 2>> & xy, double joint1_x, double grip_max_width_m,
+  double pad_half_m = 0.020)
 {
   JawCheck j;
   j.radial_yaw = std::atan2(f.cy, f.cx - joint1_x);
-  j.jaw_span_m = span_along(xy, j.radial_yaw + M_PI / 2.0);
+  const double rc = std::cos(j.radial_yaw), rs = std::sin(j.radial_yaw);
+  std::vector<std::array<double, 2>> band;
+  band.reserve(xy.size());
+  for (const auto & q : xy) {
+    if (std::abs((q[0] - f.cx) * rc + (q[1] - f.cy) * rs) <= pad_half_m) {band.push_back(q);}
+  }
+  j.jaw_span_m = span_along(band.size() >= 8 ? band : xy, j.radial_yaw + M_PI / 2.0);
   j.misalign_rad = std::abs(fold_axis(f.axis_yaw - j.radial_yaw));
   j.ok = j.jaw_span_m <= grip_max_width_m;
   j.fixable = !j.ok && f.width_m <= grip_max_width_m;

@@ -239,21 +239,55 @@ FrameResult TrashDetector::detect(
     d.y = sum_m.y() / d.n_pts;
     d.height_m = percentile(hs, 0.95);
     if (d.height_m > p_.max_trash_height_m) {continue;}
-    bool excluded = false;
-    for (const auto & c : p_.exclude_circles) {
-      excluded = excluded || std::hypot(d.x - c[0], d.y - c[1]) < c[2];
-    }
-    int ci = 0, cj = 0;
-    if (!wall_dist_m_.empty() && map_.cell(d.x, d.y, ci, cj)) {
-      excluded = excluded || wall_dist_m_.at<float>(ci, cj) < p_.blob_wall_margin_m;
-    }
-    if (excluded) {continue;}
     d.camera_point = sum_c / d.n_pts;
     d.range_m = d.camera_point.norm();
+    if (d.range_m >= p_.far_range_m && d.n_pts < p_.far_min_blob_pts) {continue;}
+    if (d.height_m >= p_.upright_min_height_m) {
+      // upright: a square as wide as the extent across the camera ray (the extent along it is stretched)
+      const double rx = d.x - T_map_cam.translation().x(), ry = d.y - T_map_cam.translation().y();
+      const double rn = std::max(1e-6, std::hypot(rx, ry));
+      double tmin = 1e9, tmax = -1e9;
+      for (const auto & q : xy) {
+        const double t = (-(q.x - d.x) * ry + (q.y - d.y) * rx) / rn;
+        tmin = std::min(tmin, t);
+        tmax = std::max(tmax, t);
+      }
+      const double across = tmax - tmin + cs * 0.5;
+      d.length_m = std::min(d.length_m, across);
+      d.width_m = std::min(d.width_m, across);
+      d.yaw_rad = std::remainder(std::atan2(rx, -ry), M_PI);
+      if (d.yaw_rad <= -M_PI / 2.0) {d.yaw_rad += M_PI;}
+    }
+    bool near_wall = false;
+    int ci = 0, cj = 0;
+    if (!wall_dist_m_.empty() && map_.cell(d.x, d.y, ci, cj)) {
+      near_wall = wall_dist_m_.at<float>(ci, cj) < p_.blob_wall_margin_m;
+    }
+    if (near_wall) {continue;}
+    bool is_bin = false;
+    for (const auto & b : p_.exclude_boxes) {
+      int inside = 0;
+      for (const auto & q : xy) {inside += b.contains(q.x, q.y) ? 1 : 0;}
+      is_bin = is_bin || inside >= p_.box_point_ratio * static_cast<double>(xy.size());
+    }
+    if (is_bin) {continue;}
     d.bbox_px = cv::Rect(u0, v0, u1 - u0 + 1, v1 - v0 + 1);
-    r.detections.push_back(d);
+    (in_active_circle(d.x, d.y) ? r.circle_held : r.detections).push_back(d);
   }
   return r;
+}
+
+bool TrashDetector::in_active_circle(double x, double y) const
+{
+  for (const auto & c : p_.exclude_circles) {
+    if (std::hypot(x - c[0], y - c[1]) >= c[2]) {continue;}
+    bool replaced = false;
+    for (const auto & b : p_.exclude_boxes) {
+      replaced = replaced || std::hypot(b.cx - c[0], b.cy - c[1]) < c[2];
+    }
+    if (!replaced) {return true;}
+  }
+  return false;
 }
 
 int TargetRegistry::add(const Detection & d, const std::string & label)
@@ -263,8 +297,10 @@ int TargetRegistry::add(const Detection & d, const std::string & label)
   for (size_t k = 0; k < targets_.size(); ++k) {
     const Target & t = targets_[k];
     const double dist = std::hypot(t.x - d.x, t.y - d.y);
+    // + 3 cm: a moving capture that sees only one end of a long item puts its blob centre past the half length
+    // (Isaac 2026-12-08: PET end 109 mm from its 179 mm target -> a second target for the same bottle)
     const double gate = std::min(merge_max_m_,
-        std::max(merge_radius_m_, 0.5 * std::max(t.length_m, d.length_m)));
+        std::max(merge_radius_m_, 0.5 * std::max(t.length_m, d.length_m) + 0.03));
     if (dist < gate && dist < best_dist) {
       best = static_cast<int>(k);
       best_dist = dist;

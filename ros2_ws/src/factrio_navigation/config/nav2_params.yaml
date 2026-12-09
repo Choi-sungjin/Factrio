@@ -152,7 +152,7 @@ controller_server:
       # cannot short-cut a planned back-up (GPT review 2026-12-07; 0.2 m was too loose for 20 cm back-ups)
       enforce_path_inversion: true
       enforce_path_rotation: false   # true did not stop MPPI arcing into the bins (Isaac probe 2026-12-07)
-      inversion_xy_tolerance: 0.05
+      inversion_xy_tolerance: 0.07   # 0.05 -> 0.07 (2026-12-09): real run 20261208-225414 stalled 3-7 cm from a cusp
       inversion_yaw_tolerance: 0.20
       minimum_rotation_angle: 0.785
       reject_unit_path: false
@@ -165,18 +165,19 @@ controller_server:
       model_delay_wz: 0.0
       batch_size: 1000  # 2000 dropped the controller to 7 Hz on the robot PC
       open_loop: false
-      ax_max: 0.26
-      ax_min: -0.30
+      # Matched to robot_controllers.yaml GyroDiffDriveController limits (0.22 / -0.26 m/s^2, 0.90 rad/s^2)
+      # so MPPI rollouts do not over-predict cornering / acceleration and drift into TrajectoryValidator resets
+      ax_max: 0.22
+      ax_min: -0.26
       ay_max: 3.0
       ay_min: -3.0
-      az_max: 1.10
+      az_max: 0.90
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
       vx_max: 0.21
-      vx_min: -0.06        # limited reverse (2026-12-04): 0.0 left the robot trapped next to trash where it could
-                           # not turn (Isaac runs 1-7); slow so the 360 deg LiDAR / collision_monitor and the
-                           # TrashMarkLayer discs cover it (nothing else senses low objects behind)
+      vx_min: 0.0          # 2026-12-09: forward / turn-in-place only in MPPI (rear 56 deg 144..200 deg is occluded by
+                           # the arm tower on coin_d4_driver; controlled straight reverse stays in approach_controller / trail_retrace)
       vy_max: 0.5
       wz_max: 1.10
       iteration_count: 1
@@ -274,25 +275,24 @@ local_costmap:
       global_frame: odom
       robot_base_frame: base_link
       rolling_window: true
-      width: 2
-      height: 2
+      width: 5
+      height: 5
       resolution: 0.025
       footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
-      plugins: ["voxel_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
+      # 2026-12-09 (GPT cross-review): 5x5 m rolling window covers the entire 1.86 x 2.20 m arena (diagonal 2.88 m) so
+      # dynamic LiDAR walls/partitions never scroll out when visiting far bin pockets; static_layer + voxel_layer +
+      # trash_layer + bin_layer BEFORE a single unified inflation_layer (0.28 m >= 0.267 m circumscribed radius, 15.0).
+      plugins: ["static_layer", "voxel_layer", "trash_layer", "bin_layer", "inflation_layer"]
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
-        # Listed AFTER inflation_layer: trash keeps only an inscribed-radius ring, not the 0.27-0.30 m inflation.
         plugin: "factrio_navigation::TrashMarkLayer"
         enabled: true
         targets_topic: /trash_search_node/targets
         padding_m: 0.01
         min_radius_m: 0.03
-        clearance_m: 0.10           # INSCRIBED ring around the disc. 0.18 was for Navfn (a point planner); with
-                                    # SmacPlannerLattice (footprint-checked) a wide ring only put the footprint on
-                                    # 253 cells along valid plans, which MPPI's CostCritic punishes (Isaac trace 2026-12-04)
-        gradient_m: 0.20            # cost slope past the ring: 252*exp(-5*(d-R)), ~113 at 26 cm from the disc edge
-        cost_scaling_factor: 5.0    # (2026-12-04): no slope = Navfn hugged the ring edge; 10 still let paths pass
-                                    # 21 cm from trash (cost ~84) where the robot could not turn (Isaac run_1796385917)
+        clearance_m: 0.0
+        gradient_m: 0.0             # inflated uniformly by inflation_layer (0.28 m, scaling 15.0)
+        cost_scaling_factor: 15.0
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
@@ -306,18 +306,14 @@ local_costmap:
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
         padding_m: 0.01
         min_radius_m: 0.10
-        clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
-                                    # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
-        gradient_m: 0.15
-        cost_scaling_factor: 5.0
+        clearance_m: 0.0
+        gradient_m: 0.0             # inflated uniformly by inflation_layer (0.28 m, scaling 15.0)
+        cost_scaling_factor: 15.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 12.0
-        # 2026-12-04: 0.27 -> 0.20 -> 0.15 (paths may run closer to walls). Below the footprint's circumscribed radius
-        # (0.26 m) MPPI checks the full footprint on every trajectory point instead of its shortcut: still
-        # collision-safe, a bit more CPU (it logs an "inflation ... not set sufficiently" warning once).
-        inflation_radius: 0.10   # 0.15 -> 0.10 (2026-12-06) with the 285 x 310 footprint: the can-bin pocket (~0.48 m)
+        cost_scaling_factor: 10.0
+        inflation_radius: 0.35   # >= 0.267 m circumscribed radius: wider repulsive gradient keeps paths centered in aisles (0.48 m bay center cost ~53 << 200)
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -340,7 +336,7 @@ local_costmap:
           clearing: true
           marking: true
           data_type: "LaserScan"
-          inf_is_valid: true          # no-return beams (+inf) also clear: a removed box is cleared even with nothing behind it
+          inf_is_valid: false         # 2026-12-09: never raytrace-clear up to 4 m on +inf / no-return beams (rear 56 deg blind zone)
           raytrace_max_range: 4.0
           raytrace_min_range: 0.0
           obstacle_max_range: 3.0
@@ -361,23 +357,19 @@ global_costmap:
       footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
       resolution: 0.05            # 0.025 -> 0.05 (2026-12-04): SmacPlannerLattice needs the primitives' grid (5 cm)
       track_unknown_space: true
-      # wall_inflation_layer sees only static_layer (map walls) -> 0.17 m; inflation_layer after obstacle_layer
-      # inflates LiDAR obstacles 0.15 m (InflationLayer keeps max(old, new), so walls stay at 0.17 m).
-      plugins: ["static_layer", "wall_inflation_layer", "obstacle_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
+      # 2026-12-09 (GPT cross-review): all lethal sources (static walls, LiDAR obstacles, camera trash discs, bin boxes)
+      # feed into one unified inflation_layer (0.28 m >= 0.267 m circumscribed radius, scaling 15.0).
+      plugins: ["static_layer", "obstacle_layer", "trash_layer", "bin_layer", "inflation_layer"]
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
-        # Listed AFTER inflation_layer: trash keeps only an inscribed-radius ring, not the 0.27-0.30 m inflation.
         plugin: "factrio_navigation::TrashMarkLayer"
         enabled: true
         targets_topic: /trash_search_node/targets
         padding_m: 0.01
         min_radius_m: 0.03
-        clearance_m: 0.10           # INSCRIBED ring around the disc. 0.18 was for Navfn (a point planner); with
-                                    # SmacPlannerLattice (footprint-checked) a wide ring only put the footprint on
-                                    # 253 cells along valid plans, which MPPI's CostCritic punishes (Isaac trace 2026-12-04)
-        gradient_m: 0.20            # cost slope past the ring: 252*exp(-5*(d-R)), ~113 at 26 cm from the disc edge
-        cost_scaling_factor: 5.0    # (2026-12-04): no slope = Navfn hugged the ring edge; 10 still let paths pass
-                                    # 21 cm from trash (cost ~84) where the robot could not turn (Isaac run_1796385917)
+        clearance_m: 0.0
+        gradient_m: 0.0             # inflated uniformly by inflation_layer (0.28 m, scaling 15.0)
+        cost_scaling_factor: 15.0
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
@@ -391,10 +383,9 @@ global_costmap:
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
         padding_m: 0.01
         min_radius_m: 0.10
-        clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
-                                    # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
-        gradient_m: 0.15
-        cost_scaling_factor: 5.0
+        clearance_m: 0.0
+        gradient_m: 0.0             # inflated uniformly by inflation_layer (0.28 m, scaling 15.0)
+        cost_scaling_factor: 15.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
@@ -412,7 +403,7 @@ global_costmap:
           clearing: true
           marking: true
           data_type: "LaserScan"
-          inf_is_valid: true          # no-return beams (+inf) also clear: a removed box is cleared even with nothing behind it
+          inf_is_valid: false         # 2026-12-09: never raytrace-clear up to 4 m on +inf / no-return beams (rear 56 deg blind zone)
           raytrace_max_range: 4.0
           raytrace_min_range: 0.0
           obstacle_max_range: 3.0
@@ -423,11 +414,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 10.0
-        inflation_radius: 0.10        # LiDAR obstacles. 0.15 -> 0.10 (2026-12-06, can-bin pocket). 0.45 filled the bin fronts, 0.30 closed the gaps beside trash; 0.20 -> 0.15 (2026-12-04)
-      wall_inflation_layer:
-        plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 10.0
-        inflation_radius: 0.10        # map walls only; 0.17 -> 0.10 (2026-12-06): planner and MPPI check the full footprint, inflation is cost only
+        inflation_radius: 0.35        # >= 0.267 m circumscribed radius: wider gradient pushes global plans away from partition tips (bay center ~53)
       always_send_full_costmap: true
       introspection_mode: "disabled"
 
@@ -473,14 +460,16 @@ planner_server:
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
       analytic_expansion_ratio: 3.5
-      analytic_expansion_max_length: 1.0
+      analytic_expansion_max_length: 0.15  # 1.0 -> 0.3 -> 0.15 (2026-12-09): 0.3 still produced overshoot-and-reverse
+                                           # parking cusps on 10/10 target_0/2 plans in real run 20261208-225414
       analytic_expansion_max_cost: 200.0
       analytic_expansion_max_cost_override: false
-      reverse_penalty: 4.0             # 2 -> 4: back up only where forward primitives cannot get out
+      reverse_penalty: 8.0             # 2 -> 4 -> 8 (2026-12-08): with rotation 5 > reverse 4 the lattice turned by
+                                       # 3-point reverse cusps (23 of 27 plans backed up, Isaac 20261208-153938); no rear camera
       change_penalty: 0.05
       non_straight_penalty: 1.05
-      cost_penalty: 2.0
-      rotation_penalty: 5.0
+      cost_penalty: 5.5                # 2.0 -> 5.5 (2026-12-09): strongly prefer corridor centers over wall-hugging shortcuts
+      rotation_penalty: 2.0            # 5 -> 2 (2026-12-08): turn in place rather than back up (full footprint checked)
       retrospective_penalty: 0.015
       lookup_table_size: 20.0
       cache_obstacle_heuristic: false   # trash marks change between legs
@@ -527,7 +516,7 @@ velocity_smoother:
     scale_velocities: false
     feedback: "OPEN_LOOP"
     max_velocity: [0.21, 0.0, 1.10]
-    min_velocity: [-0.06, 0.0, -1.10]    # limited reverse, same as MPPI vx_min
+    min_velocity: [0.0, 0.0, -1.10]     # forward / turn-in-place only in Nav2, matched to MPPI vx_min: 0.0
     max_accel: [0.26, 0.0, 1.10]
     max_decel: [-0.30, 0.0, -1.40]
     odom_topic: "odom"

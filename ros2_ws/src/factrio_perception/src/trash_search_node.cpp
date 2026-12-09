@@ -103,7 +103,7 @@ public:
     // /rgbd/frame over Wi-Fi only around captures: subscribed on the first ~/capture, dropped after
     // frame_idle_s without one, so nothing streams while the robot drives (odom / scan got dropped, 12/04)
     frame_on_demand_ = declare_parameter<bool>("frame_on_demand", true);
-    frame_idle_s_ = declare_parameter<double>("frame_idle_s", 4.0);
+    frame_idle_s_ = declare_parameter<double>("frame_idle_s", 12.0);
     if (!frame_on_demand_) {
       ensure_frame_sub();
     } else {
@@ -134,16 +134,29 @@ public:
     reset_srv_ = create_service<std_srvs::srv::Trigger>(
       "~/reset", [this](const std_srvs::srv::Trigger::Request::SharedPtr,
       std_srvs::srv::Trigger::Response::SharedPtr r) {
-        std::lock_guard<std::mutex> lk(det_mutex_);
-        reg_.clear();
-        captures_ = nlohmann::json::array();
-        run_id_.clear();
-        std::fill(seen_.begin(), seen_.end(), 0);
-        scanned_ = false;
-        r->success = true;
-        r->message = "registry and seen floor cleared";
-        publish_registry();
+        {
+          std::lock_guard<std::mutex> lk(det_mutex_);
+          reg_.clear();
+          held_.clear();
+          captures_ = nlohmann::json::array();
+          run_id_.clear();
+          std::fill(seen_.begin(), seen_.end(), 0);
+          scanned_ = false;
+          r->success = true;
+          r->message = "registry and seen floor cleared";
+          publish_registry();
+        }
+        // Pre-warm /rgbd/frame subscription at mission reset so Wi-Fi FastDDS EDP matches while the arm moves to v1_00!
+        ensure_frame_sub();
       }, rclcpp::ServicesQoS(), srv_group_);
+
+    // Registered bins (mission_node, tags read up close = n_obs > 0): the detector drops blobs inside their real
+    // 246 x 196 mm boxes (+ bin_box_margin_m) instead of the fixed exclude circles at the slots, so trash right in
+    // front of a bin is a candidate (scenario S18). Blobs the circles dropped before are re-checked now.
+    bin_box_margin_m_ = declare_parameter<double>("bin_box_margin_m", 0.03);
+    bin_sub_ = create_subscription<TrashTargets>(
+      declare_parameter<std::string>("bin_marks_topic", "/mission/bin_marks"), latched,
+      [this](TrashTargets::ConstSharedPtr m) {on_bin_marks(*m);}, so);
 
     // Mark floor around a point as unseen again (map frame, point.z = radius m): mission_node after a carried item
     // was lost and not found nearby, so the viewpoint planner sends the robot to look there again.
@@ -283,11 +296,11 @@ private:
     return true;
   }
 
-  void ensure_frame_sub()
+  bool ensure_frame_sub()
   {
     std::lock_guard<std::mutex> lk(frame_sub_mutex_);
     last_capture_ = std::chrono::steady_clock::now();
-    if (frame_sub_) {return;}
+    if (frame_sub_) {return frame_sub_->get_publisher_count() == 0;}
     frame_sub_ = create_subscription<RgbdFrame>(
       frame_topic_, rclcpp::QoS(2).best_effort(),
       [this](RgbdFrame::ConstSharedPtr f) {
@@ -297,6 +310,7 @@ private:
         frame_cv_.notify_all();
       }, frame_sub_opts_);
     RCLCPP_INFO(get_logger(), "capture requested: %s subscribed", frame_topic_.c_str());
+    return true;
   }
 
   void on_capture(const SearchCapture::Request & q, SearchCapture::Response & r)
@@ -307,9 +321,10 @@ private:
       explicit Busy(TrashSearchNode * node) : n(node) {++n->capturing_;}
       ~Busy() {--n->capturing_; std::lock_guard<std::mutex> lk(n->frame_sub_mutex_); n->last_capture_ = std::chrono::steady_clock::now();}
     } busy(this);
-    ensure_frame_sub();
-    // a fresh subscription needs discovery + the first frames: allow 2 s more than asked
-    const double timeout = (q.timeout_s > 0 ? q.timeout_s : 5.0) + 2.0;
+    const bool need_discovery = ensure_frame_sub();
+    // Over Wi-Fi FastDDS with ~300 active Nav2 endpoints, a brand-new subscription can take 10-18 s for UDP EDP matching
+    const double base_timeout = (q.timeout_s > 0 ? q.timeout_s : 5.0) + 2.0;
+    const double timeout = need_discovery ? std::max(base_timeout, 22.0) : base_timeout;
     RgbdFrame::ConstSharedPtr f;
     {
       std::unique_lock<std::mutex> lk(frame_mutex_);
@@ -367,6 +382,11 @@ private:
     r.query_target_id = -1;
     r.query_distance_m = -1.0;
     const double qrad = q.query_radius_m > 0 ? q.query_radius_m : 0.08;
+    for (const auto & d : fr.circle_held) {
+      held_.push_back({d, q.label});
+      RCLCPP_INFO(get_logger(), "%s: blob at (%.0f, %.0f) mm held (bin exclusion circle, no bin box there yet)",
+        q.label.c_str(), d.x * 1000, d.y * 1000);
+    }
     for (const auto & d : fr.detections) {
       const int id = reg_.add(d, q.label);
       const double qd = std::hypot(d.x - q.query_x, d.y - q.query_y);
@@ -425,6 +445,41 @@ private:
       r.message += buf;
     }
     RCLCPP_INFO(get_logger(), "%s", buf);
+  }
+
+  void on_bin_marks(const TrashTargets & m)
+  {
+    std::vector<ExcludeBox> boxes;
+    for (const auto & t : m.targets) {
+      if (t.n_obs <= 0) {continue;}   // far read / inferred slot: pose too rough for a tight box, the circle stays
+      boxes.push_back({t.position.x, t.position.y, t.yaw_rad, 0.5 * t.length_m + bin_box_margin_m_,
+        0.5 * t.width_m + bin_box_margin_m_});
+    }
+    std::lock_guard<std::mutex> lk(det_mutex_);
+    det_.set_exclude_boxes(boxes);
+    int promoted = 0;
+    for (auto it = held_.begin(); it != held_.end(); ) {
+      const auto & d = it->first;
+      bool in_box = false;
+      for (const auto & b : boxes) {in_box = in_box || b.contains(d.x, d.y);}
+      if (in_box) {
+        it = held_.erase(it);   // it was the bin
+      } else if (!det_.in_active_circle(d.x, d.y)) {
+        const int id = reg_.add(d, it->second);
+        RCLCPP_INFO(get_logger(), "held blob (%.0f, %.0f) mm from %s is outside the bin boxes -> target #%d",
+          d.x * 1000, d.y * 1000, it->second.c_str(), id);
+        ++promoted;
+        it = held_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    RCLCPP_INFO(get_logger(), "bin boxes: %zu registered (of %zu marks), %d held blob(s) promoted, %zu still held",
+      boxes.size(), m.targets.size(), promoted, held_.size());
+    if (promoted > 0) {
+      publish_registry();
+      save();
+    }
   }
 
   // det_mutex_ held
@@ -630,6 +685,9 @@ private:
   uint64_t frame_seq_{0};
 
   std::mutex det_mutex_;
+  std::vector<std::pair<Detection, std::string>> held_;   // blobs only the exclusion circles dropped (+ capture label)
+  double bin_box_margin_m_{0.03};
+  rclcpp::Subscription<TrashTargets>::SharedPtr bin_sub_;
   nav_msgs::msg::MapMetaData map_info_;
   std_msgs::msg::Header map_header_;
   std::vector<char> seen_;

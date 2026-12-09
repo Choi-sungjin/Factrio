@@ -5,7 +5,8 @@
 //   0.12 m, but collision_monitor's scan source has no range cut in this Nav2 version, so those points sat
 //   inside the footprint: FootprintApproach (min_points 6) stopped on them in 9% of moving scans, and
 //   PolygonStop would stop almost always.
-// Does: ranges below min_range -> +inf and range_min raised to min_range (consumers treat both as invalid).
+// Does: ranges below min_range -> quiet_NaN and range_min raised to min_range (never +inf, so no consumer can
+//   mistake a filtered self-body hit for a max-range clear ray).
 // Subscribes `in` (sensor QoS), publishes `out`.
 
 #include <algorithm>
@@ -33,7 +34,7 @@ public:
       [this](sensor_msgs::msg::LaserScan::UniquePtr m) {
         const float cut = static_cast<float>(min_range_);
         for (auto & r : m->ranges) {
-          if (r < cut) {r = std::numeric_limits<float>::infinity();}
+          if (r < cut) {r = std::numeric_limits<float>::quiet_NaN();}
         }
         m->range_min = std::max(m->range_min, cut);
         pub_->publish(std::move(m));

@@ -15,6 +15,10 @@
       cell_m: 0.02
       min_pts_cell: 3
       min_blob_pts: 25
+      far_range_m: 0.8             # beyond it a blob needs far_min_blob_pts: phantoms 33-50 pts at 1.05-1.10 m
+      far_min_blob_pts: 100        # (real 2026-12-08), real trash >= 405 pts beyond 1 m (12/04 captures)
+      upright_min_height_m: 0.10   # taller = standing item: footprint = extent across the camera ray (the D435
+                                   # stretches it 2-3x along the ray: standing can read 212 mm, carton 207 mm)
       min_extent_m: 0.03
       max_extent_m: 0.35
       wall_margin_m: 0.06          # wall/bin points (map occupied cells) are not trash

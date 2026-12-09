@@ -167,7 +167,9 @@ public:
     bool use_hw_sag_comp = true,
     const std::string & preferred_record_id = "",
     const std::optional<std::array<double, 4>> & current_q_opt = std::nullopt,
-    const std::string & wall_side = "") const;
+    const std::string & wall_side = "",
+    double min_grasp_pitch_deg = 0.0,   // > 0: lying items need a steep tool (pads straddle the body)
+    double sag_scale = 1.0) const;       // x modelled hardware sag lift (lying items: the model overstates it)
 
   // Plans & ActionAdapter-verifies a 20 Hz graceful place / sorting-bin over-lip place arc
   SmoothArcPlanResult planSmoothPlaceFromRag(

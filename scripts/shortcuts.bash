@@ -2,7 +2,7 @@
 # Respects your shell's ROS_DOMAIN_ID (never overwrites it).
 
 # Clear any preexisting aliases/functions (including removed `dr`) before defining functions
-unalias st dr fr fl hm lk jog cam atest alimit mtune mtest ac re rl rr rot sl br sbr sync_rpi esc 2>/dev/null || true
+unalias st dr fr fl hm lk jog cam fxg atest alimit mtune mtest ac re rl rr rot sl br sbr sync_rpi esc 2>/dev/null || true
 unset -f dr 2>/dev/null || true
 
 _factrio_find_root() {
@@ -104,6 +104,14 @@ fl() { _factrio_arm_preset flat "$@"; }
 hm() { _factrio_arm_preset home "$@"; }
 lk() { _factrio_arm_preset look "$@"; }
 
+# Robot battery voltage from /battery_broadcaster/values (robot bringup). Arm servos drop out near 11.6 V.
+bat() {
+  local v
+  v="$(timeout 8 ros2 topic echo --once --field values /battery_broadcaster/values 2>/dev/null | head -1)"
+  if [[ -z "$v" ]]; then echo "battery: no /battery_broadcaster/values (robot bringup 재시작 필요?)" >&2; return 1; fi
+  python3 -c "import re,sys; v=[float(x) for x in re.findall(r'[-+]?\d+\.?\d*', sys.argv[1].split('[',1)[-1])]; print(f'battery {v[0]:.2f} V ({v[1]*100 if v[1]<=1 else v[1]:.0f} %)' + ('  <- 11.8 V 미만: 충전/교체' if v[0] < 11.8 else ''))" "$v"
+}
+
 # Standalone live Wrist D435 Camera HUD viewer (100% C++, crosshair + floor XY/FoV + joint telemetry)
 cam() (
     _factrio_setup_ros_env || return 1
@@ -119,6 +127,16 @@ cam() (
     source /opt/ros/lyrical/setup.bash
     source "${repo_root}/ros2_ws/install/setup.bash"
     exec ros2 run factrio_manipulation wrist_cam_hud_node "$@"
+)
+
+# Foxglove Studio + ROS 2 Bridge + Wi-Fi-safe Camera/Nav2/Mission viewer (`fxg`, `fxg --sim`, `fxg --bag <dir>`)
+fxg() (
+    local repo_root
+    repo_root="$(_factrio_find_root)" || {
+        echo "Factrio 저장소 경로를 찾지 못했어." >&2
+        return 1
+    }
+    exec bash "${repo_root}/scripts/foxglove.sh" "$@"
 )
 
 # Interactive keyboard arm jog (+ automatic C++ live Wrist D435 HUD window when DISPLAY is available; pass --no-cam to disable)
