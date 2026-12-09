@@ -21,7 +21,7 @@ struct ArmGeometry
   double forearm{0.124};                   // joint3 -> joint4
   double tool{0.126};                      // joint4 -> end_effector_link
   std::array<std::array<double, 2>, 4> limits{{
-    {-3.1032, 3.0986}, {-2.0985, 1.5064}, {-1.5324, 1.5064}, {-1.1965, 1.9313}}};
+    {-3.1032, 3.0986}, {-2.0985, 1.5064}, {-1.6969, 1.5064}, {-1.3710, 2.1058}}};
 };
 
 class ArmIk

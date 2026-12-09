@@ -47,6 +47,8 @@
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 #include <nlohmann/json.hpp>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
@@ -248,10 +250,18 @@ public:
     // 121번 되풀이했다(트윈). 캔 수거함 정면 0.40 m 자리는 칸막이 끝까지 0.18 m라 여유 기준도 0.17 m
     bin_clear_m_ = declare_parameter<double>("bin_clear_m", 0.17);
     bin_reread_m_ = declare_parameter<double>("bin_reread_m", 1.2);     // 태그를 다시 읽는 거리(수거함 중심에서)
+    declare_parameter<double>("grasp_z_offset_m", 0.010);
+    declare_parameter<double>("grasp_fwd_offset_m", 0.010);   // 12-08 실물 조건 시뮬 결과   // 12-08 실물: 깊이 중심이 가까운 쪽으로 치우쳐 0.228은 빈손, 0.248은 잡음 → 팔 방향으로 더 뻗는다
+    declare_parameter<bool>("front_straight", true);
+    declare_parameter<bool>("hold_vis", true);           // 들고 나서 dr 높이에서 손목 카메라로 쥠 판정
+    declare_parameter<double>("hold_vis_frac", 0.12);    // 아래쪽 55% 물체 색 비율 기준. 12-08 실물: 빈손 0.074, 쥠 0.172의 가운데
+    declare_parameter<int>("obj_sat_min", 60);       // 컬러 물체 마스크: 채도(0~255) 이상이면 물체(회색 카펫 제외)
+    declare_parameter<int>("obj_white_v_min", 215);  // 또는 아주 밝으면(흰 종이) 물체
     grasp_lying_frac_ = declare_parameter<double>("grasp_lying_frac", 0.62);   // 누운 물체 집는 높이(바닥 위 높이의 비율)      // 수거함 사전 자세가 지도상 벽에서 떨어져야 할 거리
     // 판정이 can인데 누워 있고 깊이로 잰 길이(주축 4σ)가 이보다 길면 누운 페트병으로 본다
     // (트윈: 페트병을 can으로 판정해 4번 집다 놓침. 다 보이면 4σ ≈ 1.15 L → 캔 13.3 cm ≈ 0.15, 페트병 17 cm ≈ 0.20)
     can_max_len_m_ = declare_parameter<double>("can_max_len_m", 0.17);
+    bbox_max_shift_m_ = declare_parameter<double>("bbox_max_shift_m", 0.12);   // VLM bbox로 옮길 수 있는 최대 거리(넘으면 원래 위치)
     bin_spacing_m_ = declare_parameter<double>("bin_spacing_m", 0.486);
     tag_range_scale_ = declare_parameter<double>("tag_range_scale", 0.965);   // 태그 거리 보정(트윈 측정)
     grip_empty_m_ = declare_parameter<double>("grip_empty_m", 0.003);         // 이보다 닫혔으면 빈손   // 수거함 사이 간격(경기장 배치)
@@ -292,7 +302,7 @@ public:
     grasp_vel_cap_ = declare_parameter<double>("grasp_max_vel_rad_s", 3.0);   // 집기 구간 관절 속도 상한
     grasp_acc_cap_ = declare_parameter<double>("grasp_max_acc_rad_s2", 12.0); // 집기 구간 관절 가속도 상한
     grasp_back_m_ = declare_parameter<double>("grasp_back_m", 0.057);         // 사전 집기 자세: 손 방향으로 물러난 거리
-    grasp_pitch_lying_ = declare_parameter<double>("grasp_pitch_lying", 1.41); // 누운 물체 손 기울기 첫 후보
+    grasp_pitch_lying_ = declare_parameter<double>("grasp_pitch_lying", 0.95); // 누운 물체 손 기울기 첫 후보(12-08 실물: 수직 1.30은 빈손, 0.90은 잡음. 시뮬 최적 1.41)
     grasp_pitch_stand_ = declare_parameter<double>("grasp_pitch_stand", 0.63); // 선 물체 손 기울기 첫 후보
     grasp_stand_frac_ = declare_parameter<double>("grasp_stand_frac", 0.53);  // 선 물체 집는 높이(높이 비율)
     grip_contact_lag_ = declare_parameter<double>("gripper_contact_lag_m", 0.003); // 명령보다 이만큼 뒤처진 채 멈추면 접촉
@@ -311,7 +321,14 @@ public:
     // 찾기 방식: panorama(바퀴는 세우고 모터 11 joint1 +180° → −180° 파노라마, 판정은 다 돈 뒤 후보마다 한 번) | rotate(예전: 바퀴로 45°씩)
     survey_mode_ = declare_parameter<std::string>("survey_mode", "panorama");
     pano_j1_max_deg_ = declare_parameter<double>("pano_j1_max_deg", 180.0);   // joint1 한계 ±π 바로 안쪽으로 잘린다
-    pano_step_deg_ = declare_parameter<double>("pano_step_deg", 30.0);        // D435 컬러 수평 화각 약 69° → 겹침 39°
+    pano_step_deg_ = declare_parameter<double>("pano_step_deg", 30.0);
+    pano_far_pose_ = declare_parameter<std::vector<double>>("pano_far_pose", std::vector<double>{});
+    pano_min_depth_m_ = declare_parameter<double>("pano_min_depth_m", 0.20);
+    look_pose_ = declare_parameter<std::vector<double>>("look_pose", std::vector<double>{});   // 측정 자세 [j2, j3, j4], 비우면 lk   // 카메라에서 이보다 가까운 깊이는 버린다(손가락·자기 몸)
+    finger_mask_v0_ = declare_parameter<double>("finger_mask_v0", 0.62);       // 손가락 가림: 화면 아래쪽 시작(높이 비율)
+    finger_mask_u0_ = declare_parameter<double>("finger_mask_u0", 0.15);       // 왼쪽(폭 비율)
+    finger_mask_u1_ = declare_parameter<double>("finger_mask_u1", 0.65);       // 오른쪽(폭 비율)    // [j2, j3, j4], 비우면 [-1.0, 0.7, 0.3]
+    pano_near_pose_ = declare_parameter<std::vector<double>>("pano_near_pose", std::vector<double>{});  // 비우면 lk        // D435 컬러 수평 화각 약 69° → 겹침 39°
     pano_settle_ms_ = declare_parameter<int>("pano_settle_ms", 400);
     pano_merge_m_ = declare_parameter<double>("pano_merge_m", 0.10);          // 여러 장에 찍힌 같은 물체로 볼 거리
     // 분리수거 집기 어프로치: astar_side(집기 시험과 같은 A* 장축 옆 어프로치 + 옆 집기) | front(예전: 장축 끝 → 정면 집기)
@@ -423,6 +440,25 @@ public:
     // Nav2 코스트맵의 장애물이 아니라 집을 대상이고, 밀고 지나가도 된다. 미션 A*만 어프로치 때 둘레를 피한다.
     virt_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("/brain_mission/virtual_obstacles", 5);
     if (publish_virtual_) {virt_timer_ = create_wall_timer(200ms, [this]() {publish_virtual_obstacles();});}
+    // Foxglove 지도(12-08): 실물에는 /map이 없어 지도가 안 보였다 → 미션 A* 격자·물체·경로를 odom 기준으로 낸다
+    publish_viz_ = declare_parameter<bool>("publish_viz", true);
+    wrist_view_hz_ = declare_parameter<double>("wrist_view_hz", 5.0);
+    {
+      const auto latched = rclcpp::QoS(1).transient_local().reliable();
+      grid_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/brain_mission/map", latched);
+      items_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("/brain_mission/items", latched);
+      plan_pub_ = create_publisher<nav_msgs::msg::Path>("/brain_mission/plan", latched);
+      if (publish_viz_) {
+        viz_timer_ = create_wall_timer(1s, [this]() {
+            bool ho;
+            {
+              std::lock_guard<std::mutex> l(mu_);
+              ho = have_odom_;
+            }
+            if (ho) {publish_grid_viz();}
+          });
+      }
+    }
     // 시험 진입점: {"x":..,"y":..,"standoff":..} (오도메트리) → navigate() 결과를 /brain_mission/nav_test_result로
     nav_test_pub_ = create_publisher<std_msgs::msg::String>("/brain_mission/nav_test_result", 10);
     nav_test_sub_ = create_subscription<std_msgs::msg::String>("/brain_mission/nav_test", 10,
@@ -522,7 +558,9 @@ private:
       color_ = m;
       color_t_ = t;
     }
-    if (!recording_ || bag_image_hz_ <= 0 || t - wrist_pub_t_ < 1.0 / bag_image_hz_) {return;}
+    // 녹화 중이면 bag_image_hz, 아니면 wrist_view_hz(Foxglove 손목 화면, 12-08: 원본 30 Hz를 Wi-Fi로 받지 않게)
+    const double hz = recording_ ? bag_image_hz_ : wrist_view_hz_;
+    if (hz <= 0 || t - wrist_pub_t_ < 1.0 / hz) {return;}
     wrist_pub_t_ = t;
     cv::Mat bgr = to_bgr(*m);
     if (bgr.empty()) {return;}
@@ -535,6 +573,27 @@ private:
     cv::imencode(".jpg", small, jpg, {cv::IMWRITE_JPEG_QUALITY, 80});
     c.data.assign(jpg.begin(), jpg.end());
     wrist_pub_->publish(c);
+  }
+
+  // 손목 영상 아래쪽 55%에서 물체 색(채도 ≥ obj_sat_min 또는 밝기 ≥ obj_white_v_min) 화소 비율. 영상 없으면 -1
+  double wrist_object_frac(json & dbg)
+  {
+    sensor_msgs::msg::Image::SharedPtr m;
+    {
+      std::lock_guard<std::mutex> l(mu_);
+      m = color_;
+    }
+    if (!m) {return -1;}
+    cv::Mat bgr = to_bgr(*m);
+    if (bgr.empty()) {return -1;}
+    cv::Mat roi = bgr(cv::Rect(0, bgr.rows * 45 / 100, bgr.cols, bgr.rows - bgr.rows * 45 / 100)), hsv;
+    cv::cvtColor(roi, hsv, cv::COLOR_BGR2HSV);
+    std::vector<cv::Mat> ch;
+    cv::split(hsv, ch);
+    cv::Mat mk = (ch[1] >= get_parameter("obj_sat_min").as_int()) | (ch[2] >= get_parameter("obj_white_v_min").as_int());
+    const double frac = static_cast<double>(cv::countNonZero(mk)) / mk.total();
+    dbg["frac"] = frac;
+    return frac;
   }
 
   // 최신 손목 영상을 JPEG 파일로(RAG 키프레임)
@@ -881,6 +940,10 @@ private:
         continue;
       }
       info["path_points"] = pts.size();
+      {
+        std::lock_guard<std::mutex> l(virt_mu_);
+        last_plan_ = pts;
+      }
       if (dry_run_) {
         json path = json::array();
         for (auto & q : pts) {path.push_back({std::round(q.first * 1000) / 1000, std::round(q.second * 1000) / 1000});}
@@ -1036,7 +1099,133 @@ private:
   std::vector<std::pair<double, double>> virtual_points()
   {
     std::lock_guard<std::mutex> l(virt_mu_);
-    return virt_obs_;
+    auto v = virt_obs_;
+    v.insert(v.end(), floor_obs_.begin(), floor_obs_.end());
+    return v;
+  }
+
+  // 파노라마·스캔으로 지도에 올린 바닥 쓰레기(아직 처리 안 한 것)를 A* 장애물로(12-08: 다른 쓰레기를 치고 밀던 문제).
+  // 목표(ex_x, ex_y) 15 cm 안은 뺀다. 미션 스레드에서만 부른다(items_에 잠금이 없다).
+  void refresh_floor_obs(std::optional<std::pair<double, double>> exclude = std::nullopt)
+  {
+    std::vector<std::pair<double, double>> v;
+    for (const auto & e : items_) {
+      if (e.state != "floor" || !e.result.empty() || e.kind == "none") {continue;}
+      if (exclude && std::hypot(e.x - exclude->first, e.y - exclude->second) < 0.15) {continue;}
+      if (e.lying) {
+        for (double k : {-0.05, 0.0, 0.05}) {v.push_back({e.x + k * std::cos(e.axis), e.y + k * std::sin(e.axis)});}
+      } else {
+        v.push_back({e.x, e.y});
+      }
+    }
+    {
+      std::lock_guard<std::mutex> l(virt_mu_);
+      floor_obs_ = std::move(v);
+    }
+    publish_items_viz(exclude);
+  }
+
+  // Foxglove: 지도에 올린 물체(종류별 색·이름, 목표는 노란 고리). 미션 스레드에서만 부른다.
+  void publish_items_viz(std::optional<std::pair<double, double>> target = std::nullopt)
+  {
+    if (!publish_viz_) {return;}
+    visualization_msgs::msg::MarkerArray ma;
+    visualization_msgs::msg::Marker del;
+    del.action = visualization_msgs::msg::Marker::DELETEALL;
+    ma.markers.push_back(del);
+    const auto stamp = get_clock()->now();
+    int id = 0;
+    auto color = [](const std::string & k, visualization_msgs::msg::Marker & m) {
+        m.color.a = 0.9f;
+        if (k == "can") {m.color.r = 0.75f; m.color.g = 0.75f; m.color.b = 0.8f;}
+        else if (k == "bottle" || k == "pet_bottle") {m.color.r = 0.2f; m.color.g = 0.6f; m.color.b = 1.0f;}
+        else if (k == "carton" || k == "paper_pack" || k == "paper") {m.color.r = 0.9f; m.color.g = 0.75f; m.color.b = 0.3f;}
+        else {m.color.r = 1.0f; m.color.g = 0.3f; m.color.b = 0.3f;}
+      };
+    for (const auto & e : items_) {
+      if (e.kind == "none") {continue;}
+      visualization_msgs::msg::Marker m;
+      m.header.frame_id = "odom";
+      m.header.stamp = stamp;
+      m.ns = "items";
+      m.id = id++;
+      m.type = visualization_msgs::msg::Marker::CUBE;
+      m.pose.position.x = e.x;
+      m.pose.position.y = e.y;
+      m.pose.position.z = 0.03;
+      m.pose.orientation.z = std::sin(0.5 * e.axis);
+      m.pose.orientation.w = std::cos(0.5 * e.axis);
+      m.scale.x = e.lying ? 0.12 : 0.06;
+      m.scale.y = 0.06;
+      m.scale.z = std::max(0.03, e.height);
+      color(e.kind, m);
+      if (e.state != "floor" || !e.result.empty()) {m.color.a = 0.25f;}   // 처리한 물체는 흐리게
+      ma.markers.push_back(m);
+      visualization_msgs::msg::Marker t = m;
+      t.ns = "labels";
+      t.id = id++;
+      t.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+      t.text = e.kind + (e.state != "floor" ? "(" + e.state + ")" : "");
+      t.pose.position.z = 0.16;
+      t.scale.x = t.scale.y = 0.0;
+      t.scale.z = 0.05;
+      t.color.r = t.color.g = t.color.b = 1.0f;
+      t.color.a = 1.0f;
+      ma.markers.push_back(t);
+    }
+    if (target) {
+      visualization_msgs::msg::Marker r;
+      r.header.frame_id = "odom";
+      r.header.stamp = stamp;
+      r.ns = "target";
+      r.id = id++;
+      r.type = visualization_msgs::msg::Marker::CYLINDER;
+      r.pose.position.x = target->first;
+      r.pose.position.y = target->second;
+      r.pose.position.z = 0.005;
+      r.pose.orientation.w = 1.0;
+      r.scale.x = r.scale.y = 0.20;
+      r.scale.z = 0.01;
+      r.color.r = 1.0f;
+      r.color.g = 0.9f;
+      r.color.b = 0.0f;
+      r.color.a = 0.6f;
+      ma.markers.push_back(r);
+    }
+    items_pub_->publish(ma);
+  }
+
+  // Foxglove: A* 격자 지도(라이다 장애물 + 부풀림 + 가상 장애물, odom)와 마지막 경로. 1 Hz 타이머(잠금 있는 것만 읽는다)
+  void publish_grid_viz()
+  {
+    const Pose p = pose();
+    const auto occ = occupancy(p, true);
+    nav_msgs::msg::OccupancyGrid g;
+    g.header.frame_id = "odom";
+    g.header.stamp = get_clock()->now();
+    g.info.resolution = static_cast<float>(kRes);
+    g.info.width = kN;
+    g.info.height = kN;
+    g.info.origin.position.x = -0.5 * kN * kRes;
+    g.info.origin.position.y = -0.5 * kN * kRes;
+    g.info.origin.orientation.w = 1.0;
+    g.data.resize(occ.size());
+    for (size_t k = 0; k < occ.size(); ++k) {g.data[k] = occ[k] ? 100 : 0;}
+    grid_pub_->publish(g);
+    nav_msgs::msg::Path path;
+    path.header = g.header;
+    {
+      std::lock_guard<std::mutex> l(virt_mu_);
+      for (const auto & [x, y] : last_plan_) {
+        geometry_msgs::msg::PoseStamped ps;
+        ps.header = g.header;
+        ps.pose.position.x = x;
+        ps.pose.position.y = y;
+        ps.pose.orientation.w = 1.0;
+        path.poses.push_back(ps);
+      }
+    }
+    plan_pub_->publish(path);
   }
 
   void publish_virtual_obstacles()
@@ -1146,8 +1335,25 @@ private:
   }
 
   // RGB 폴백: 손목 D435 컬러(없으면 차체 Pi 카메라) + camera_info + TF(카메라 → floor_frame)로 바닥 z=0 광선 교차
-  std::vector<Item> detect_trash_rgb(json & dbg, bool classify)
+  // /v1/classify 응답의 bbox(잘라 낸 사진 기준 정규화 [x0,y0,x1,y1]) → 원본 영상 화소.
+  // bottom=true면 아래 가운데(바닥 접점), 아니면 가운데. bbox가 없거나 이상하면 false(호출한 쪽은 원래 위치 사용).
+  static bool bbox_px(const json & r, const cv::Rect & roi, cv::Point2d & out, bool bottom)
   {
+    if (!r.is_object() || !r.contains("bbox") || !r["bbox"].is_array() || r["bbox"].size() != 4) {return false;}
+    double b[4];
+    for (int i = 0; i < 4; ++i) {
+      if (!r["bbox"][i].is_number()) {return false;}
+      b[i] = std::clamp(r["bbox"][i].get<double>(), 0.0, 1.0);
+    }
+    if (b[2] - b[0] < 0.02 || b[3] - b[1] < 0.02) {return false;}
+    out.x = roi.x + 0.5 * (b[0] + b[2]) * roi.width;
+    out.y = roi.y + (bottom ? b[3] : 0.5 * (b[1] + b[3])) * roi.height;
+    return true;
+  }
+
+  std::vector<Item> detect_trash_rgb(json & dbg, bool classify, const std::string & force_src = "")
+  {
+    const std::string src = force_src.empty() ? rgb_source_ : force_src;   // auto | wrist | body
     std::vector<Item> out;
     sensor_msgs::msg::Image::SharedPtr wimg;
     sensor_msgs::msg::CompressedImage::SharedPtr bimg;
@@ -1155,8 +1361,8 @@ private:
     {
       std::lock_guard<std::mutex> l(mu_);
       const double t = now_s();
-      if (rgb_source_ != "body" && color_ && cinfo_ && t - color_t_ < 1.0) {wimg = color_; info = cinfo_;}
-      else if (rgb_source_ != "wrist" && body_ && binfo_ && t - body_t_ < 2.0) {bimg = body_; info = binfo_;}
+      if (src != "body" && color_ && cinfo_ && t - color_t_ < 1.0) {wimg = color_; info = cinfo_;}
+      else if (src != "wrist" && body_ && binfo_ && t - body_t_ < 2.0) {bimg = body_; info = binfo_;}
     }
     if (!info) {dbg["error"] = "no fresh camera image (wrist /camera/color/image_raw or /body_cam)"; return out;}
     cv::Mat bgr = wimg ? to_bgr(*wimg) : decode(bimg->data, cv::IMREAD_COLOR);
@@ -1182,12 +1388,22 @@ private:
       std::string kind = classify ? "none" : "object";
       if (classify && http("/v1/classify", json{{"jpeg_b64", b64(jpg)}}, r, 90)) {kind = valid_kind(r.value("kind", std::string("none")));}
       cls.push_back({{"kind", kind}, {"scores", r.is_object() ? r.value("scores", json::object()) : json::object()}, {"base", {b.x, b.y}}, {"height", b.height},
-        {"length", b.length}});
+        {"length", b.length}, {"bbox", r.is_object() && r.contains("bbox") ? r["bbox"] : json()}});
       if (kind == "none") {continue;}
+      // VLM bbox가 있으면 덩어리 중심 대신 bbox 아래 가운데(바닥 접점) 광선을 z=0에 교차시켜 위치를 다시 잡는다.
+      double bx = b.x, by = b.y;
+      cv::Point2d bp;
+      if (bbox_px(r, b.roi, bp, true)) {
+        const cv::Vec3d d = cam.R * cv::Vec3d((bp.x - cam.cx) / cam.fx, (bp.y - cam.cy) / cam.fy, 1.0);
+        if (d[2] < -1e-6) {
+          const double s = -cam.t[2] / d[2], fx2 = cam.t[0] + s * d[0], fy2 = cam.t[1] + s * d[1];
+          if (std::hypot(fx2 - b.x, fy2 - b.y) < bbox_max_shift_m_) {bx = fx2; by = fy2; cls.back()["bbox_base"] = {bx, by};}
+        }
+      }
       Item it;
       it.kind = kind;
-      it.x = p.x + std::cos(p.yaw) * b.x - std::sin(p.yaw) * b.y;
-      it.y = p.y + std::sin(p.yaw) * b.x + std::cos(p.yaw) * b.y;
+      it.x = p.x + std::cos(p.yaw) * bx - std::sin(p.yaw) * by;
+      it.y = p.y + std::sin(p.yaw) * bx + std::cos(p.yaw) * by;
       it.height = b.height;
       it.lying = b.height < 0.075;
       it.axis = p.yaw + b.axis;
@@ -1245,10 +1461,19 @@ private:
     const double cr = 0.03;
     struct Cell {int n{0}; double sx{0}, sy{0}, zmax{0}; int u0{1 << 20}, v0{1 << 20}, u1{-1}, v1{-1};};
     std::map<std::pair<int, int>, Cell> cells;
+    // 12-08: 그리퍼 손가락 마스킹 + 깊이 최솟값 제외. 파노라마 먼 단(사용자가 고른 자세)에서 열린 손가락이 화면 아래
+    // 가운데에 늘 찍혀 후보 대부분이 손가락·그림자였다. 손가락은 카메라에서 수 cm라 Depth Pro 2가 아주 가깝게 채우므로
+    // 카메라 기준 pano_min_depth_m보다 가까운 값은 버리고, 손가락 자리(finger_mask_*, 화면 비율)도 뺀다.
+    const int mv0 = static_cast<int>(depth.rows * finger_mask_v0_), mu0 = static_cast<int>(depth.cols * finger_mask_u0_),
+      mu1 = static_cast<int>(depth.cols * finger_mask_u1_);
+    const uint16_t near_mm = static_cast<uint16_t>(std::max(0.0, pano_min_depth_m_) * 1000.0);
+    int masked = 0, too_near = 0;
     for (int v = 0; v < depth.rows; v += 1) {
       for (int u = 0; u < depth.cols; u += 1) {
         const uint16_t mm = depth.at<uint16_t>(v, u);
         if (mm == 0 || mm > 2000) {continue;}
+        if (v >= mv0 && u >= mu0 && u <= mu1) {++masked; continue;}
+        if (mm < near_mm) {++too_near; continue;}
         const double z = mm / 1000.0;
         const tf2::Vector3 pb = (*T) * tf2::Vector3((u - cx) / fx * z, (v - cy) / fy * z, z);
         if (around) {
@@ -1326,14 +1551,34 @@ private:
       std::string kind = classify ? "none" : "object";
       if (classify && http("/v1/classify", json{{"jpeg_b64", b64(jpg)}}, r, 90)) {kind = valid_kind(r.value("kind", std::string("none")));}
       cj["kind"] = kind;
+      if (r.is_object() && r.contains("bbox")) {cj["bbox"] = r["bbox"];}
       cj["scores"] = r.is_object() ? r.value("scores", json::object()) : json::object();   // 판정 안 했으면 r은 null
       cj["base"] = {bx, by};
+      // VLM bbox 중심 화소 둘레 깊이 중앙값으로 투영해 덩어리 무게중심 대신 쓴다(옆 물체·그림자가 섞인 덩어리 보정).
+      double ox = bx, oy = by;
+      cv::Point2d bp;
+      if (kind != "none" && bbox_px(r, roi, bp, false)) {
+        const int ud = static_cast<int>(bp.x * sx), vd = static_cast<int>(bp.y * sx), rad = 3;
+        std::vector<uint16_t> win;
+        for (int v = std::max(0, vd - rad); v <= std::min(depth.rows - 1, vd + rad); ++v) {
+          for (int u = std::max(0, ud - rad); u <= std::min(depth.cols - 1, ud + rad); ++u) {
+            const uint16_t mm = depth.at<uint16_t>(v, u);
+            if (mm > 0 && mm <= 2000) {win.push_back(mm);}
+          }
+        }
+        if (win.size() >= 5) {
+          std::nth_element(win.begin(), win.begin() + win.size() / 2, win.end());
+          const double z = win[win.size() / 2] / 1000.0;
+          const tf2::Vector3 pb = (*T) * tf2::Vector3((ud - cx) / fx * z, (vd - cy) / fy * z, z);
+          if (std::hypot(pb.x() - bx, pb.y() - by) < bbox_max_shift_m_) {ox = pb.x(); oy = pb.y(); cj["bbox_base"] = {ox, oy};}
+        }
+      }
       clusters.push_back(cj);
       if (kind == "none") {continue;}
       Item it;
       it.kind = kind;
-      it.x = p.x + std::cos(p.yaw) * bx - std::sin(p.yaw) * by;
-      it.y = p.y + std::sin(p.yaw) * bx + std::cos(p.yaw) * by;
+      it.x = p.x + std::cos(p.yaw) * ox - std::sin(p.yaw) * oy;
+      it.y = p.y + std::sin(p.yaw) * ox + std::cos(p.yaw) * oy;
       it.height = zmax;
       it.lying = zmax < 0.075;
       it.axis = p.yaw + 0.5 * std::atan2(2 * cxy, cxx - cyy);      // 덩어리 칸 분포의 긴 축(base → 오도메트리)
@@ -1521,15 +1766,27 @@ private:
     }
     const sf::J target{q[0], q[1], q[2], q[3]};
     std::vector<sf::J> lead;                                       // st에서 나갈 때 먼저 거치는 자세
-    if (sf::at_rest(from) && sf::max_abs_diff(target, sf::kRest) > 0.045) {lead.push_back(sf::kStExit);}
+    // st(접힌 자세)에서 나갈 때는 st_exit를 거친다. joint1은 상관없이 joint2~4만 st 근처(0.12 rad)면 접힌 것으로 본다
+    // (실물 12-08: joint1 -0.077, joint4 +0.066 어긋난 접힌 자세를 at_rest(0.045)가 못 알아봐 lk로 곧장 가려다 ARM_BLOCKED).
+    // st_exit는 지금 joint1 방향 그대로(몸을 돌리며 빠져나오지 않게).
+    const bool folded = std::abs(from[1] - sf::kRest[1]) < 0.12 && std::abs(from[2] - sf::kRest[2]) < 0.12 &&
+      std::abs(from[3] - sf::kRest[3]) < 0.12;
+    if (folded && sf::max_abs_diff(target, sf::kRest) > 0.045) {
+      lead.push_back({from[0], sf::kStExit[1], sf::kStExit[2], sf::kStExit[3]});
+    }
     const sf::J start = lead.empty() ? from : lead.back();
     if (!lead.empty() && !sf::safe_segment(from, lead.back(), chk(false))) {event("ARM_BLOCKED", "st exit path fails clearance; not sent"); return false;}
     // 집기 자세에서 빠져나오기: 바닥 물체를 집으려고 집기 기준(손끝 1.5 cm)으로 내려간 자세는 이동 기준(손가락 끝 2.8 cm)을
     // 이미 넘어 있어, 이동 기준으로 검사하면 어디로 가든 첫 칸에서 막혀 팔이 갇혔다(트윈 분리수거 7번 실패). 들어간 기준으로 나온다.
-    const bool from_grasp_zone = !sf::pose_clear(start, chk(false)) && sf::pose_clear(start, chk(true));
-    const auto leave_check = from_grasp_zone ? chk(true) : chk(false);
+    // 12-08 실물: 낮은 손 기울기(0.8~0.9)로 쥐면 손끝이 바닥 쪽으로 1 mm쯤 더 눌려 출발 자세가 집기 검사(1.5 cm)에서도
+    // 탈락해 들기가 ARM_BLOCKED였다(종이팩은 쥐었는데). 빠져나오는 출발 자세만 손끝 0.5 cm 기준으로 본다.
+    auto leave_relaxed = chk(true);
+    leave_relaxed.min_tip_z = 0.005;
+    const bool from_grasp_zone = !sf::pose_clear(start, chk(false)) &&
+      (sf::pose_clear(start, chk(true)) || sf::pose_clear(start, leave_relaxed));
+    const auto leave_check = from_grasp_zone ? leave_relaxed : chk(false);
     // 곧장 가는 경로가 안 되면 안전한 중간 자세(lk, 운반 자세)를 하나 거친다
-    const auto last_check = (grasp || from_grasp_zone) ? chk(true) : chk(false);
+    const auto last_check = from_grasp_zone ? leave_relaxed : (grasp ? chk(true) : chk(false));
     std::vector<sf::J> route = lead;
     if (sf::safe_segment(start, target, last_check)) {
       route.push_back(target);
@@ -1630,7 +1887,8 @@ private:
       double lo = 1e9, hi = -1e9;
       for (auto & w : win) {lo = std::min(lo, w.second); hi = std::max(hi, w.second);}
       const bool still = tt > 0.3 && win.size() >= 4 && hi - lo < 0.0005;
-      if (still && pos - cmd > grip_contact_lag_ && pos > grip_closed_ + hold_margin_) {
+      // 실물 12-08: 손가락이 바닥에 눌려 0.3 s 동안 전혀 안 움직였는데 접촉으로 봤다 → 3 mm 이상 닫힌 뒤 멈춰야 접촉
+      if (still && start - pos >= 0.003 && pos - cmd > grip_contact_lag_ && pos > grip_closed_ + hold_margin_) {
         g.contact = true;
         g.contact_pos = pos;
         g.t_contact = tt;
@@ -1647,7 +1905,7 @@ private:
       std::lock_guard<std::mutex> l(mu_);
       g.final_pos = grip_q_;
     }
-    g.holding = g.contact || g.final_pos > grip_closed_ + hold_margin_;
+    g.holding = (g.contact || g.final_pos > grip_closed_ + hold_margin_) && start - g.final_pos >= 0.003;
     char b[160];
     std::snprintf(b, sizeof(b), "contact=%d at %.4f m (%.2f s), final %.4f m, holding=%d", g.contact ? 1 : 0, g.contact_pos, g.t_contact,
       g.final_pos, g.holding ? 1 : 0);
@@ -1943,16 +2201,23 @@ private:
           msleep(500ms);
           json vd;
           const FrontObject fo = front_object(vd, std::make_pair(obj.cx, obj.cy));
-          still_on_floor = fo.ok && std::hypot(fo.cx - obj.cx, fo.cy - obj.cy) < 0.06 && (fo.top - fo.floor) < 0.09;
+          still_on_floor = fo.ok && std::hypot(fo.cx - obj.cx, fo.cy - obj.cy) < 0.09 && (fo.top - fo.floor) < 0.10;
+          if (fo.ok && still_on_floor) {
+            const Pose pw = pose();
+            it.x = pw.x + std::cos(pw.yaw) * fo.cx - std::sin(pw.yaw) * fo.cy;
+            it.y = pw.y + std::sin(pw.yaw) * fo.cx + std::cos(pw.yaw) * fo.cy;
+            it.lying = (fo.top - fo.floor) < 0.075;
+          }
           extra["verify"] = {{"seen", fo.ok}, {"dist_m", fo.ok ? std::hypot(fo.cx - obj.cx, fo.cy - obj.cy) : -1.0},
             {"height_m", fo.ok ? fo.top - fo.floor : -1.0}, {"still_on_floor", still_on_floor}};
-          event("GRASP_VERIFY", still_on_floor ? it.kind + " is still on the floor after the grasp - not held, retrying" :
+          event("GRASP_VERIFY", still_on_floor ? it.kind + " is still on the floor after the grasp (map updated) - not held, retrying" :
             it.kind + " is gone from the floor - held");
         }
         if (gr.holding && !still_on_floor) {carry(true);}
         if (gr.holding && !still_on_floor) {
           it.state = "held";
           holding_ = it.kind;
+          refresh_floor_obs();
           event("PICK_SUCCESS", "Holding " + it.kind + " (attempt " + std::to_string(attempts) + ", A* side approach)");
           rag_add(grasp_record(it, attempts, "PICK_SUCCESS", t0, now_ns(), estops, extra));
           return "ok";
@@ -2003,8 +2268,21 @@ private:
         const double dd = std::hypot(bx - ebx, by - eby);
         if (dd < bd) {bd = dd; m = &c; mbx = bx; mby = by;}
       }
-      if (!m && !dry_run_) {info["not_there_" + std::to_string(attempts)] = true; missed(attempts, "not_there", t0, json{{"close_view", d.value("mode", std::string())}}); continue;}
-      if (!m) {mbx = ebx; mby = eby;}
+      if (!m && !dry_run_) {
+        drive_straight(-0.12);
+        info["not_there_" + std::to_string(attempts)] = true;
+        missed(attempts, "not_there", t0, json{{"close_view", d.value("mode", std::string())}});
+        continue;
+      }
+      if (m) {
+        it.x = m->x;
+        it.y = m->y;
+        it.height = m->height;
+        it.lying = m->height < 0.075;
+      } else {
+        mbx = ebx;
+        mby = eby;
+      }
       const double height = m ? m->height : it.height;
       // 물체가 손 앞(grasp_x, 0)에 오게 돌고 다가감
       rotate_to(q.yaw + std::atan2(mby, mbx));
@@ -2026,7 +2304,7 @@ private:
           std::lock_guard<std::mutex> l(mu_);
           gq = grip_q_;
         }
-        holding = dry_run_ ? done : (done && gq > grip_closed_ + hold_margin_);
+        holding = dry_run_ ? done : (done && gq > grip_closed_ + hold_margin_ && gq < grip_open_ - 0.0015);
       } else {
         // 손 기울기 후보마다 IK → 직전 자세(그리퍼 축을 따라 뒤로) → 잡기 경로가 간격 검사를 통과하는 첫 기울기.
         // 수평에 가까운 기울기로 선 물체를 잡으면 손목·그리퍼가 앞쪽 Pi 카메라 마운트를 지나간다(검사에서 걸러짐).
@@ -2066,17 +2344,50 @@ private:
         extra["gripper_contact"] = gr.contact;
       }
       if (dry_run_ && ++test_fails_[it.id] <= test_fail_attempts_) {holding = false; extra["test_fail"] = true;}
-      if (arm_mode_ != "smolvla") {carry(true);}
+      carry(true);
+      if (holding && !dry_run_) {
+        msleep(250ms);
+        json g_verify;
+        if (!still_holding(g_verify)) {
+          holding = false;
+          event("GHOST_HOLD_BLOCKED", it.kind + ": gripper slipped/empty after lift (" +
+            std::to_string(g_verify.value("gripper_m", 0.0)).substr(0, 7) + " m) - aborting bin trip");
+        } else {
+          // 들어 올린 뒤 바닥 잔류 확인: 밀려서 바닥에 남아있으면 좌표를 갱신하고 허위 파지를 차단
+          look();
+          msleep(450ms);
+          json vd;
+          auto after_items = detect_trash(vd, false);
+          const Pose qa = pose();
+          for (const auto & c : after_items) {
+            const double bx_a = std::cos(qa.yaw) * (c.x - qa.x) + std::sin(qa.yaw) * (c.y - qa.y);
+            const double by_a = -std::sin(qa.yaw) * (c.x - qa.x) + std::cos(qa.yaw) * (c.y - qa.y);
+            if (std::hypot(bx_a - grasp_x_, by_a) < 0.11 && c.height < 0.14) {
+              it.x = c.x;
+              it.y = c.y;
+              it.height = c.height;
+              it.lying = c.height < 0.075;
+              holding = false;
+              extra["ghost_hold_floor_item"] = {{"x", c.x}, {"y", c.y}, {"h", c.height}};
+              event("GHOST_HOLD_BLOCKED", it.kind + " still detected on floor after lift (pushed/missed) -> updated map & retrying");
+              break;
+            }
+          }
+          if (holding) {carry(true);}
+        }
+      }
       if (holding) {
         it.state = "held";
         holding_ = it.kind;
+        refresh_floor_obs();
         event("PICK_SUCCESS", "Holding " + it.kind + " (attempt " + std::to_string(attempts) + ")");
         if (!hints.is_null()) {extra["rag_hints"] = hints["ids"];}
         rag_add(grasp_record(it, attempts, "PICK_SUCCESS", t0, now_ns(), estops, extra));
         return "ok";
       }
       gripper(grip_open_);
-      drive_straight(-0.10);
+      travel();
+      drive_straight(-0.14);
       missed(attempts, "pick_failed", t0, extra);
     }
     attempts = std::min(attempts, max_pick_attempts_);
@@ -2959,6 +3270,7 @@ private:
     for (auto & [t, xy] : bins_) {bins[std::to_string(t)] = {xy.first, xy.second};}
     return {{"robot", {{"x", p.x}, {"y", p.y}, {"yaw", p.yaw}}}, {"items", its}, {"bins", bins},
       {"holding", holding_.empty() ? json() : json(holding_)},
+      {"cam_mode", holding_.empty() ? "wrist+body" : "body"},
       {"explored_all", explored_}};
   }
 
@@ -2995,20 +3307,39 @@ private:
     const double fx = K[0] * sx, fy = K[4] * sx, cx = K[2] * sx, cy = K[5] * sx;
     // 바닥 평면을 깊이에서 직접 맞춘다(RANSAC). st 자세에서는 TF 바닥보다 4 cm쯤 낮게·기울게 찍혀(실물 12-07)
     // 고정 바닥 높이로 거르면 누운 종이팩(3.7 cm)이 통째로 빠진다. 평면이 안 맞으면 TF 바닥을 쓴다.
+    // 12-08 사용자: 컬러로 물체(종이팩)를 가르고 Depth Pro 2 깊이로 분별. 카펫은 회색(채도 낮음)이라
+    //   채도가 높거나 아주 밝은(흰 종이) 화소만 물체 후보로 둔다. 후보가 너무 적으면 마스크를 쓰지 않는다(예전 방식)
+    cv::Mat hsv, objmask;
+    cv::cvtColor(color, hsv, cv::COLOR_BGR2HSV);
+    {
+      std::vector<cv::Mat> ch;
+      cv::split(hsv, ch);
+      const int smin = get_parameter("obj_sat_min").as_int(), vmin = get_parameter("obj_white_v_min").as_int();
+      objmask = (ch[1] >= smin) | (ch[2] >= vmin);
+      cv::morphologyEx(objmask, objmask, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_ELLIPSE, {5, 5}));
+    }
+    const int mask_px = cv::countNonZero(objmask);
+    const bool use_mask = mask_px > 0.004 * objmask.total();
+    dbg["color_mask"] = {{"px", mask_px}, {"used", use_mask}};
     std::vector<cv::Point3d> raw;
+    std::vector<char> raw_obj;
     for (int v = 0; v < depth.rows; ++v) {
       for (int u = 0; u < depth.cols; ++u) {
-        // 화면 하단 중앙에 늘 찍히는 자기 그리퍼 손가락·마운트 마스킹
-        if (v > depth.rows * 62 / 100 && u > depth.cols * 15 / 100 && u < depth.cols * 65 / 100) {continue;}
+        // 화면 하단 중앙에 늘 찍히는 자기 그리퍼 손가락 마스킹(검은 손가락은 채도·밝기가 낮아 컬러 마스크에도 안 들어간다)
+        const int cu = std::min(color.cols - 1, static_cast<int>(u / sx)), cv_ = std::min(color.rows - 1, static_cast<int>(v / sx));
+        const bool is_obj = use_mask && objmask.at<uchar>(cv_, cu);
+        if (!is_obj && v > depth.rows * 62 / 100 && u > depth.cols * 15 / 100 && u < depth.cols * 65 / 100) {continue;}
         const uint16_t mm = depth.at<uint16_t>(v, u);
         if (mm == 0 || mm > 1500) {continue;}
         const double z = mm / 1000.0;
         const tf2::Vector3 pb = (*T) * tf2::Vector3((u - cx) / fx * z, (v - cy) / fy * z, z);
         if (pb.x() < 0.10 || pb.x() > 0.60 || std::abs(pb.y()) > 0.35) {continue;}
-        // Depth Pro 2는 D435가 0으로 비우던 자기 앞판·카메라 마운트도 채우므로 차체 영역을 반드시 제외한다
-        if ((pb.x() < 0.18 && std::abs(pb.y()) < 0.095) || (pb.x() < 0.09 && std::abs(pb.y()) < 0.15)) {continue;}
+        // Depth Pro 2가 채우는 자기 차체는 뺀다. 12-08: 예전엔 없는 앞 D435 마운트(x < 0.18)까지 빼서 정면 0.19 m 종이팩의
+        //   가까운 절반이 잘려 중심이 멀어지고 축이 90° 뒤집혔다 → URDF 차체(x ≤ 0.069, |y| ≤ 0.133)·Pi 카메라만
+        if (pb.x() < 0.085 && std::abs(pb.y()) < 0.145) {continue;}
         if (pb.z() < o.floor - 0.10 || pb.z() > o.floor + 0.25) {continue;}
         raw.emplace_back(pb.x(), pb.y(), pb.z());
+        raw_obj.push_back(is_obj ? 1 : 0);
       }
     }
     double pa = 0, pbx = 0, pby = 0;          // 바닥: z = pa + pbx·x + pby·y (base_link)
@@ -3032,10 +3363,12 @@ private:
     dbg["floor_plane"] = {{"fit", plane}, {"z_at_0.3m", pa + pbx * 0.3}, {"tf_floor", o.floor}};
     auto floor_at = [&](double x, double y) {return pa + pbx * x + pby * y;};
     std::vector<cv::Point3d> pts;
-    for (auto & q : raw) {
+    for (size_t k = 0; k < raw.size(); ++k) {
+      const auto & q = raw[k];
       if (q.x > 0.45 || std::abs(q.y) > 0.28) {continue;}
+      if (use_mask && !raw_obj[k]) {continue;}             // 컬러로 물체인 화소만
       const double h = q.z - floor_at(q.x, q.y);
-      if (h < 0.012 || h > 0.20) {continue;}
+      if (h < (use_mask ? 0.004 : 0.012) || h > 0.20) {continue;}   // 컬러로 가른 점은 낮은 옆면도 쓴다
       pts.push_back(q);
     }
     dbg["points"] = pts.size();
@@ -3102,6 +3435,92 @@ private:
 
   // 집기 계획: 누운 물체는 높이의 65%(손가락과 바닥 약 2 cm), 선 물체는 55%. 그리퍼는 팔 평면에 수직으로 닫히므로
   // 누운 물체의 긴 축이 팔 방향과 30° 안이어야 한다. 손 기울기 후보 중 경로 간격 검사를 통과하는 첫 값.
+  // 정면 직진 어프로치(실물 12-08 사용자 요구): 라이다·바디캠 정면 = 물체 중심, 차체 = 긴 축과 나란히, 팔 joint1 ≈ 0.
+  //   (1) 정면(cy 0)에서 IK·마운트가 되는 거리 d를 찾는다 (2) 물체 중심에서 긴 축 따라 d 뒤의 점으로: 회전 → 직진 → 긴 축으로 회전
+  //   (3) 정면으로 다시 재서 계획. 안 되면 false(옆 어프로치로 넘긴다)
+  bool front_straight(FrontObject o, GraspPlan & plan, json & rep)
+  {
+    // (1) 거리 d
+    double d = -1;
+    // URDF: 차체 충돌 상자 앞 끝 x 0.069(높이 0~0.104), Pi 카메라 x 0.076·z 0.056 이상 → 누운 물체 가까운 끝이 0.08 m 앞이면 된다
+    const double dmin = 0.069 + 0.012 + 0.5 * std::max(o.length, 0.10);
+    json sweep = json::array();
+    for (int k = 0; k <= 22; ++k) {
+      const double x = 0.14 + 0.01 * k;
+      if (x < dmin - 1e-9) {continue;}
+      FrontObject t = o; t.cx = x; t.cy = 0; t.axis = 0;
+      json pj;
+      if (plan_grasp(t, pj).ok) {sweep.push_back(x);}
+    }
+    rep["ok_x"] = sweep;
+    // 첫 후보 손 기울기(grasp_pitch_lying)로 풀리는 거리만 남겨 그 가운데로(12-08: 비스듬한 0.90만 실물에서 잡았다)
+    {
+      std::vector<double> first;
+      for (double x : sweep) {
+        FrontObject t = o; t.cx = x; t.cy = 0; t.axis = 0;
+        json pj;
+        const auto g = plan_grasp(t, pj);
+        if (g.ok && std::abs(g.pitch - grasp_pitch_lying_) < 1e-6) {first.push_back(x);}
+      }
+      rep["ok_x_first_pitch"] = first;
+      if (!first.empty()) {d = first[first.size() / 2];} else if (!sweep.empty()) {d = sweep[sweep.size() / 2];}
+    }   // 되는 거리 가운데(앞뒤 주행 오차에 양쪽 여유)
+    rep["d_min_mount"] = dmin;
+    rep["d"] = d;
+    if (d < 0) {rep["why"] = "no front (cy 0) grasp distance: IK reach vs camera mount"; return false;}
+    // (2) 이동
+    double a = o.axis;
+    while (a > M_PI / 2) {a -= M_PI;}
+    while (a < -M_PI / 2) {a += M_PI;}
+    // 12-08 실물: 첫 측정 축이 -82°(일부만 보여 90° 뒤집힘)라 차체를 82° 돌려 엉뚱한 데로 갔다.
+    // 길이가 폭보다 충분히 길지 않거나 45° 넘게 틀어졌다고 나오면 축을 믿지 않고 물체 쪽(방위)만 본다 → 가까이 가서 다시 잰다
+    const bool axis_ok = o.length >= 0.09 && o.length >= 1.35 * o.width && std::abs(a) <= M_PI / 4;
+    rep["axis_trusted"] = axis_ok;
+    if (!axis_ok) {a = std::atan2(o.cy, o.cx);}
+    // 12-08: 이미 정면(옆 2 cm, 축 10° 안)이고 그 거리에서 집기가 되면 움직이지 않는다(뒤 공간 없을 때 멈추던 문제)
+    // 12-08: 0.15 m에서 제자리로 집으려다 팔이 바짝 접혀 사전 자세에 못 갔다 → 계산 거리 d와 2 cm 안일 때만
+    if (axis_ok && std::abs(o.cy) < 0.02 && std::abs(a) < 10 * M_PI / 180 && std::abs(o.cx - d) < 0.02) {
+      FrontObject t = o;
+      json pj;
+      if (plan_grasp(t, pj).ok) {
+        rep["stay"] = true;
+        plan = plan_grasp(t, pj);
+        rep["plan"] = pj;
+        return true;
+      }
+    }
+    const double gx = o.cx - d * std::cos(a), gy = o.cy - d * std::sin(a);   // 지금 로봇 기준 목표 위치
+    rep["move"] = {{"goal", {gx, gy}}, {"final_rel_deg", a * 180 / M_PI}};
+    if (dry_run_) {return false;}
+    const Pose p0 = pose();
+    const double dist = std::hypot(gx, gy);
+    if (o.r_near < 0.22 && rear_gap() > 0.20) {drive_straight(-0.08, 0.05); rep["back_first"] = 0.08;}
+    if (dist > 0.015) {
+      const Pose p1 = pose();
+      // 목표점(odom)
+      const double wx = p0.x + std::cos(p0.yaw) * gx - std::sin(p0.yaw) * gy, wy = p0.y + std::sin(p0.yaw) * gx + std::cos(p0.yaw) * gy;
+      double h = std::atan2(wy - p1.y, wx - p1.x);
+      double dd = std::hypot(wx - p1.x, wy - p1.y);
+      if (std::abs(wrap(h - p1.yaw)) > M_PI / 2) {h = wrap(h + M_PI); dd = -dd;}   // 뒤쪽이면 후진
+      if (dd < 0 && rear_gap() < -dd + 0.08) {rep["why"] = "no room behind for the front move"; return false;}
+      rotate_to(h, 0.03);
+      drive_straight(dd, 0.05);
+    }
+    rotate_to(wrap(p0.yaw + a), 0.03);
+    // (3) 정면 재측정
+    arm_to(look_toward(0.0), 1.5);
+    msleep(600ms);
+    json dbg, pj;
+    const FrontObject o2 = front_object(dbg);
+    rep["post_detect"] = dbg;
+    if (!o2.ok) {rep["why"] = "no object after the front move"; return false;}
+    rep["after"] = {{"cx", o2.cx}, {"cy", o2.cy}, {"axis_rel_deg", o2.axis * 180 / M_PI}};
+    plan = plan_grasp(o2, pj);
+    rep["plan"] = pj;
+    if (!plan.ok) {rep["why"] = plan.why; return false;}
+    return true;
+  }
+
   GraspPlan plan_grasp(const FrontObject & o, json & out)
   {
     namespace sf = factrio_brain_mission::safety;
@@ -3109,18 +3528,26 @@ private:
     const double h = o.top - o.floor;
     g.lying = h < 0.075;
     grasp_lying_frac_ = get_parameter("grasp_lying_frac").as_double();       // 실행 중 ros2 param set으로 바꿔 시험
-    g.gz = std::max(0.017, o.floor + (g.lying ? std::clamp(h * grasp_lying_frac_, 0.025, std::max(0.025, h - 0.008)) : std::clamp(h * grasp_stand_frac_, 0.04, 0.09)));
+    const double zoff = get_parameter("grasp_z_offset_m").as_double();   // 실물 12-08: 바닥을 긁었다 → 손끝을 올린다
+    g.gz = zoff + std::max(0.017, o.floor + (g.lying ? std::clamp(h * grasp_lying_frac_, 0.025, std::max(0.025, h - 0.008)) : std::clamp(h * grasp_stand_frac_, 0.04, 0.09)));
     g.th = std::atan2(o.cy, o.cx + 0.080);
+    FrontObject o_in = o;
+    if (g.lying) {   // 누운 물체: 측정 중심을 팔 방향으로 grasp_fwd_offset_m 만큼 민다
+      const double fo = get_parameter("grasp_fwd_offset_m").as_double();
+      o_in.cx += fo * std::cos(g.th);
+      o_in.cy += fo * std::sin(g.th);
+    }
+    const FrontObject & o2 = o_in;
     g.axis_off = std::abs(std::remainder(o.axis - g.th, M_PI));
-    out = {{"grasp_xyz", {o.cx, o.cy, g.gz}}, {"lying", g.lying}, {"arm_dir_deg", g.th * 180 / M_PI},
+    out = {{"grasp_xyz", {o2.cx, o2.cy, g.gz}}, {"measured_xy", {o.cx, o.cy}}, {"lying", g.lying}, {"arm_dir_deg", g.th * 180 / M_PI},
       {"axis_vs_arm_deg", g.axis_off * 180 / M_PI}};
     if (g.lying && o.length > 0.08 && g.axis_off > 30 * M_PI / 180) {g.why = "long axis not along arm direction"; return g;}
-    const std::vector<double> pitches = g.lying ? std::vector<double>{grasp_pitch_lying_, 1.45, 1.3, 1.15, 1.0} :
+    const std::vector<double> pitches = g.lying ? std::vector<double>{grasp_pitch_lying_, 1.0, 0.8, 1.15, 1.3, 1.45} :
       std::vector<double>{grasp_pitch_stand_, 0.6, 0.8, 0.9, 1.0, 1.1, 1.2};
     for (double pt : pitches) {
       const double back = grasp_back_m_;
-      auto q = ik_.inverse({o.cx, o.cy, g.gz}, pt);
-      auto pp = ik_.inverse({o.cx - back * std::cos(pt) * std::cos(g.th), o.cy - back * std::cos(pt) * std::sin(g.th),
+      auto q = ik_.inverse({o2.cx, o2.cy, g.gz}, pt);
+      auto pp = ik_.inverse({o2.cx - back * std::cos(pt) * std::cos(g.th), o2.cy - back * std::cos(pt) * std::sin(g.th),
         g.gz + back * std::sin(pt)}, pt);
       if (!q || !pp || ik_.margin(*q) <= 0.05 || ik_.margin(*pp) <= 0.05) {continue;}
       const sf::J jg{(*q)[0], (*q)[1], (*q)[2], (*q)[3]}, jp{(*pp)[0], (*pp)[1], (*pp)[2], (*pp)[3]};
@@ -3142,6 +3569,8 @@ private:
   factrio_brain_mission::Joints look_toward(double dir)
   {
     const auto & k = factrio_brain_mission::safety::kLook;
+    // 12-08: 사용자가 그리퍼캠으로 고른 측정 자세(look_pose [j2, j3, j4])가 있으면 그걸 쓴다. 비우면 lk(kLook)
+    if (look_pose_.size() == 3) {return {std::clamp(dir, -1.2, 1.2), look_pose_[0], look_pose_[1], look_pose_[2]};}
     return {std::clamp(dir, -1.2, 1.2), k[1], k[2], k[3]};
   }
 
@@ -3154,14 +3583,18 @@ private:
       sc = scan_;
     }
     double best = 9;
+    std::vector<double> gaps;
     if (!sc) {return -1;}
     for (size_t k = 0; k < sc->ranges.size(); ++k) {
       const double r = sc->ranges[k];
       if (!std::isfinite(r) || r < 0.12) {continue;}
       const double a = sc->angle_min + k * sc->angle_increment;
       const double x = -0.036 + r * std::cos(a), y = r * std::sin(a);
-      if (x < -0.15 && std::abs(y) < 0.22) {best = std::min(best, -x - 0.197);}
+      if (x < -0.15 && std::abs(y) < 0.22) {gaps.push_back(-x - 0.197);}
     }
+    // 12-08 실물: 뒤 왼쪽 134°에 점 하나(차체 부품·잡음)가 늘 0.001 m로 잡혀 뒤로 못 갔다 → 세 번째로 가까운 점
+    std::sort(gaps.begin(), gaps.end());
+    if (gaps.size() >= 3) {best = gaps[2];}
     return best;
   }
 
@@ -3242,7 +3675,7 @@ private:
         for (double e : {-0.5, 0.5}) {
           const double ex = obj.cx + e * obj.length * std::cos(obj.axis), ey = obj.cy + e * obj.length * std::sin(obj.axis);
           const double lx = c * (ex - px) + sn * (ey - py), ly = -sn * (ex - px) + c * (ey - py);
-          if ((lx < 0.069 + 0.015 && std::abs(ly) < 0.133 + 0.015) || (lx < 0.172 + 0.015 && std::abs(ly) < 0.087 + 0.015)) {clear = false;}
+          if (lx < 0.069 + 0.015 && std::abs(ly) < 0.133 + 0.015) {clear = false;}   // 12-08: 앞 D435 마운트(0.172)는 지금 로봇에 없다(URDF)
         }
         st["object_clear_of_body"] = clear;
         if (!clear) {steps.push_back(st); rep["why"] = "approach would put object against the body"; rep["steps"] = steps; return false;}
@@ -3592,7 +4025,20 @@ private:
     bin_n_[tag] = {0.0, 0.0};
     double sx = 0, sy = 0;
     int hits = 0;
-    if (arm_to(sf::J{j1, -1.0, 0.7, 0.3}, 0.6)) {
+    // 물체를 쥔 뒤에는 차체 카메라만(12-08 사용자 결정: 쥔 물체가 손목 시야를 가린다). 팔은 그대로, 차체를 태그 쪽으로 돌린다
+    if (!holding_.empty()) {
+      rep["camera"] = "body";
+      rotate_to(q.yaw + std::atan2(by, bx), 0.03);
+      msleep(600ms);
+      for (int k = 0; k < 5 && hits < 3 && !cancel_; ++k) {
+        json td;
+        for (auto & [t, xy] : detect_tags(td)) {
+          if (t == tag) {sx += xy.first; sy += xy.second; ++hits;}
+        }
+        msleep(250ms);
+      }
+    } else if (arm_to(sf::J{j1, -1.0, 0.7, 0.3}, 0.6)) {
+      rep["camera"] = "wrist";
       msleep(500ms);
       for (int k = 0; k < 5 && hits < 3 && !cancel_; ++k) {
         auto f = fresh_rgbd(now_s() + 0.1, 2.0);
@@ -3650,7 +4096,7 @@ private:
     return false;
   }
 
-  // 아직 쥐고 있나: 쥐고 있으면 그리퍼가 물체 폭에서 멈추고(트윈 0.0085~0.014), 빈손이면 끝까지 닫힌다(−0.0075)
+  // 아직 쥐고 있나: 쥐고 있으면 그리퍼가 물체 폭에서 멈추고(트윈 0.0085~0.014), 빈손이면 끝까지 닫히거나(-0.0075) 완전히 열려 있다(0.019)
   bool still_holding(json & rep)
   {
     double gq;
@@ -3659,7 +4105,7 @@ private:
       gq = grip_q_;
     }
     rep["gripper_m"] = gq;
-    return gq > grip_empty_m_;
+    return gq > grip_empty_m_ && gq < (grip_open_ - 0.0015);
   }
 
   bool find_bin(int tag, json & info)
@@ -3755,7 +4201,12 @@ private:
     namespace sf = factrio_brain_mission::safety;
     const double jmax = std::clamp(pano_j1_max_deg_ * M_PI / 180.0, 0.1, M_PI - 0.01);   // joint1 한계 ±π 바로 안쪽
     const double step = std::clamp(pano_step_deg_, 5.0, 90.0) * M_PI / 180.0;
-    const std::vector<std::array<double, 3>> tiers{{-1.0, 0.7, 0.3}, {sf::kLook[1], sf::kLook[2], sf::kLook[3]}};
+    // 먼 단·가까운 단 자세(joint2~4). 12-08 사용자가 그리퍼캠으로 고른 자세를 먼 단으로 쓸 수 있게 파라미터로
+    const std::vector<std::array<double, 3>> tiers{
+      pano_far_pose_.size() == 3 ? std::array<double, 3>{pano_far_pose_[0], pano_far_pose_[1], pano_far_pose_[2]} :
+      std::array<double, 3>{-1.0, 0.7, 0.3},
+      pano_near_pose_.size() == 3 ? std::array<double, 3>{pano_near_pose_[0], pano_near_pose_[1], pano_near_pose_[2]} :
+      std::array<double, 3>{sf::kLook[1], sf::kLook[2], sf::kLook[3]}};
     std::vector<double> js;
     for (double a = jmax; a > -jmax - 1e-6; a -= step) {js.push_back(a);}
     if (std::abs(js.back() + jmax) > 1e-3) {js.push_back(-jmax);}
@@ -3883,6 +4334,20 @@ private:
       std::to_string(cands.size()) + " -> " + std::to_string(uniq.size()) + " judged (self " + std::to_string(self_skip) + ", bin " +
       std::to_string(bin_skip) + ", far queued " + std::to_string(queued) + "): " + (desc.empty() ? "no trash" : desc) +
       (rep.contains("image") ? " | " + rep["image"].get<std::string>() : ""));
+    // 잡기 전에는 손목 + 차체 두 카메라(12-08 사용자 결정): 손목 파노라마 뒤 차체 카메라 RGB(바닥 광선 교차 + 분류)로 앞쪽을 한 번 더
+    if (holding_.empty() && !cancel_) {
+      json bd;
+      const auto body_items = detect_trash_rgb(bd, true, "body");
+      int added = 0;
+      for (const auto & it : body_items) {
+        if (it.kind.empty() || it.kind == "none") {continue;}
+        merge(it);
+        ++added;
+      }
+      rep["body_cam"] = {{"items", added}, {"detail", bd}};
+      if (added) {event("BODY_CAM", std::to_string(added) + " floor item(s) from the body camera merged into the map");}
+    }
+    refresh_floor_obs();   // 파노라마 뒤 가장 먼저: 찾은 물체를 지도(A* 장애물·Foxglove)에 올린다
     return rep;
   }
 
@@ -3893,7 +4358,12 @@ private:
   {
     if (survey_mode_ == "panorama") {return panorama_scan()["views"];}
     namespace sf = factrio_brain_mission::safety;
-    const std::vector<std::array<double, 3>> tiers{{-1.0, 0.7, 0.3}, {sf::kLook[1], sf::kLook[2], sf::kLook[3]}};
+    // 먼 단·가까운 단 자세(joint2~4). 12-08 사용자가 그리퍼캠으로 고른 자세를 먼 단으로 쓸 수 있게 파라미터로
+    const std::vector<std::array<double, 3>> tiers{
+      pano_far_pose_.size() == 3 ? std::array<double, 3>{pano_far_pose_[0], pano_far_pose_[1], pano_far_pose_[2]} :
+      std::array<double, 3>{-1.0, 0.7, 0.3},
+      pano_near_pose_.size() == 3 ? std::array<double, 3>{pano_near_pose_[0], pano_near_pose_[1], pano_near_pose_[2]} :
+      std::array<double, 3>{sf::kLook[1], sf::kLook[2], sf::kLook[3]}};
     std::vector<double> js;
     for (int a = -175; a <= 175; a += 30) {js.push_back(a * M_PI / 180.0);}
     json views = json::array();
@@ -3933,6 +4403,7 @@ private:
       }
     }
     travel();                                                    // 스캔 끝나면 팔을 정면 lk로
+    refresh_floor_obs();   // 스캔 뒤 찾은 물체를 지도(A* 장애물·Foxglove)에 올린다
     return views;
   }
 
@@ -4032,7 +4503,7 @@ private:
       for (const auto & [hx, hy] : hits) {
         const double lx = c * (hx - rx) + sn * (hy - ry), ly = -sn * (hx - rx) + c * (hy - ry);
         const bool body = lx > -0.205 - m && lx < 0.077 + m && std::abs(ly) < 0.153 + m;
-        const bool mount = lx >= 0.077 && lx < 0.172 + m && std::abs(ly) < 0.087 + m;
+        const bool mount = false;   // 12-08: 앞 D435 마운트(0.172)는 지금 로봇에 없다(URDF)
         if (body || mount) {return false;}
       }
     }
@@ -4041,10 +4512,17 @@ private:
 
   // A* 어프로치: 물체(오도메트리 위치, 긴 축)를 팔 옆 집기 자리(0.17, ±0.15)에 두는 로봇 자세 P(방향 ψ)를 구하고,
   // 물체를 가상 장애물로 넣은 라이다 코스트맵에서 P 뒤 0.25 m(P_pre)까지 A* 주행 → ψ로 돌기 → 곧게 전진.
-  bool approach_astar(const Item & it, json & rep, double & look_dir, double & side_out, int & estops, bool drive = true)
+  bool approach_astar(const Item & it, json & rep, double & look_dir, double & side_out, int & estops, bool drive = true, bool front_perp = false)
   {
-    const double gx = 0.17, gyabs = 0.15, pre = 0.25, len = 0.12;
+    // front_perp(차체 정면 = 긴 축과 나란히): 물체를 앞 0.20 m, 옆 0.11 m에. 실물 12-08: 정면(gy 0)이면 가까운 끝이 앞 카메라
+    // 마운트(0.187 m)를 피하려고 0.26 m가 돼야 하는데, 누운 물체(바닥 2 cm)는 팔이 0.236 m까지만 닿아 IK가 늘 실패했다.
+    // 옆으로 비키면 끝이 마운트 옆(|y| 0.102 m 밖)으로 지나가고 팔과 긴 축은 21°(허용 30°) 어긋난다.
+    // 2차 수정(같은 날): 0.20/0.11은 팔 도달(0.236) 여유가 1.5 cm라 측정·주행 오차 3 cm에 넘쳤다 → 0.17/0.11(여유 4.3 cm).
+    // 차체는 긴 축과 나란히에서 팔 쪽으로 thg/2(약 12°)만 돌려, 팔-긴 축 어긋남을 24°에서 12°로 줄인다(허용 30°).
+    // 3차(같은 날): 차체를 thg/2 기울이면 가까운 끝이 옆으로 1.5 cm 들어와 마운트 여유(0.102)를 넘었다 → 옆 0.13 m
+    const double gx = front_perp ? 0.17 : 0.17, gyabs = front_perp ? 0.13 : 0.15, pre = 0.25, len = 0.12;
     set_virtual({});
+    refresh_floor_obs(std::make_pair(it.x, it.y));   // 목표 말고 다른 바닥 쓰레기는 피해서 간다
     {
       std::vector<std::pair<double, double>> v;
       for (double e : {-0.5, -0.25, 0.0, 0.25, 0.5}) {v.push_back({it.x + e * len * std::cos(it.axis), it.y + e * len * std::sin(it.axis)});}
@@ -4083,10 +4561,11 @@ private:
     struct C {double side, psi, px, py, qx, qy, plen;};
     std::vector<C> cs;
     json cj = json::array();
-    for (double side : {1.0, -1.0}) {
+    const std::vector<double> sides{1.0, -1.0};
+    for (double side : sides) {
       for (double flip : {0.0, M_PI}) {
         const double thg = std::atan2(side * gyabs, gx + 0.08);
-        const double psi = wrap(it.axis + flip - thg);
+        const double psi = front_perp ? wrap(it.axis + flip - 0.5 * thg) : wrap(it.axis + flip - thg);
         const double c = std::cos(psi), sn = std::sin(psi);
         const double px = it.x - (c * gx - sn * side * gyabs), py = it.y - (sn * gx + c * side * gyabs);
         const double qx = px - pre * c, qy = py - pre * sn;
@@ -4095,7 +4574,7 @@ private:
         for (double e : {-0.5, 0.5}) {
           const double ex = it.x + e * len * std::cos(it.axis), ey = it.y + e * len * std::sin(it.axis);
           const double lx = c * (ex - px) + sn * (ey - py), ly = -sn * (ex - px) + c * (ey - py);
-          if ((lx < 0.069 + 0.015 && std::abs(ly) < 0.133 + 0.015) || (lx < 0.172 + 0.015 && std::abs(ly) < 0.087 + 0.015)) {clear = false;}
+          if (lx < 0.069 + 0.015 && std::abs(ly) < 0.133 + 0.015) {clear = false;}   // 12-08: 앞 D435 마운트(0.172)는 지금 로봇에 없다(URDF)
         }
         json one = {{"side", side > 0 ? "left" : "right"}, {"yaw_deg", psi * 180 / M_PI}, {"goal", {px, py}}, {"pre", {qx, qy}}, {"clear", clear}};
         if (clear && !lane_clear(qx, qy, px, py, psi)) {clear = false; one["why"] = "wall or obstacle in the straight-in lane";}
@@ -4129,7 +4608,9 @@ private:
     travel();
     json nav;
     const auto t0 = mnow();
-    const auto r = navigate(c.qx, c.qy, 0.0, estops, nav);
+    // 실물 12-08: 준비 자세가 0.02 m 앞이면 navigate가 no_path로 170 s 기다렸다 → 가까우면 주행 계획 없이 바로 회전·직진
+    const Pose pn = pose();
+    const auto r = std::hypot(c.qx - pn.x, c.qy - pn.y) < 0.10 ? std::string("ok") : navigate(c.qx, c.qy, 0.0, estops, nav);
     rep["nav"] = nav;
     rep["nav_result"] = r;
     if (r != "ok") {set_virtual({}); rep["why"] = "A* navigation " + r; return false;}
@@ -4436,6 +4917,136 @@ private:
           ap["why"] = aa.value("why", std::string("A* approach failed"));
         }
       }
+    } else if (r0.value("front_astar", false)) {
+      // lk로 찍고 물체 장축에 정면(라이다=2D바디캠) 수직으로 A* 어프로치 → 재측정 → 집기
+      json dbg = json::object();
+      const bool at_look = arm_to(look_toward(look_dir), 1.5);
+      if (at_look) {
+        msleep(600ms);
+        obj = front_object(dbg);
+      }
+      ap["detect"] = dbg;
+      if (!at_look) {   // 실물 12-08: 측정 자세로 못 가면 dbg가 null이라 value()가 예외(type_error.306)로 시험이 끝났다
+        ok = false;
+        ap["why"] = "front_astar: arm to look pose failed (ARM_BLOCKED)";
+      } else if (!obj.ok) {
+        ok = false;
+        ap["why"] = "front_astar: " + dbg.value("error", std::string("no object"));
+      } else {
+        // 측정 → A* 정면 어프로치 → 다시 재기 → 집기 계획. 안 되면 새 측정으로 다시(최대 3번).
+        // 실물 12-08: 첫 측정이 일부만 잡혀(길이 6 cm, 폭 6 cm) 축 69°를 믿고 들어갔다가, 도착해 보니 축이 팔과 68° 어긋났다.
+        // 긴 쪽이 9 cm 미만이거나 짧은 쪽의 1.35배 미만이면 축을 믿지 않고 물체를 똑바로 보는 방향으로 다가가 다시 잰다.
+        auto to_item = [&](const FrontObject & o, const Pose & pp, bool & axis_ok) {
+            Item it;
+            it.kind = "carton";
+            it.x = pp.x + std::cos(pp.yaw) * o.cx - std::sin(pp.yaw) * o.cy;
+            it.y = pp.y + std::sin(pp.yaw) * o.cx + std::cos(pp.yaw) * o.cy;
+            axis_ok = o.length >= 0.09 && o.length >= 1.35 * o.width;
+            it.axis = axis_ok ? wrap(pp.yaw + o.axis) : std::atan2(it.y - pp.y, it.x - pp.x);
+            it.height = o.top - o.floor;
+            it.lying = it.height < 0.075;
+            return it;
+          };
+        FrontObject cur = obj;
+        json tries = json::array();
+        ok = false;
+        if (get_parameter("front_straight").as_bool() && stop_after != "plan") {
+          json fs = json::object();
+          ok = front_straight(obj, plan, fs);
+          ap["front_straight"] = fs;
+          event("FRONT_STRAIGHT", std::string(ok ? "ok " : "failed ") + fs.dump().substr(0, 300));
+          if (ok) {look_dir = 0.0; json d2; obj = front_object(d2); ok = obj.ok && (plan = plan_grasp(obj, d2)).ok;}
+          if (!ok && obj.ok) {cur = obj;}
+        }
+        Pose pc = pose();
+        for (int k = 0; k < 3 && !cancel_ && !ok; ++k) {
+          bool axis_ok = false;
+          const Item it = to_item(cur, pc, axis_ok);
+          int estops = 0;
+          double sd = 0.0;
+          json aa = json::object();
+          bool a_ok = approach_astar(it, aa, look_dir, sd, estops, stop_after != "plan", true);
+          // 실물 12-08: 물체가 이미 앞 0.23 m에 거의 나란히 있으면 옆 자리로 도는 A* 길이 없다 → A* 없이 아래 제자리 보정으로 맞춘다
+          if (!a_ok && stop_after != "plan" && !dry_run_ && cur.cx < 0.45 && std::abs(cur.cy) < 0.25 &&
+            aa.value("why", std::string()).find("no A*") != std::string::npos)
+          {
+            sd = cur.cy >= 0 ? 1.0 : -1.0;
+            look_dir = std::atan2(sd * 0.13, 0.25);
+            aa["local_only"] = true;
+            a_ok = true;
+            event("FRONT_ASTAR", "object already close ahead; no A*, local correction only");
+          }
+          json t = {{"try", k}, {"axis_trusted", axis_ok}, {"astar", aa}};
+          ap["astar"] = aa;
+          if (!a_ok) {
+            tries.push_back(t);
+            ap["why"] = aa.is_object() ? aa.value("why", std::string("front_astar failed")) : std::string("front_astar failed");
+            break;
+          }
+          arm_to(look_toward(look_dir), 1.5);   // 어프로치가 정한 물체 쪽 방향으로(옆 0.11 m에 세운다)
+          msleep(600ms);
+          json dbg2 = json::object(), pj2 = json::object();
+          obj = front_object(dbg2);
+          // 실물 12-08: 도착 후 옆 9~19 cm, 긴 축 -5~17°로 어긋나 겨우 닿았다(주행·측정 오차).
+          // 다시 잰 값으로 제자리 보정: (1) 긴 축을 목표 각(thg/2)에 맞추게 회전 (2) 옆 오차가 3 cm 넘으면 뒤로 뺐다가 비스듬히 다시 들어간다.
+          if (obj.ok && !dry_run_ && stop_after != "plan") {
+            const double gxx = 0.17, gyy = 0.13;
+            const double side = sd >= 0 ? 1.0 : -1.0;
+            const double thg = std::atan2(side * gyy, gxx + 0.08);
+            double ea = obj.axis - 0.5 * thg;
+            while (ea > M_PI / 2) {ea -= M_PI;}
+            while (ea < -M_PI / 2) {ea += M_PI;}
+            json corr = {{"before", {{"cx", obj.cx}, {"cy", obj.cy}, {"axis_rel_deg", obj.axis * 180 / M_PI}}}, {"axis_err_deg", ea * 180 / M_PI}};
+            const double cx1 = std::cos(ea) * obj.cx + std::sin(ea) * obj.cy, cy1 = -std::sin(ea) * obj.cx + std::cos(ea) * obj.cy;
+            const double dy = cy1 - side * gyy;
+            corr["lateral_err_m"] = dy;
+            bool moved = false;
+            if (std::abs(dy) > 0.03 && std::abs(dy) < 0.17) {
+              const double back = std::max(0.0, 0.18 - (cx1 - gxx));
+              if (back <= 0.0 || rear_gap() >= back + 0.10) {
+                const Pose p1 = pose();
+                const double yaw_goal = wrap(p1.yaw + ea);
+                if (back > 0) {rotate_to(yaw_goal, 0.03); drive_straight(-back, 0.05);}
+                const double fx = cx1 - gxx + back;   // 앞으로 가야 할 거리(보정 방향 기준)
+                const double a = std::atan2(dy, fx);
+                rotate_to(wrap(yaw_goal + a), 0.03);
+                drive_straight(std::hypot(fx, dy), 0.05);
+                rotate_to(yaw_goal, 0.03);
+                moved = true;
+                corr["sidestep"] = {{"back_m", back}, {"angle_deg", a * 180 / M_PI}, {"dist_m", std::hypot(fx, dy)}};
+              } else {corr["skip"] = "no room behind";}
+            } else if (std::abs(ea) > 0.10) {
+              rotate_to(wrap(pose().yaw + ea), 0.03);
+              moved = true;
+            }
+            if (moved) {
+              event("FRONT_ASTAR_CORRECT", corr.dump());
+              arm_to(look_toward(look_dir), 1.5);
+              msleep(600ms);
+              json dbg3 = json::object();
+              const FrontObject o3 = front_object(dbg3);
+              if (o3.ok) {obj = o3; dbg2 = dbg3;}
+              corr["after"] = {{"cx", obj.cx}, {"cy", obj.cy}, {"axis_rel_deg", obj.axis * 180 / M_PI}};
+            }
+            t["correct"] = corr;
+          }
+          plan = obj.ok ? plan_grasp(obj, pj2) : GraspPlan{};
+          t["post_detect"] = dbg2;
+          t["plan"] = pj2;
+          tries.push_back(t);
+          ap["post_detect"] = dbg2;
+          ap["plan"] = pj2;
+          ok = obj.ok && plan.ok;
+          if (ok) {break;}
+          ap["why"] = obj.ok ? plan.why : dbg2.value("error", std::string("no object after astar"));
+          if (!obj.ok || obj.length < 0.09) {break;}   // 새 측정도 믿을 만해야 다시 간다
+          event("FRONT_ASTAR_RETRY", "try " + std::to_string(k + 2) + ": re-approach with the new measurement (" +
+            ap["why"].get<std::string>() + ")");
+          cur = obj;
+          pc = pose();
+        }
+        ap["tries"] = tries;
+      }
     } else if (approach) {
       ok = approach_for_pick(ap, look_dir, obj, plan, side);
     } else {
@@ -4508,19 +5119,29 @@ private:
       GripResult gr;
       bool holding = false;
       const int max_retries = std::clamp(r0.value("retries", 3), 1, 5);
+      const std::pair<double, double> anchor{obj.cx, obj.cy};   // 첫 집기 목표(재시도는 이 근처 물체만)
       for (int attempt = 0; attempt < max_retries && !cancel_; ++attempt) {
         if (attempt > 0) {
           event("PICK_RETRY", "attempt " + std::to_string(attempt + 1) + "/" + std::to_string(max_retries) +
             " after (" + (why.empty() ? "not holding" : why) + "): returning to lk and re-looking");
           rok = true;
           why.clear();
-          gripper(grip_open_);
+          // 놓쳤을 때: 먼저 높게(lk) 들어 올린 뒤 그리퍼를 열고, 카메라로 다시 찍어 장축에 수직(팔 방향=장축)으로 정렬 어프로치
           arm_to(L, 1.5);
+          gripper(grip_open_);
           msleep(600ms);
           json rdbg, rpj;
-          obj = front_object(rdbg, obj.ok ? std::make_optional(std::make_pair(obj.cx, obj.cy)) : std::nullopt);
+          obj = front_object(rdbg, std::make_optional(anchor));
+          // 12-08 실물: 재측정 실패 뒤 다음 재시도가 왼쪽 39°의 엉뚱한 물체를 집으러 갔다 → 처음 목표에서 6 cm 넘으면 멈춘다
+          if (obj.ok && std::hypot(obj.cx - anchor.first, obj.cy - anchor.second) > 0.06) {
+            why = "re-measured object is not the first target (moved > 6 cm); stopping retries";
+            rok = false;
+            event("PICK_RETRY", why);
+            break;
+          }
           plan = obj.ok ? plan_grasp(obj, rpj) : GraspPlan{};
-          if (obj.ok && !plan.ok && (approach || scan)) {
+          const bool need_align = obj.ok && (!plan.ok || plan.axis_off > 12.0 * M_PI / 180.0);
+          if (need_align && (approach || scan)) {
             json rap;
             if (!approach_for_pick(rap, look_dir, obj, plan, side, std::make_pair(obj.cx, obj.cy))) {
               why = "retry re-approach failed"; rok = false; continue;
@@ -4536,9 +5157,31 @@ private:
         phase("to_pregrasp", [&] {return arm_to(plan.qp, 1.5, false, std::max(grasp_pre_s_, 1.6));});
         phase("descend", [&] {return arm_to(plan.qg, 1.5, true, std::max(grasp_desc_s_, 1.0));});
         gr = GripResult{};
+        {   // 닫기 직전 손목 사진(빈손이면 손가락이 어디서 닫혔는지 본다)
+          const std::string jp = rag_dir_ + "/grasp_" + std::to_string(static_cast<long long>(now_s())) + "_pre.jpg";
+          if (save_wrist_jpeg(jp)) {event("GRASP_IMG", jp);}
+        }
         phase("close_gripper", [&] {gr = gripper_close_gentle(); grip_closed_at = gr.final_pos; return true;});
         holding = gr.holding;
         phase("lift", [&] {return arm_to(plan.qp, 1.5, true, std::max(grasp_lift_s_, 1.0));});
+        // 12-08 실물: 종이팩을 꽉 쥐어도 그리퍼 위치가 빈손과 같아(-0.0074 vs -0.0069) 위치로는 못 가른다
+        //   → dr 높이로 들어 손목 카메라로 본다: 사진 아래쪽에 물체 색(채도 높음·흰색) 화소 비율이 hold_vis_frac 이상이면 쥔 것
+        if (rok && get_parameter("hold_vis").as_bool()) {
+          phase("to_dr_check", [&] {
+            const factrio_brain_mission::Joints qdr{plan.qp[0], -0.5246, 0.0230, 1.2763};
+            return arm_to(qdr, 1.5, true, 1.0);
+          });
+          msleep(400ms);
+          json vd;
+          const double frac = wrist_object_frac(vd);
+          const std::string jp = rag_dir_ + "/grasp_" + std::to_string(static_cast<long long>(now_s())) + "_held.jpg";
+          save_wrist_jpeg(jp);
+          const bool vis = frac >= get_parameter("hold_vis_frac").as_double();
+          res["hold_vis"] = {{"frac", frac}, {"holding", vis}, {"img", jp}, {"gripper_holding", holding}};
+          event("GRASP_VIS", "object pixels " + std::to_string(frac).substr(0, 5) + " -> " + (vis ? "holding" : "empty") +
+            " (gripper said " + (holding ? "holding" : "empty") + "), " + jp);
+          if (frac >= 0) {holding = vis;}
+        }
         if (rok && holding) {break;}
       }
       res["gripper_closed_m"] = std::isfinite(grip_closed_at) ? json(grip_closed_at) : json();
@@ -4553,6 +5196,15 @@ private:
           // 정면 오버헤드 와인드업 → 고속 5차 스윙 + 스냅 오픈 투척
           const std::array<double, 4> qw = {0.0, -1.35, 0.25, -0.45};
           const std::array<double, 4> qe = {0.0, 0.45, -0.50, -0.50};
+          // 12-08 실물: 이 와인드업에서 그리퍼가 차체 뒤 전원 단자를 뜯었다 → 경로 검사를 통과 못 하면 던지지 않는다
+          {
+            namespace sf = factrio_brain_mission::safety;
+            const sf::J jw{qw[0], qw[1], qw[2], qw[3]}, je{qe[0], qe[1], qe[2], qe[3]};
+            if (!sf::pose_clear(jw, chk(false)) || !sf::safe_segment(arm_ref_, jw, chk(false)) || !sf::safe_segment(jw, je, chk(false))) {
+              event("ARM_BLOCKED", "throw windup/swing goes behind the body; not sent");
+              return false;
+            }
+          }
           {
             trajectory_msgs::msg::JointTrajectory tw;
             tw.joint_names = {"joint1", "joint2", "joint3", "joint4"};
@@ -4730,6 +5382,7 @@ private:
   std::string current_skill_;
   double nav_stuck_s_{4.0};
   double can_max_len_m_{0.17};
+  double bbox_max_shift_m_{0.12};
   double bin_spacing_m_{0.486};
   double tag_range_scale_{0.965};
   double grip_empty_m_{0.003};
@@ -4760,6 +5413,18 @@ private:
   rclcpp_action::Client<nav2_msgs::action::NavigateToPose>::SharedPtr nav2_client_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr virt_pub_;
   rclcpp::TimerBase::SharedPtr virt_timer_;
+  // Foxglove 지도·물체·경로(12-08)
+  bool publish_viz_{true};
+  double wrist_view_hz_{5.0};
+  std::vector<double> pano_far_pose_, pano_near_pose_;
+  std::vector<double> look_pose_;
+  double pano_min_depth_m_{0.20}, finger_mask_v0_{0.62}, finger_mask_u0_{0.15}, finger_mask_u1_{0.65};
+  std::vector<std::pair<double, double>> floor_obs_;   // virt_mu_
+  std::vector<std::pair<double, double>> last_plan_;   // virt_mu_
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr items_pub_;
+  rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr plan_pub_;
+  rclcpp::TimerBase::SharedPtr viz_timer_;
   std::string nav_backend_{"astar"}, nav2_action_{"navigate_to_pose"}, cmd_vel_topic_{"/cmd_vel"}, scan_topic_{"/scan"};
   bool push_low_objects_{true}, publish_virtual_{false};
   double nav2_timeout_s_{120.0}, nav2_lk_tol_{0.15}, nav2_handoff_m_{3.0}, nav2_stall_s_{15.0};
