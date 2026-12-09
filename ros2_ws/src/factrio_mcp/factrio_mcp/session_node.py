@@ -2728,24 +2728,28 @@ class FreeRobot(Node):
             if not ok_step:
                 return {'ok': False, 'message': f'panorama arm move failed at j1={j1:.2f} ({det_step})'}
             if not self.sim_time:
-                # 1) Wait until joint1 is physically stationary (within 0.03 rad of target AND <0.004 rad/50ms drift)
+                # 1) Wait until ALL arm joints (esp. joint1 & joint2 shoulder) converge within +-5 deg (0.0873 rad)
+                #    AND encoder positions completely stop changing (<0.003 rad per 60ms for 3 consecutive ticks = 180ms motionless)
+                target_q_step = (j1, j2, j3, j4)
                 t_arr = time.monotonic()
-                prev_j1 = None
+                prev_q = None
                 still_hits = 0
-                while time.monotonic() - t_arr < 1.20:
+                while time.monotonic() - t_arr < 2.20:
                     with self.lock:
-                        cur_j1 = self.joints.get('joint1')
-                    if cur_j1 is not None:
-                        cur_j1 = float(cur_j1)
-                        if abs(cur_j1 - j1) < 0.035 and prev_j1 is not None and abs(cur_j1 - prev_j1) < 0.004:
+                        cur_q = [self.joints.get(n) for n in ARM_JOINTS]
+                    if all(v is not None for v in cur_q):
+                        cur_q = [float(v) for v in cur_q]
+                        within_5deg = all(abs(cur_q[i] - target_q_step[i]) <= 0.0873 for i in range(4))
+                        stopped = (prev_q is not None) and all(abs(cur_q[i] - prev_q[i]) < 0.003 for i in range(4))
+                        if within_5deg and stopped:
                             still_hits += 1
-                            if still_hits >= 2:
+                            if still_hits >= 3:
                                 break
                         else:
                             still_hits = 0
-                        prev_j1 = cur_j1
-                    time.sleep(0.05)
-                # 2) Drain Wi-Fi camera queue until two consecutive RGB frames are truly static (mean pixel diff < 2.5 => zero motion blur!)
+                        prev_q = cur_q
+                    time.sleep(0.06)
+                # 2) Drain Wi-Fi camera queue until two consecutive RGB frames are truly static (mean pixel diff < 1.6)
                 prev_gray = None
                 seen_rx = float(self.cams['wrist']['rgb_rx'])
                 best_rgb_msg, best_dep_msg = None, None
