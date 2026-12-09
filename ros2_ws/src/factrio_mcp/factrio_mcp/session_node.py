@@ -763,9 +763,9 @@ class FreeRobot(Node):
             'robot_cell': robot_cell,
             'lethal_cells': int(np.sum(lethal)),
             'free_pct': round(100.0 * float(np.sum(grid == 0)) / float(grid.size), 1),
-            'stamp': round(float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9, 3),
             'age_s': round(max(0.0, time.monotonic() - (self.local_costmap_rx if source == 'local_costmap' else self.global_costmap_rx)), 2),
         }
+        summary['stamp'] = round(time.time() - summary['age_s'], 3)
         return encode_jpeg_b64(canvas, quality=80), summary
 
     def _base_xy_to_map(self, bx: float, by: float):
@@ -1669,20 +1669,17 @@ class FreeRobot(Node):
         tags = {}
         with self.lock:
             snap = {c: dict(self.cams[c]) for c in CAMERAS}
-        def _msg_stamp(m):
-            if m is None:
-                return None
-            return round(float(m.header.stamp.sec) + float(m.header.stamp.nanosec) * 1e-9, 3)
-
         now_m = time.monotonic()
+        now_w = time.time()
         img_ts = {}
         holding = (not self.sim_time) and self._is_holding_item()
         # When holding an item, rely ONLY on 3rd-floor pi camera + LiDAR/costmap (skip occluded wrist RGB/depth)
         if not holding and snap['wrist']['depth'] is not None:
             dep = decode_depth_m(snap['wrist']['depth'])
             self._auto_scan_depth_to_costmap(snap['wrist']['depth'], snap['wrist']['depth_info'] or snap['wrist']['rgb_info'])
-            st = _msg_stamp(snap['wrist']['depth'])
             age = round(max(0.0, now_m - snap['wrist']['depth_rx']), 2)
+            # Use Laptop receive wall-clock (not raw Pi header.stamp) so Pi RTC-less clock drift never triggers false sync errors
+            st = round(now_w - age, 3)
             images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
             img_ts['wrist_depth'] = {'stamp': st, 'age_s': age}
         rgb_cams = ('pi',) if holding else ('wrist', 'pi')
@@ -1694,8 +1691,8 @@ class FreeRobot(Node):
                 tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
                 self._record_tags_to_bin_memory(cam, tags[cam], snap[cam]['depth'], snap[cam]['depth_info'] or snap[cam]['rgb_info'])
                 small = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
-                st = _msg_stamp(snap[cam]['rgb'])
                 age = round(max(0.0, now_m - snap[cam]['rgb_rx']), 2)
+                st = round(now_w - age, 3)
                 images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
                 img_ts[cam] = {'stamp': st, 'age_s': age}
             else:
