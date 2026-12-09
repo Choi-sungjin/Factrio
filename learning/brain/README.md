@@ -114,12 +114,30 @@ curl -s -X POST localhost:47620/v1/intent -d '{"instruction":"캔만 분리수�
 |---|---|
 | `POST /v1/intent` | `{instruction}` → `{do, kinds, is_recycle, target_filter, say, thought, latency_ms}` |
 | `POST /v1/report` | `{instruction, kinds, events:[{state, reason}]}` → `{say, summary}` |
-| `GET /health` | `{ok, model}` |
+| `POST /v1/turn` | `{message, facts, steps}` → `{action: {do, kinds, bin, place, say, thought[, continuous, record_bag]}}` |
+| `POST /v1/classify` | `{jpeg_b64}` → `{kind, scores}` (로컬 SmolVLM2) |
+| `POST /v1/rag/ingest` | 집기 기록 한 건 → `{ok, episode_id, count}` |
+| `POST /v1/rag/retrieve` | `{kind, pose_type, result, text, k}` → `{cases, prompt, count}` |
+| `GET /health` | `{ok, model, rag_records}` |
 
 - 실물 미션 노드는 찾기·집기·넣기를 한 번에 하므로, 두뇌가 고를 행동을 `sort`(분리수거, 종류 지정)·`answer`·`ask`로 좁힙니다(`brain_prompt.decide`의 `allowed`).
 - 상태는 "아직 아무것도 찾지 않았고 수거함 태그도 읽지 않음"으로 줍니다.
 - 멈춤 말(멈춰·정지·그만)은 두뇌를 거치지 않고 `{"do": "stop", "cancel": true}`로 답합니다.
 - 결과 보고는 미션 노드 사건(`PICK_SUCCESS`, `PLACED_IN_BIN`, `MISSION_DONE` 등)을 결과 문장으로 바꿔 두뇌가 답을 쓰게 합니다.
 - 요청 기록은 `$RUNS/brain-server/requests.jsonl`에 남습니다.
+- "분리수거하고 bag 저장해"처럼 분리수거 + bag(로스백·녹화·기록) 요청은 모델을 거치지 않고 `do=sort, continuous=true, record_bag=true`로 답합니다(`/v1/intent`, `/v1/turn` 첫 턴). 종류를 말하면 그 종류만(`kinds`). 미션 노드는 이것을 받으면 멈춰까지 연속 분리수거를 하며 bag을 남깁니다.
+- 같은 PC에서 SmolVLA 서버(`learning/smolvla/vla_server.py`, :8770)와 함께 띄울 수 있습니다(RTX 5060 Laptop 8 GB 기준 VRAM 합계 약 6.6 GB: SmolVLA 1.1 + Qwen 3.6 + SmolVLM2 1.2).
+
+### 집기 RAG (`grasp_rag.py`)
+
+미션 노드(`factrio_brain_mission`)는 집기 시도·성공·수거함 투입마다 기록 한 줄을 로봇의 `~/brain_rag/grasp_rag_index.jsonl`과 SQLite(`grasp_rag.db`: 구조화 표 + FTS5 + 특징 벡터)에 넣고, 같은 기록을 두뇌 서버 `/v1/rag/ingest`로 보냅니다(PC DB 기본 `~/waffle_mpx/learning_runs/grasp_rag/grasp_rag.db`, `GRASP_RAG_DB`로 바꿈). 기록에는 그 집기 구간의 bag 위치와 시각(`bag_uri`, `grasp_window_ns`), 손목 키프레임(`wrist_image_path`)이 들어 있습니다.
+
+```bash
+python3 learning/brain/grasp_rag.py ingest ~/brain_rag/grasp_rag_index.jsonl         # 로봇에서 가져온 기록 넣기
+python3 learning/brain/grasp_rag.py query --kind can --pose lying --result PICK_SUCCESS   # 비슷한 성공 사례 + 프롬프트용 요약
+python3 learning/brain/grasp_rag.py extract <episode_id> --out ep/                    # bag에서 그 구간 메시지·손목 영상 꺼내기
+```
+
+검색 점수 = 특징 벡터(종류·누움·축-접근 각·손끝 위치·높이) 코사인 유사도 + FTS5 순위 + 성공 가산 − 시험 모드 감산. 미션 노드는 집기 전에 `/v1/rag/retrieve`로 같은 종류·자세의 성공 사례를 받아 기록(`rag_hints`)에 남깁니다.
 
 결과는 `docs/experiments/thinking-brain/RESULTS.md`(v2), `docs/experiments/thinking-brain-v3/RESULTS.md`(v3), `docs/experiments/thinking-brain-v5/RESULTS.md`(v5)에 있습니다.

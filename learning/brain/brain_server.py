@@ -36,6 +36,12 @@ for _d in ('learning/planner', 'learning/brain'):
         sys.path.append(str(_REPO / _d))
 
 import brain_io as B  # noqa: E402
+
+# VLM은 Mac llama.cpp 클러스터(gemma4 비전, bashrc `gemma4`와 같은 경로)로. 판정 코드는 mac_vlm.py.
+#   USB-C 192.168.50.1:8080 → Wi-Fi → mDNS 자동. MAC_VLM=0 이면 pa12 SmolVLM2만 쓴다.
+MAC_VLM_URL = os.environ.get('MAC_VLM', '1') not in ('0', '', 'off')      # 켜짐 여부(주소는 mac_vlm.py가 찾음)
+MAC_VLM_MODEL = os.environ.setdefault('MAC_VLM_MODEL', 'gemma-4')
+MAC_VLM_TIMEOUT_S = float(os.environ.get('MAC_VLM_TIMEOUT_S', '8.0'))   # 26B는 첫 장이 느림
 import grasp_rag  # noqa: E402
 
 DIST = Path(os.environ.get('DIST', Path.home() / 'waffle_mpx/learning_runs/trash-compare/distill'))
@@ -265,6 +271,39 @@ class Brain:
                     latency_ms=round((time.monotonic() - t0) * 1000, 1))
 
     def classify(self, jpeg_b64):
+        """잘라 낸 물체 영상 → 쓰레기 종류. VLM은 Mac(USB3 10 Gbps, Ollama)이 1순위, 안 되면 pa12 로컬 SmolVLM2.
+        응답 'source'에 실제로 판정한 쪽을 남긴다(못 붙으면 꾸민 답을 내지 않는다)."""
+        out = self.classify_mac(jpeg_b64) if MAC_VLM_URL else None
+        if out is None:
+            out = self.classify_local(jpeg_b64)
+            out['source'] = 'pa12-smolvlm2'
+            if MAC_VLM_URL:
+                out['mac_error'] = getattr(self, 'mac_last_error', '')
+        if os.environ.get('SAVE_CROPS'):   # 퓨샷 예시 고르기용: 받은 사진을 판정 종류별로 저장
+            import base64
+            d = Path(os.environ['SAVE_CROPS']) / out['kind']
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{time.strftime('%H%M%S')}_{int(time.monotonic() * 1000) % 1000:03d}_{out['source']}.jpg").write_bytes(base64.b64decode(jpeg_b64))
+        return out
+
+    def classify_mac(self, jpeg_b64):
+        """Mac Ollama 비전 모델(기본 gemma4:26b, 퓨샷·고정 스키마, mac_vlm.py)로 종류 판정.
+        실패하면 None(30 s 동안은 다시 시도하지 않고 바로 로컬로)."""
+        import mac_vlm
+        now = time.monotonic()
+        if now < getattr(self, 'mac_retry_at', 0.0):
+            return None
+        try:
+            r = mac_vlm.classify(jpeg_b64, timeout=MAC_VLM_TIMEOUT_S)
+            return dict(kind=r['kind'], scores={r['kind']: r['confidence']}, bbox=r.get('bbox'), reason=r['reason'], ms=r['ms'],
+                        shots=r['shots'], source='mac-ollama', model=r['model'], device='mac')
+        except Exception as e:  # noqa: BLE001
+            self.mac_last_error = f'{type(e).__name__}: {e}'[:200]
+            self.mac_retry_at = now + 30.0
+            print(f'[brain] Mac VLM 실패({self.mac_last_error}) → 30 s 동안 pa12 SmolVLM2', flush=True)
+            return None
+
+    def classify_local(self, jpeg_b64):
         """잘라 낸 물체 영상 → 쓰레기 종류(로컬 SmolVLM2, vision_worker.py)"""
         if not hasattr(self, 'vision'):
             import subprocess
@@ -324,10 +363,15 @@ class Brain:
 
     def rag_throw(self, req):
         """실측 그리퍼·팔 토크 + 수거함 거리·방위각으로 최적 오버헤드 스로우인 궤적·개방 트리거를 보간 반환."""
+        import importlib as _importlib
         import sys as _sys
-        if '/home/pa12/factory/throw_rag' not in _sys.path:
-            _sys.path.insert(0, '/home/pa12/factory/throw_rag')
-        from query_rag import query_throw_policy
+        _repo_rag = str(Path(__file__).resolve().parents[2] / 'sim/throw_opt/rag')
+        for _p in (_repo_rag, '/home/pa12/factory/throw_rag'):
+            if Path(_p).exists() and _p not in _sys.path:
+                _sys.path.insert(0, _p)
+        import query_rag as _qrag_mod
+        _qrag_mod = _importlib.reload(_qrag_mod)
+        query_throw_policy = _qrag_mod.query_throw_policy
         kind_to_prop = {'can': 'can_slim', 'bottle': 'pet_bottle', 'carton': 'paper_pack'}
         prop = req.get('prop') or kind_to_prop.get(str(req.get('kind', '')), None)
         grip_tau = req.get('grip_torque_nm')
@@ -382,7 +426,9 @@ def main():
 
         def do_GET(self):
             if self.path == '/health':
-                self._send(200, dict(ok=True, model=brain.model, rag_records=brain.rag().count()))
+                self._send(200, dict(ok=True, model=brain.model, rag_records=brain.rag().count(),
+                                     vlm=dict(mac_url=MAC_VLM_URL, mac_model=MAC_VLM_MODEL,
+                                              mac_last_error=getattr(brain, 'mac_last_error', ''), fallback='pa12-smolvlm2')))
             else:
                 self._send(404, dict(error='not found'))
 
@@ -423,7 +469,7 @@ def main():
                     print(f"[brain] turn {req.get('message', '')!r} steps={len(req.get('steps', []))} → {a['do']} {a['kinds']} {a.get('place')}"
                           f"{flags} {a['say'][:50]!r} {res['latency_ms']} ms | {a['thought'][:60]}", flush=True)
                 elif self.path == '/v1/classify':
-                    print(f"[brain] classify → {res.get('kind')} {res.get('scores')} {res.get('ms')} ms", flush=True)
+                    print(f"[brain] classify → {res.get('kind')} {res.get('scores')} {res.get('ms')} ms ({res.get('source')})", flush=True)
                 elif self.path == '/v1/depth':
                     print(f"[brain] depth → {res.get('model')} scale={res.get('scale')} {res.get('ms')} ms", flush=True)
                 print(f"[brain] {self.path} {req.get('instruction', '')!r} → {res.get('do', '')} {res.get('kinds', '')} "
