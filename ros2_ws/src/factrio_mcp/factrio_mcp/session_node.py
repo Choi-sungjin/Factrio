@@ -3032,7 +3032,7 @@ class FreeRobot(Node):
             arm_delay_s = min(0.15, -delta_s)
         t_open_cmd = t_rel_cmd + 0.015
 
-        # 1. Smoothly move to overhead windup pose & enforce joint1 +-5 deg (+-0.0873 rad) tolerance
+        # 1. Smoothly move to overhead windup pose
         ok_w, msg_w = self._send_smooth_arm(qw, duration=0.65, steps=14)
         if not ok_w:
             res = self.observe(wait_sec=0.8)
@@ -3040,16 +3040,6 @@ class FreeRobot(Node):
             res['message'] = f'toss_item windup failed: {msg_w}'
             return res
         time.sleep(0.10)
-        q1_tol_deg = 5.0
-        with self.lock:
-            q1_now = float(self.joints.get('joint1', q1_aim))
-        q1_err_deg = abs(math.degrees(wrap(q1_now - q1_aim)))
-        if q1_err_deg > q1_tol_deg:
-            self._send_smooth_arm(qw, duration=0.35, steps=8)
-            time.sleep(0.08)
-            with self.lock:
-                q1_now = float(self.joints.get('joint1', q1_aim))
-            q1_err_deg = abs(math.degrees(wrap(q1_now - q1_aim)))
 
         # 2. Build 20-point proximal-lead + distal-delayed parabolic whip trajectory + hold
         arm_goal = FollowJointTrajectory.Goal()
@@ -3123,8 +3113,6 @@ class FreeRobot(Node):
         res['state']['throw_result'] = {
             'release_mode': release_mode,
             'q1_aim': round(q1_aim, 4),
-            'q1_err_deg': round(q1_err_deg, 2),
-            'q1_within_5deg': q1_err_deg <= q1_tol_deg,
             'qw': [round(v, 4) for v in qw],
             'qe': [round(v, 4) for v in qe],
             't_swing_s': round(t_swing, 4),
@@ -3139,7 +3127,7 @@ class FreeRobot(Node):
             **jac_info,
         }
         res['message'] = (
-            f'toss_item({release_mode}, q1={q1_aim:+.2f} err={q1_err_deg:.1f}deg, t_swing={t_swing:.3f}s, '
+            f'toss_item({release_mode}, q1={q1_aim:+.2f}, t_swing={t_swing:.3f}s, '
             f'q2_rel={q2_rel_eff:+.2f}, t_rel={t_rel:.3f}s, pre_open={arm_delay_s*1000:.0f}ms, '
             f'arm_deg={jac_info.get("jac_arm_deg", 0):.1f}) ok={ok}'
         )

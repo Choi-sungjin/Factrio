@@ -171,7 +171,7 @@ TOOLS = [
     },
     {
         'name': 'toss_item',
-        'description': 'Parabolic overhead whip throw with ±5 deg joint1 aim verification and Jacobian vertical-zenith release (automatically computes [v_r, v_z] = J(q)*qd along the whip trajectory and releases where the arm is perpendicular 90 deg to the horizontal plane, v_z->0, v_r>0, with pre-open lead compensation). AI computes throw parameters from bin bearing/distance (q1_aim = atan2(y_bin, x_bin + 0.080)), weight, and pose.',
+        'description': 'Parabolic overhead whip throw with real-DXL Jacobian vertical-zenith release (automatically computes [v_r, v_z] = J(q)*qd along the whip trajectory and releases where the arm is perpendicular 90 deg to the horizontal plane, v_z->0, v_r>0, with pre-open lead compensation). AI computes throw parameters from bin bearing/distance (q1_aim = atan2(y_bin, x_bin + 0.080)), weight, and pose.',
         'inputSchema': {
             'type': 'object',
             'properties': {
