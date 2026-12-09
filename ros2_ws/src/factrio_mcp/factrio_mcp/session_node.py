@@ -2760,31 +2760,33 @@ class FreeRobot(Node):
         if mp_grasp is not None:
             self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='approaching')
 
-        # Full maximum jaw opening (curobo rag_meta: 0.0192 m open, -0.0084 m close, -0.0034 m holding threshold)
-        self._send_gripper(0.0185, duration=0.55)
-        ok_pre, det_pre = self._send_smooth_arm(q_pre, duration=0.80)
+        # Full maximum jaw opening (skip if already open to save ~0.5s)
+        cur_jaw = self.joint_summary().get('gripper')
+        if cur_jaw is None or cur_jaw < 0.0175:
+            self._send_gripper(0.0185, duration=0.35)
+        ok_pre, det_pre = self._send_smooth_arm(q_pre, duration=0.55)
         if not ok_pre:
-            res = self.observe(wait_sec=1.0)
+            res = self.observe(wait_sec=0.5)
             res['ok'] = False
             res['message'] = f'grasp_at pregrasp failed ({det_pre})'
             return res
-        ok_in, det_in = self._send_cartesian_line((px, py, pz), (x, y, z), p_sol, duration=0.75, preplanned=entry_qs)
+        ok_in, det_in = self._send_cartesian_line((px, py, pz), (x, y, z), p_sol, duration=0.50, preplanned=entry_qs)
         if not ok_in:
-            res = self.observe(wait_sec=1.0)
+            res = self.observe(wait_sec=0.5)
             res['ok'] = False
             res['message'] = f'grasp_at entry failed ({det_in})'
             return res
-        # Smooth, firm grip close (0.95s) so lightweight bottles/cans are not kicked out
-        _, measured = self._send_gripper(-0.0084, duration=0.95)
+        # Smooth, firm grip close (0.65s) so lightweight bottles/cans are not kicked out
+        _, measured = self._send_gripper(-0.0084, duration=0.65)
         min_jaw = -0.0065
         grasped = measured is not None and measured > min_jaw
         if grasped:
             if q_lift is not None:
-                self._send_smooth_arm(q_lift, duration=0.70)
+                self._send_smooth_arm(q_lift, duration=0.45)
             # High Carry Tuck above LiDAR plane (base_scan z=0.138m) and Pi camera (z=0.081m)
             q_tuck, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
             if q_tuck is not None:
-                self._send_smooth_arm(q_tuck, duration=0.75)
+                self._send_smooth_arm(q_tuck, duration=0.50)
             post_jaw = self.joint_summary()['gripper']
             if post_jaw is not None and post_jaw <= min_jaw:
                 grasped = False
@@ -2794,7 +2796,7 @@ class FreeRobot(Node):
             if grasped:
                 self._mark_item_picked_near_map(mp_grasp[0], mp_grasp[1], radius=0.30)
         self._holding_item = bool(grasped)
-        res = self.observe(wait_sec=1.0)
+        res = self.observe(wait_sec=0.4)
         res['ok'] = grasped
         res['message'] = (
             f'grasp_at {"grasped_and_tucked" if grasped else "empty_close"} at ({x:.3f}, {y:.3f}, {z:.3f}, pitch={p_sol:.3f}) '
