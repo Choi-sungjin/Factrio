@@ -2921,7 +2921,7 @@ class FreeRobot(Node):
         whip_exp: float = 1.25,
         whip_delay: float = 0.10,
         release_ratio: float | None = None,
-        grip_lead_s: float = -0.055,
+        grip_lead_s: float = -0.035,
         dxl_vel_unit: float | None = None,
         dxl_acc_unit: float | None = None,
     ):
