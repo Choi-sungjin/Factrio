@@ -5,7 +5,7 @@
 - `factrio_navigation` 스택은 `map_server`(`project3_arena_real`), AMCL(`pose_map`), `NavfnPlanner` + `RegulatedPurePursuitController`(`desired_linear_vel: 0.22 m/s`, `rotate_to_heading_angular_vel: 0.90 rad/s`), `collision_monitor`(`/scan_cm`), **`TrashMarkLayer`**(`trash_layer` + `bin_layer`)를 포함한다.
 - `measure_pixel(u, v)`로 바닥 물체를 측정하면 `session_node.py`가 자동으로 `/trash_search_node/targets`에 등록해 Nav2 코스트맵(`TrashMarkLayer`)에 원반 장애물로 표시한다. `navigate_to` 목표 반경 `0.38 m` 이내 대상만 일시 `approaching`으로 열어 주고, `grasp_at` 성공 시 `picked`로 자동 제거한다.
 - **전진 우선 + 필요 시 안전 후진 허용:** `RegulatedPurePursuitController`는 전진(`use_rotate_to_heading: true`)으로 깔끔하게 주행하며, 좁은 코너·쓰레기통 앞 탈출은 `move_base(distance < 0)`로 `scan_m.back` 및 코스트맵을 확인하며 짧게(`-0.15 ~ -0.30 m`) 후진한다.
-- **`move_base(angle?, distance?, ...)` 탈출 및 극근접 정렬:** `navigate_to`가 장애물·충돌로 `aborted`되면 무리하게 벽으로 밀지 않고 실패를 반환하므로, 열린 방향을 확인한 뒤 `move_base`로 회전·후진 탈출하거나 우회 목표를 다시 지정한다.
+- **`move_base(angle?, distance?, ...)` 탈출 및 손목 카메라 후방 직접 확인:** `navigate_to`가 장애물·충돌로 `aborted`되면 무리하게 벽으로 밀지 않고 실패를 반환한다. 전방 기둥·벽 근접(`front < 0.25 m`)이나 `scan_m.back == null`(Waffle 후방 기둥 사각)일 때 바로 포기(`stop`)하지 말고, **물체를 들고 있지 않다면 `move_arm(joints=[±2.60, -0.50, -0.10, 1.15])`으로 손목 D435 카메라를 뒤쪽(±149°)으로 돌려 후방 바닥·장애물 유무를 RGB+Depth로 직접 확인**한 뒤 안전하게 후진(`move_base(distance=-0.12..-0.20)`)하거나 열린 좌/우 방향으로 제자리 회전(`move_base(angle=±1.0)`)해 탈출한다.
 
 ## 전방 바닥 카메라(`pi`·`wrist`) + 8방향 LiDAR(`scan_m`) 융합 주행
 - **LiDAR 단독 주행의 한계:** LDS-03 LiDAR(`base_scan`)는 지상 `z = 0.138 m` 단일 수평면만 스캔한다. 벽·칸막이·통·사람·서 있는 키 큰 병은 감지되지만, **바닥에 누워 있는 물체(누운 페트병·캔 `65 mm`, 종이팩 `40~70 mm`, 낮은 장애물)는 LiDAR 평면 아래에 있어 `scan_m`에 안 잡힐 수 있다.**

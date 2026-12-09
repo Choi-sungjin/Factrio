@@ -1882,7 +1882,7 @@ class FreeRobot(Node):
                 _, rmsg = self._wheel_rotate(ang, speed=0.55, stop_dist=0.10, ignore_lidar=False)
                 steps.append(f'rot({ang:+.2f})->{rmsg}')
             step_d = min(dist, 0.35)
-            d_ok, dmsg = self._wheel_drive(step_d, speed=0.10, stop_dist=0.18, ignore_lidar=False)
+            d_ok, dmsg = self._wheel_drive(step_d, speed=0.10, stop_dist=0.28, ignore_lidar=False)
             steps.append(f'drive({step_d:+.2f})->{dmsg}')
             # Never back up blindly on lidar_stop; instead turn slightly toward the more open side
             if not d_ok and 'lidar_stop' in dmsg:
@@ -1971,8 +1971,8 @@ class FreeRobot(Node):
             rem_d = math.hypot(gx - cur_after['x'], gy - cur_after['y']) if cur_after else 9.9
             front_d = self.lidar_min_in_cone('front')
             allow_fb = (
-                (nav_fail_reason == 'rejected' and (front_d is None or front_d >= 0.25))
-                or (rem_d <= 0.35 and (front_d is None or front_d >= 0.22))
+                (nav_fail_reason == 'rejected' and (front_d is None or front_d >= 0.35))
+                or (rem_d <= 0.35 and (front_d is None or front_d >= 0.35))
             )
             if allow_fb:
                 fb_ok, fb_msg, fb_info = self._force_move_base_toward_map(gx, gy, gyaw, yaw_requested=yaw_requested)
