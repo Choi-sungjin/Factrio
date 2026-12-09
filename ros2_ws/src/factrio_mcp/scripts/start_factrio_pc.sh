@@ -70,9 +70,8 @@ cd "${PKG_DIR}/config"
 exec "${HOME}/.local/bin/codex" \
   -C "${PKG_DIR}/config" \
   -s danger-full-access \
-  -m "${ASTRA_REAL_MODEL:-gpt-6.2-sol}" \
+  -m "${ASTRA_REAL_MODEL:-gpt-6.1-terra}" \
   -c "model_reasoning_effort=\"${ASTRA_REAL_REASONING:-medium}\"" \
-  -c "service_tier=\"${ASTRA_REAL_SERVICE_TIER:-ultrafast}\"" \
   -c "model_auto_compact_token_limit=${ASTRA_AUTO_COMPACT_TOKENS:-35000}" \
   -c 'features.shell_tool=true' \
   -c 'mcp_servers.astra_robot.command="/usr/bin/python3"' \
