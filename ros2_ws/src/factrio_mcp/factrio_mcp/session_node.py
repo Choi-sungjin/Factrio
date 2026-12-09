@@ -2432,6 +2432,126 @@ class FreeRobot(Node):
         res['message'] = f'set_gripper target={float(position):.4f} measured={measured}'
         return res
 
+    def move_robot(
+        self,
+        angle: float = 0.0,
+        distance: float = 0.0,
+        speed: float = 0.18,
+        rot_speed: float = 0.75,
+        stop_dist: float = 0.20,
+        ignore_lidar: bool = False,
+        arm_preset=None,
+        arm_joints=None,
+        arm_x=None,
+        arm_y=None,
+        arm_z=None,
+        arm_pitch=None,
+        arm_duration: float = 0.85,
+        gripper=None,
+        gripper_duration: float = 0.45,
+    ):
+        """Unified whole-body motion: move base (rotate/drive), arm (preset/joints/IK), and gripper CONCURRENTLY."""
+        angle = float(angle)
+        distance = float(distance)
+        has_base = (abs(angle) > 0.02) or (abs(distance) > 0.008)
+        has_arm = (arm_preset is not None) or (arm_joints is not None) or (arm_x is not None and arm_y is not None and arm_z is not None)
+        has_grip = (gripper is not None)
+        if not (has_base or has_arm or has_grip):
+            res = self.observe(wait_sec=0.8)
+            res['ok'] = True
+            res['message'] = 'move_robot: no motion requested'
+            return res
+
+        # Pre-validate arm target synchronously so invalid IK fails fast without moving base
+        arm_q = None
+        arm_tag = ''
+        if has_arm:
+            presets = {
+                'stow': [0.0, -1.31, 1.05, 0.26],
+                'carry': [0.0, -0.747, 0.648, 0.099],
+                'look_down': [0.0, -0.50, -0.10, 1.15],
+                'look_back': [-2.80, -0.50, -0.10, 1.15],
+            }
+            if arm_preset is not None:
+                if arm_preset not in presets:
+                    return {'ok': False, 'message': f'move_robot: unknown arm_preset {arm_preset}'}
+                arm_q = presets[arm_preset]
+                arm_tag = f'preset={arm_preset}'
+            elif arm_joints is not None:
+                if len(arm_joints) != 4:
+                    return {'ok': False, 'message': 'move_robot: arm_joints must have 4 values'}
+                arm_q = [float(v) for v in arm_joints]
+                arm_tag = f'joints={[round(v, 3) for v in arm_q]}'
+            else:
+                tx, ty, tz = float(arm_x), float(arm_y), float(arm_z)
+                if self._holding_item and tz >= 0.18:
+                    r_req = math.hypot(tx, ty)
+                    if r_req > 0.16:
+                        wall_d = self._lidar_wall_dist_along(math.atan2(ty, tx), half_cone=0.18)
+                        if wall_d is not None and wall_d < 0.65:
+                            max_r = max(0.16, wall_d - 0.11)
+                            if r_req > max_r:
+                                sc = max_r / r_req
+                                tx, ty = tx * sc, ty * sc
+                q, solved_pitch = solve_arm_auto_pitch(tx, ty, tz, arm_pitch)
+                if q is None:
+                    return {'ok': False, 'message': f'move_robot: arm IK unreachable for ({tx:.3f}, {ty:.3f}, {tz:.3f}) pitch={arm_pitch}'}
+                if not self.sim_time:
+                    q = compensate_gravity_sag(q, payload_kg=0.04 if self._holding_item else 0.0)
+                arm_q = q
+                arm_tag = f'ik=({tx:.3f},{ty:.3f},{tz:.3f},p={solved_pitch:.2f})'
+
+        results = {}
+        threads = []
+
+        if has_base:
+            def _run_base():
+                parts = []
+                ok_b = True
+                if abs(angle) > 0.02:
+                    rot_stop = 0.0 if ignore_lidar or float(stop_dist) <= 0.0 else min(0.14, float(stop_dist))
+                    r_ok, r_msg = self._wheel_rotate(angle, speed=float(rot_speed), stop_dist=rot_stop, ignore_lidar=ignore_lidar)
+                    parts.append(r_msg)
+                    if not r_ok:
+                        results['base'] = (False, ' -> '.join(parts))
+                        return
+                if abs(distance) > 0.008:
+                    d_ok, d_msg = self._wheel_drive(distance, speed=float(speed), stop_dist=float(stop_dist), ignore_lidar=ignore_lidar)
+                    parts.append(d_msg)
+                    ok_b = d_ok
+                results['base'] = (ok_b, ' -> '.join(parts))
+            threads.append(threading.Thread(target=_run_base, daemon=True))
+
+        if has_arm:
+            def _run_arm():
+                ok_a, det_a = self._send_smooth_arm(arm_q, duration=float(arm_duration))
+                results['arm'] = (ok_a, f'{arm_tag} ({det_a})')
+            threads.append(threading.Thread(target=_run_arm, daemon=True))
+
+        if has_grip:
+            def _run_grip():
+                g_pos = float(gripper)
+                ok_g, measured = self._send_gripper(g_pos, duration=float(gripper_duration))
+                if g_pos >= 0.012:
+                    self._holding_item = False
+                elif g_pos < 0.0 and measured is not None and (-0.0065 < measured < 0.014):
+                    self._holding_item = True
+                results['gripper'] = (ok_g, f'target={g_pos:.4f} measured={measured}')
+            threads.append(threading.Thread(target=_run_grip, daemon=True))
+
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+
+        self._wait_fresh_wrist(timeout=2.4, settle_s=0.35, require_wrist=has_arm)
+        res = self.observe(wait_sec=0.9)
+        all_ok = all(v[0] for v in results.values())
+        summary = ' | '.join(f'{k}={v[1]}' for k, v in results.items())
+        res['ok'] = all_ok
+        res['message'] = f'move_robot ({summary})'
+        return res
+
     def _plan_cartesian_line(self, p0, p1, pitch: float, steps: int = 8):
         qs = []
         cur_p = float(pitch)
@@ -3531,6 +3651,24 @@ class FreeRobot(Node):
                 joints=req.get('joints'),
                 preset=req.get('preset'),
                 duration=float(req.get('duration', 0.85)),
+            )
+        if op == 'move_robot':
+            return self.move_robot(
+                angle=float(req.get('angle', 0.0)),
+                distance=float(req.get('distance', 0.0)),
+                speed=float(req.get('speed', 0.18)),
+                rot_speed=float(req.get('rot_speed', 0.75)),
+                stop_dist=float(req.get('stop_dist', 0.20)),
+                ignore_lidar=bool(req.get('ignore_lidar', False)),
+                arm_preset=req.get('arm_preset'),
+                arm_joints=req.get('arm_joints'),
+                arm_x=req.get('arm_x'),
+                arm_y=req.get('arm_y'),
+                arm_z=req.get('arm_z'),
+                arm_pitch=req.get('arm_pitch'),
+                arm_duration=float(req.get('arm_duration', 0.85)),
+                gripper=req.get('gripper'),
+                gripper_duration=float(req.get('gripper_duration', 0.45)),
             )
         if op == 'set_gripper':
             return self.set_gripper(float(req['position']), float(req.get('duration', 0.55)))

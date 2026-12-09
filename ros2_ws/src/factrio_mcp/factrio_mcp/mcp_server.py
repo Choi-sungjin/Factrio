@@ -131,6 +131,31 @@ TOOLS = [
         },
     },
     {
+        'name': 'move_robot',
+        'description': 'Unified whole-body motion: move base (angle/distance), arm (arm_preset/arm_joints/arm_x,y,z), and gripper CONCURRENTLY in one call (e.g. back up 24 cm from a bin while stowing the arm, or approach a target while pre-aiming look_down).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'angle': {'type': 'number', 'minimum': -3.14, 'maximum': 3.14, 'description': 'Base rotation in rad (+CCW)'},
+                'distance': {'type': 'number', 'minimum': -1.0, 'maximum': 1.5, 'description': 'Base straight drive in m (+forward)'},
+                'speed': {'type': 'number', 'minimum': 0.04, 'maximum': 0.25},
+                'rot_speed': {'type': 'number', 'minimum': 0.15, 'maximum': 1.00},
+                'stop_dist': {'type': 'number', 'minimum': 0.0, 'maximum': 0.50},
+                'ignore_lidar': {'type': 'boolean'},
+                'arm_preset': {'type': 'string', 'enum': ['stow', 'carry', 'look_down', 'look_back']},
+                'arm_joints': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4},
+                'arm_x': {'type': 'number'},
+                'arm_y': {'type': 'number'},
+                'arm_z': {'type': 'number'},
+                'arm_pitch': {'type': 'number'},
+                'arm_duration': {'type': 'number', 'minimum': 0.25, 'maximum': 3.0},
+                'gripper': {'type': 'number', 'minimum': -0.010, 'maximum': 0.0195},
+                'gripper_duration': {'type': 'number', 'minimum': 0.2, 'maximum': 2.0},
+            },
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'set_gripper',
         'description': 'Set gripper_left_joint position in meters (0.0192 = full open, -0.0084 = firm close, > -0.0065 = holding including squishable paper pack). Returns measured jaw width + 3 post-action images + state.',
         'inputSchema': {
