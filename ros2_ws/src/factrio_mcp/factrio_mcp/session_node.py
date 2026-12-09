@@ -2012,9 +2012,23 @@ class FreeRobot(Node):
             cur_after = self.lookup_pose('map')
             rem_d = math.hypot(gx - cur_after['x'], gy - cur_after['y']) if cur_after else 9.9
             front_d = self.lidar_min_in_cone('front')
+            sec = self.scan_sectors()
+            fl_d = sec.get('front_left')
+            fr_d = sec.get('front_right')
+            l_d = sec.get('left')
+            r_d = sec.get('right')
+            side_clear = (
+                (fl_d is None or fl_d >= 0.28)
+                and (fr_d is None or fr_d >= 0.28)
+                and (l_d is None or l_d >= 0.24)
+                and (r_d is None or r_d >= 0.24)
+            )
             allow_fb = (
-                (nav_fail_reason == 'rejected' and (front_d is None or front_d >= 0.35))
-                or (rem_d <= 0.35 and (front_d is None or front_d >= 0.35))
+                side_clear
+                and (
+                    (nav_fail_reason == 'rejected' and (front_d is None or front_d >= 0.35))
+                    or (rem_d <= 0.35 and (front_d is None or front_d >= 0.35))
+                )
             )
             if allow_fb:
                 fb_ok, fb_msg, fb_info = self._force_move_base_toward_map(gx, gy, gyaw, yaw_requested=yaw_requested)
@@ -2027,7 +2041,16 @@ class FreeRobot(Node):
             self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
-            res['state']['nav_fallback'] = {'used': False, 'remaining_dist_m': round(rem_d, 3), 'front_lidar_m': round(front_d, 3) if front_d is not None else None}
+            res['state']['nav_fallback'] = {
+                'used': False,
+                'remaining_dist_m': round(rem_d, 3),
+                'front_lidar_m': round(front_d, 3) if front_d is not None else None,
+                'side_clear': side_clear,
+                'front_left_m': fl_d,
+                'front_right_m': fr_d,
+                'left_m': l_d,
+                'right_m': r_d,
+            }
             try:
                 from factrio_mcp import rag_engine
                 hits = rag_engine.get_engine().search_docs('navigate_to aborted move_base 탈출', category='navigation', limit=1)
@@ -3026,9 +3049,13 @@ class FreeRobot(Node):
                     steps.append(f'known_bin_rot({ang:+.3f}rad)->{r_msg}')
                 drive_d = dist_m - standoff_m
                 if drive_d > 0.04:
-                    drive_d = min(0.55, drive_d)
-                    _, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.22, ignore_lidar=False)
-                    steps.append(f'known_bin_drive({drive_d:+.3f}m)->{d_msg}')
+                    sec_b = self.scan_sectors()
+                    if any(sec_b.get(k) is not None and sec_b[k] < thr for k, thr in (('front_left', 0.24), ('front_right', 0.24), ('left', 0.20), ('right', 0.20))):
+                        steps.append(f'known_bin_drive_skipped_wall_guard(fl={sec_b.get("front_left")},fr={sec_b.get("front_right")},l={sec_b.get("left")},r={sec_b.get("right")})')
+                    else:
+                        drive_d = min(0.55, drive_d)
+                        _, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.26, ignore_lidar=False)
+                        steps.append(f'known_bin_drive({drive_d:+.3f}m)->{d_msg}')
                 self._wait_fresh_wrist(timeout=1.8, settle_s=0.40)
                 cur2 = self.lookup_pose('map')
                 rem_d = round(math.hypot(bx - cur2['x'], by - cur2['y']), 3) if cur2 else round(dist_m, 3)
@@ -3090,9 +3117,13 @@ class FreeRobot(Node):
                 delta_x = dist - standoff_m
                 if abs(delta_x) > 0.04:
                     drive_d = max(-0.20, min(0.55, delta_x))
-                    d_ok, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.22, ignore_lidar=False)
-                    steps.append(f'pass{it+1}_drive({drive_d:+.3f}m)->{d_msg}')
-                    self._wait_fresh_wrist(timeout=2.0, settle_s=0.45)
+                    sec_b = self.scan_sectors()
+                    if drive_d > 0.0 and any(sec_b.get(k) is not None and sec_b[k] < thr for k, thr in (('front_left', 0.24), ('front_right', 0.24), ('left', 0.20), ('right', 0.20))):
+                        steps.append(f'pass{it+1}_drive_skipped_wall_guard(fl={sec_b.get("front_left")},fr={sec_b.get("front_right")},l={sec_b.get("left")},r={sec_b.get("right")})')
+                    else:
+                        d_ok, d_msg = self._wheel_drive(drive_d, speed=0.14, stop_dist=0.26, ignore_lidar=False)
+                        steps.append(f'pass{it+1}_drive({drive_d:+.3f}m)->{d_msg}')
+                        self._wait_fresh_wrist(timeout=2.0, settle_s=0.45)
                 else:
                     break
             else:
