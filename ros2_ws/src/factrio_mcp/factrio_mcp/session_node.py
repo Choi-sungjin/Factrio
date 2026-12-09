@@ -2666,13 +2666,22 @@ class FreeRobot(Node):
         canvas_w = max(target_w, max_x - min_x)
         canvas_h = max(target_h, max_y - min_y)
 
-        # Horizontal feather weights (smooth cosine ramp near left/right edges so seams vanish)
+        # Horizontal feather weights + soft gripper-silhouette downweight (so overlapping neighbor frames erase the gripper!)
         wx = np.ones((target_h, target_w), dtype=np.float32)
         ramp = min(64, target_w // 6)
         ramp_vals = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, ramp, dtype=np.float32)))
         wx[:, :ramp] = ramp_vals[None, :]
         wx[:, -ramp:] = ramp_vals[::-1][None, :]
-        weight_map = (wx * mask_f)[..., None]
+        grip_mask = np.ones((target_h, target_w), dtype=np.float32)
+        grip_poly = np.array([
+            [int(0.24 * target_w), int(0.54 * target_h)],
+            [int(0.54 * target_w), int(0.54 * target_h)],
+            [int(0.64 * target_w), target_h],
+            [int(0.08 * target_w), target_h],
+        ], dtype=np.int32)
+        cv2.fillPoly(grip_mask, [grip_poly], 0.003)
+        grip_mask = cv2.GaussianBlur(grip_mask, (21, 21), 0)
+        weight_map = (wx * mask_f * grip_mask)[..., None]
 
         acc = np.zeros((canvas_h, canvas_w, 3), dtype=np.float32)
         wsum = np.zeros((canvas_h, canvas_w, 1), dtype=np.float32)
@@ -2705,9 +2714,9 @@ class FreeRobot(Node):
 
     def scan_panorama(self, angles=None, stow_after: bool = True):
         if angles is None:
-            # 8 symmetric views in [-2.80, +2.80] rad (within Pi URDF +-2.827 rad limit):
-            # 0.80 rad (45.8 deg) step < 55.6 deg D435 HFOV => +114 px overlap everywhere & +188.2/-188.2 deg (16.4 deg rear overlap at 180 deg!)
-            angles = [2.80, 2.00, 1.20, 0.40, -0.40, -1.20, -2.00, -2.80]
+            # 10 symmetric views in [-2.80, +2.80] rad (0.62 rad = 35.6 deg step < 55.6 deg HFOV => 20 deg / ~195 px overlap):
+            # Wide overlap lets neighboring frames completely fill in the floor occluded behind the gripper finger!
+            angles = [2.80, 2.18, 1.56, 0.93, 0.31, -0.31, -0.93, -1.56, -2.18, -2.80]
         angles = [max(-2.80, min(2.80, float(a))) for a in angles]
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
