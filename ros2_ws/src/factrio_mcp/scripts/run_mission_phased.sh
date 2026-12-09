@@ -90,7 +90,6 @@ run_phase() {
     -m "${MODEL}" \
     -c "model_reasoning_effort=\"${REASONING}\"" \
     "${tier_args[@]}" \
-    -c "model_auto_compact_token_limit=${COMPACT_LIMIT}" \
     -c 'features.shell_tool=true' \
     -c 'mcp_servers.astra_robot.command="/usr/bin/python3"' \
     -c "mcp_servers.astra_robot.args=[\"${PKG_DIR}/factrio_mcp/mcp_server.py\"]" \
