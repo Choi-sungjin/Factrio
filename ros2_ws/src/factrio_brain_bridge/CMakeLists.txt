@@ -3,15 +3,20 @@ project(factrio_brain_bridge)
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
+# PA18(라즈베리 파이, RAM 3.7 GB, 스왑 없음): 큰 번역 단위 하나가 2 GB 넘게 먹어 브링업과 함께면 멈춘다.
+# GCC 가비지 수집을 자주 하게 해 최대 메모리를 줄인다. 빌드는 MAKEFLAGS=-j1 colcon build --executor sequential 로.
+# 컴파일하는 기계 기준(HOST) — PC 크로스 빌드(x86_64 → aarch64)에서는 메모리가 넉넉하니 걸지 않는다.
+if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "aarch64|arm" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  add_compile_options(--param=ggc-min-expand=10 --param=ggc-min-heapsize=65536)
+endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(factrio_interfaces REQUIRED)
-find_package(CURL REQUIRED)
 find_package(nlohmann_json REQUIRED)
 add_executable(brain_bridge_node src/brain_bridge_node.cpp)
-target_link_libraries(brain_bridge_node rclcpp::rclcpp ${std_msgs_TARGETS} ${factrio_interfaces_TARGETS}
-  CURL::libcurl nlohmann_json::nlohmann_json)
+target_include_directories(brain_bridge_node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(brain_bridge_node rclcpp::rclcpp ${std_msgs_TARGETS} ${factrio_interfaces_TARGETS} nlohmann_json::nlohmann_json)
 install(TARGETS brain_bridge_node RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 ament_package()

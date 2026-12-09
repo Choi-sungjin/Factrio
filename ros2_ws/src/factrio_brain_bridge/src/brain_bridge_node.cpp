@@ -10,7 +10,6 @@
 //   /brain/decision (std_msgs/String): 두뇌 판단 JSON(기록용)
 // 움직임 여부는 미션 노드의 dry_run 설정을 따른다.
 
-#include <curl/curl.h>
 
 #include <atomic>
 #include <chrono>
@@ -27,6 +26,7 @@
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/string.hpp>
 
+#include "factrio_brain_bridge/http_client.hpp"
 #include "factrio_interfaces/msg/run_event.hpp"
 
 using namespace std::chrono_literals;
@@ -34,12 +34,6 @@ using nlohmann::json;
 
 namespace
 {
-size_t write_cb(char * ptr, size_t size, size_t nmemb, void * userdata)
-{
-  static_cast<std::string *>(userdata)->append(ptr, size * nmemb);
-  return size * nmemb;
-}
-
 const std::set<std::string> kTerminal = {
   "MISSION_DONE", "IGNORED", "SENSOR_TIMEOUT", "ERROR", "DRY_RUN_DONE", "DRY_RUN_COMPLETE", "CANCELLED"};
 
@@ -67,7 +61,6 @@ public:
     timeout_s_ = declare_parameter<int>("timeout_s", 40);
     mission_timeout_s_ = declare_parameter<double>("mission_timeout_s", 1800.0);
     all_instruction_ = declare_parameter<std::string>("all_instruction", "자율주행 분리수거해줘");
-    curl_global_init(CURL_GLOBAL_DEFAULT);
 
     reply_pub_ = create_publisher<std_msgs::msg::String>("/brain/reply", 10);
     decision_pub_ = create_publisher<std_msgs::msg::String>("/brain/decision", 10);
@@ -96,37 +89,25 @@ public:
   }
 
 private:
+  // 두뇌 서버 HTTP(소켓 클라이언트, libcurl 없음)
   bool call(const std::string & method, const std::string & path, const json & body, json & out)
   {
-    CURL * curl = curl_easy_init();
-    if (!curl) {return false;}
-    std::string resp;
     const std::string payload = body.is_null() ? std::string() : body.dump();
-    const std::string full = url_ + path;
-    struct curl_slist * headers = curl_slist_append(nullptr, "Content-Type: application/json");
-    curl_easy_setopt(curl, CURLOPT_URL, full.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    if (method == "POST") {
-      curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
-      curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(payload.size()));
+    factrio_http::Response r;
+    try {
+      r = factrio_http::request(url_, method, path, payload, static_cast<double>(timeout_s_));
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR(get_logger(), "brain %s%s: %s", url_.c_str(), path.c_str(), e.what());
+      return false;
     }
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeout_s_));
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
-    const CURLcode rc = curl_easy_perform(curl);
-    long status = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-    if (rc != CURLE_OK || status != 200) {
-      RCLCPP_ERROR(get_logger(), "brain %s: %s HTTP %ld %s", full.c_str(), curl_easy_strerror(rc), status, resp.substr(0, 160).c_str());
+    if (r.status != 200) {
+      RCLCPP_ERROR(get_logger(), "brain %s%s: HTTP %d %s", url_.c_str(), path.c_str(), r.status, r.body.substr(0, 160).c_str());
       return false;
     }
     try {
-      out = json::parse(resp);
+      out = json::parse(r.body);
     } catch (const std::exception & e) {
-      RCLCPP_ERROR(get_logger(), "brain %s: bad json: %s", full.c_str(), e.what());
+      RCLCPP_ERROR(get_logger(), "brain %s%s: bad json: %s", url_.c_str(), path.c_str(), e.what());
       return false;
     }
     return true;
@@ -184,6 +165,10 @@ private:
         }
         std::vector<std::string> kinds;
         for (const auto & k : d.value("kinds", json::array())) {kinds.push_back(k.get<std::string>());}
+        if (d.value("continuous", false) || d.value("record_bag", false)) {
+          RCLCPP_WARN(get_logger(), "continuous=%d record_bag=%d: recycling_mission_node does not support these; use brain_mission_node",
+            d.value("continuous", false) ? 1 : 0, d.value("record_bag", false) ? 1 : 0);
+        }
         {
           std::lock_guard<std::mutex> lock(mu_);
           if (running_) {
