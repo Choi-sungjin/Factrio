@@ -2279,7 +2279,7 @@ class FreeRobot(Node):
         presets = {
             'stow': [0.0, -1.40, 1.10, 0.30],
             'carry': [0.0, -0.747, 0.648, 0.099],
-            'look_down': [0.0, -0.60, 0.10, 1.40],
+            'look_down': [0.0, -0.50, -0.10, 1.15],
         }
         if preset is not None:
             if preset not in presets:
