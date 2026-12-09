@@ -145,13 +145,27 @@ TOOLS = [
     },
     {
         'name': 'scan_panorama',
-        'description': 'Sweep wrist camera across surrounding angles (default [+2.2, +1.1, 0.0, -1.1, -2.2] rad) without moving the base, stitch a labeled panorama JPEG, and optionally return to stow.',
+        'description': 'Dual-tier continuous 360-deg panorama (44.5-deg 8 shots at 0.40 rad/s: UPPER far arena/bins + LOWER near floor around robot) without moving the base.',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'angles': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 9},
+                'angles': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 16},
                 'stow_after': {'type': 'boolean'},
             },
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'inspect_bearing',
+        'description': 'Aim motor 1 (joint1) directly at yaw_deg from the panorama and capture crisp stationary 640x480 FAR + NEAR (body-sweep) shots while updating Nav2 TrashMarkLayer costmap and AprilTag bin memory.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'yaw_deg': {'type': 'number', 'minimum': -158, 'maximum': 158},
+                'include_near': {'type': 'boolean', 'description': 'Default true: also tilt down to sweep close near-body floor so nearby items are never missed.'},
+                'stow_after': {'type': 'boolean'},
+            },
+            'required': ['yaw_deg'],
             'additionalProperties': False,
         },
     },

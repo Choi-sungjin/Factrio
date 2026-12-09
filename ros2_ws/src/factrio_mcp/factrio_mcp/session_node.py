@@ -2867,6 +2867,81 @@ class FreeRobot(Node):
             },
         }
 
+    def inspect_bearing(self, yaw_deg: float, include_near: bool = True, stow_after: bool = False):
+        """Aim motor 1 (joint1) directly at yaw_deg and take crisp stationary 640x480 FAR + NEAR (body-sweep) shots,
+        updating Nav2 TrashMarkLayer costmap and AprilTag bin memory on both views."""
+        if not self.arm_client.wait_for_server(timeout_sec=10.0):
+            return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
+        j1 = max(-2.75, min(2.75, math.radians(float(yaw_deg))))
+        cur_grip = self.joint_summary().get('gripper')
+        if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
+            self._send_gripper(0.0185, duration=0.40)
+
+        poses = [('wrist_focus_far', (-0.50, -0.10, 0.42))]
+        if include_near:
+            # Close body-sweep pose (gpt-action-policy kPoseLookRad) so items right next to the robot are never missed
+            poses.append(('wrist_focus_near', (-0.9173, 0.5952, 0.9403)))
+
+        images = []
+        costmap_added = 0
+        all_tags = []
+        for cam_label, (j2_p, j3_p, j4_p) in poses:
+            ok_m, det_m = self._send_smooth_arm([j1, j2_p, j3_p, j4_p], duration=1.25 if cam_label.endswith('far') else 0.95)
+            if not ok_m:
+                return {'ok': False, 'message': f'inspect_bearing arm move failed ({cam_label}): {det_m}'}
+            if not self.sim_time:
+                t_arr = time.monotonic()
+                prev_q = None
+                still_hits = 0
+                target_q = (j1, j2_p, j3_p, j4_p)
+                while time.monotonic() - t_arr < 2.2:
+                    with self.lock:
+                        cur_q = [self.joints.get(n) for n in ARM_JOINTS]
+                    if all(v is not None for v in cur_q):
+                        cur_q = [float(v) for v in cur_q]
+                        if all(abs(cur_q[k] - target_q[k]) <= 0.0873 for k in range(4)):
+                            if prev_q is not None and all(abs(cur_q[k] - prev_q[k]) < 0.002 for k in range(4)):
+                                still_hits += 1
+                                if still_hits >= 3:
+                                    break
+                            else:
+                                still_hits = 0
+                        prev_q = cur_q
+                    time.sleep(0.06)
+                time.sleep(0.55)
+            else:
+                time.sleep(0.20)
+            with self.lock:
+                rgb_msg = self.cams['wrist']['rgb']
+                dep_msg = self.cams['wrist']['depth']
+                info_msg = self.cams['wrist']['rgb_info']
+                dep_info = self.cams['wrist']['depth_info'] or info_msg
+            if rgb_msg is None:
+                continue
+            rgb = decode_rgb(rgb_msg)
+            tags = self._get_tags('wrist', rgb, info_msg)
+            self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
+            costmap_added += int(self._auto_scan_depth_to_costmap(dep_msg, dep_info))
+            all_tags.extend(tags)
+            images.append({'camera': cam_label, 'jpeg': encode_jpeg_b64(rgb, quality=88)})
+
+        if stow_after:
+            self._send_smooth_arm([0.0, -1.31, 1.05, 0.26], duration=0.90)
+            time.sleep(0.10)
+        return {
+            'ok': True,
+            'message': f'inspected bearing {math.degrees(j1):+.1f} deg (far+near={include_near}, costmap_added={costmap_added}, total_marks={len(self.trash_registry)})',
+            'images': images,
+            'state': {
+                'pose_map': self.lookup_pose('map'),
+                'pose_odom': self.lookup_pose('odom'),
+                'joints': self.joint_summary(),
+                'tags': all_tags,
+                'known_bins': self._known_bins_summary(),
+                'trash_registry': list(self.trash_registry),
+            },
+        }
+
     def _find_live_tag(self, tag_id: int, cameras=('pi',)):
         """Return live detection dict for tag_id using fixed 3rd-floor pi camera (avoids wrist camera occlusion during bin drop)."""
         with self.lock:
@@ -3377,6 +3452,12 @@ class FreeRobot(Node):
                                  float(req.get('pregrasp_back', 0.06)), float(req.get('lift_z', 0.10)))
         if op == 'scan_panorama':
             return self.scan_panorama(req.get('angles'), bool(req.get('stow_after', True)))
+        if op == 'inspect_bearing':
+            return self.inspect_bearing(
+                float(req['yaw_deg']),
+                bool(req.get('include_near', True)),
+                bool(req.get('stow_after', False)),
+            )
         if op == 'stop':
             return self.stop()
         return {'ok': False, 'message': f'unknown op {op}'}
