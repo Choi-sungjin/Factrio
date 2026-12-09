@@ -1,0 +1,82 @@
+# 자기 몸 라이다 필터(laser_filters scan_to_scan_filter_chain): /scan → /scan_filtered
+# LaserScanBoxFilter는 상자 안 점을 지운다(invert: false). box_frame 기준이라 팔 링크 상자는 TF 따라 같이 움직인다.
+# 치수: 팔 링크 상자는 factrio_description(use_sim) 충돌 형상을 링크 프레임에서 잰 값 + 여유 2 cm, 차체 상자는 footprint 그대로.
+#   base_link 차체 x -0.197~0.069, |y| 0.133, 바퀴 |y| 0.153, 앞 카메라 브래킷(실물) x 0.07~0.16·|y| 0.075 → 아래 body 상자
+#   라이다 빔 높이 0.132 m에 걸리는 것: link1(z 0.091~0.131), link2(z 0.127~0.179). link3은 HOME 자세에서 z 0.158부터(빔 바로 위).
+scan_self_filter:
+  ros__parameters:
+    # 차체: footprint(앞 모서리를 깎은 육각형) 안쪽에 들어가는 계단 상자 셋. 직사각형 하나로 잡으면 깎인 모서리 밖
+    # (footprint 밖) 점까지 지워 collision_monitor 회전·느린 전진 Stop 영역의 앞 모서리가 안 보였다(QA에서 찾음).
+    # footprint 안쪽 점은 로봇 자신이거나 이미 부딪힌 것이다.
+    filter1:
+      name: body_rear          # x −0.205~0.075, |y| 0.155
+      type: laser_filters/LaserScanBoxFilter
+      params:
+        box_frame: base_link
+        min_x: -0.205
+        max_x: 0.075
+        min_y: -0.155
+        max_y: 0.155
+        min_z: -0.05
+        max_z: 0.45
+        invert: false
+    filter2:
+      name: body_mid           # x 0.075~0.1275, |y| 0.125(깎인 모서리 선이 x 0.1275에서 0.125)
+      type: laser_filters/LaserScanBoxFilter
+      params:
+        box_frame: base_link
+        min_x: 0.075
+        max_x: 0.1275
+        min_y: -0.125
+        max_y: 0.125
+        min_z: -0.05
+        max_z: 0.45
+        invert: false
+    filter3:
+      name: body_front         # x 0.1275~0.18, |y| 0.095(앞판·카메라 브래킷)
+      type: laser_filters/LaserScanBoxFilter
+      params:
+        box_frame: base_link
+        min_x: 0.1275
+        max_x: 0.18
+        min_y: -0.095
+        max_y: 0.095
+        min_z: -0.05
+        max_z: 0.45
+        invert: false
+    filter4:
+      name: link1
+      type: laser_filters/LaserScanBoxFilter
+      params:
+        box_frame: link1
+        min_x: -0.045
+        max_x: 0.045
+        min_y: -0.035
+        max_y: 0.035
+        min_z: -0.03
+        max_z: 0.07
+        invert: false
+    filter5:
+      name: link2
+      type: laser_filters/LaserScanBoxFilter
+      params:
+        box_frame: link2
+        min_x: -0.035
+        max_x: 0.035
+        min_y: -0.04
+        max_y: 0.045
+        min_z: -0.01
+        max_z: 0.10
+        invert: false
+    filter6:
+      name: link3
+      type: laser_filters/LaserScanBoxFilter
+      params:
+        box_frame: link3
+        min_x: -0.035
+        max_x: 0.06
+        min_y: -0.045
+        max_y: 0.045
+        min_z: -0.025
+        max_z: 0.165
+        invert: false
