@@ -3375,6 +3375,7 @@ class FreeRobot(Node):
         grip_lead_s: float = -0.045,
         dxl_vel_unit: float | None = None,
         dxl_acc_unit: float | None = None,
+        release_arm_deg: float = 89.0,
     ):
         """Parabolic overhead whip throw (feat/throw-parabolic-v3) with AI-computed parameters & Pi-synced gripper release."""
         if not self.arm_client.wait_for_server(timeout_sec=5.0) or not self.gripper_client.wait_for_server(timeout_sec=5.0):
@@ -3428,7 +3429,7 @@ class FreeRobot(Node):
             best_abs_deg = 1e9
             prev_arm_deg = None
             prev_t = None
-            target_arm_deg = 89.0
+            target_arm_deg = max(45.0, min(115.0, float(release_arm_deg)))
             while t_sim <= max(0.65, t_swing + 0.35):
                 sf = min(1.0, t_sim / t_swing)
                 us, ud = _whip_interp(sf, whip_exp, whip_delay)
@@ -3664,9 +3665,10 @@ class FreeRobot(Node):
                 whip_exp=float(req.get('whip_exp', 1.25)),
                 whip_delay=float(req.get('whip_delay', 0.10)),
                 release_ratio=req.get('release_ratio'),
-                grip_lead_s=float(req.get('grip_lead_s', 0.045)),
+                grip_lead_s=float(req.get('grip_lead_s', -0.045)),
                 dxl_vel_unit=req.get('dxl_vel_unit'),
                 dxl_acc_unit=req.get('dxl_acc_unit'),
+                release_arm_deg=float(req.get('release_arm_deg', 89.0)),
             )
         if op == 'move_base':
             return self.move_base(
