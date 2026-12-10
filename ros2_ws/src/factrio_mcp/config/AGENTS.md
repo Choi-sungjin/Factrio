@@ -15,9 +15,11 @@
 - **여유 있는 방향으로 접근·회전:** 벽·코너로 파고들지 말고 항상 `scan_m`에서 열린 공간 쪽으로 회전·접근합니다.
 - **주행:** 장거리 이동은 `navigate_to`, 근접 미세 이동만 `move_base`/`move_robot`(`speed=0.08..0.16`, `rot_speed=0.45..0.65`). Nav2 정체 시 열린 공간으로 `15~20 cm` 짧게 탈출 후 재시도.
 
-## 3. 파지 원칙 (`approach_and_grasp` 우선!)
-1. **원샷 파지 `approach_and_grasp(x, y)` 우선 사용:** `map_xy`가 파악된 물체는 `navigate_to` + `look_down` + `grasp_at`을 나눠 부르지 말고 **`approach_and_grasp(x, y)` 1회 호출**로 열린 쪽 접근 → `look_down` → 자동 탐지 → 파지까지 한 번에 수행합니다.
-2. **예외(투명 페트병·가로 >68 mm) 시에만 수동 보조:** `approach_and_grasp`가 `look_down` 영상과 함께 폴백 반환하면, 투명 병은 `measure_pixel` → `grasp_at`, 폭 `> 68 mm`는 닫힌 그리퍼로 한쪽 끝을 살짝 밀어 회전 후 `grasp_at`으로 잡습니다(정면 고집 금지, `joint1 ±152°` 어느 방향이든 가능; 누운 물체 `z=0.032, pitch=0.95`, 서 있는 병·캔 `z=0.085, pitch=0.30`).
+## 3. 원샷 배치 실행 (`run_batch` 최우선!)
+- **확실한 구간은 `run_batch(steps=[...])`로 1턴에 묶어 실행:** 물체 위치(`map_xy`)와 수거함(`known_bins`)이 파악됐으면 매 동작마다 턴을 끊지 말고 **`run_batch`** 로 1턴에 연속 실행합니다(중간 실패 시 즉시 중단하고 실패 시점 영상을 반환하므로 안전):
+  - 예: `run_batch(steps=[{"op":"approach_and_grasp","args":{"x":...,"y":...}}, {"op":"navigate_to","args":{"x":bin_ax,"y":bin_ay,"yaw":bin_yaw}}, {"op":"drop_in_bin","args":{"tag_id":30,"auto_navigate":false}}])`
+  - 마지막 3번째 물체 투하 후 원점 복귀 + `stop`도 `run_batch`에 묶어 1턴에 끝낼 수 있습니다.
+- **예외(투명 페트병·가로 >68 mm) 시에만 수동 보조:** `approach_and_grasp`가 `look_down` 영상과 함께 폴백 반환하면, 투명 병은 `measure_pixel` → `grasp_at`, 폭 `> 68 mm`는 닫힌 그리퍼로 한쪽 끝을 살짝 밀어 회전 후 `grasp_at`으로 잡습니다(정면 고집 금지, `joint1 ±152°` 어느 방향이든 가능; 누운 물체 `z=0.032, pitch=0.95`, 서 있는 병·캔 `z=0.085, pitch=0.30`).
 
 ## 4. 수거함 투하 (`drop_in_bin`)
 - `known_bins`의 `approach_map` 또는 수거함 `≤ 0.48 m` 도착 → Pi 태그 재탐색 없이 바로 **`drop_in_bin(tag_id, auto_navigate=false, backup_dist=0.24)`** 1회 호출.

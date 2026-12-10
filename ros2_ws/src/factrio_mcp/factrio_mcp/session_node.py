@@ -3600,6 +3600,38 @@ class FreeRobot(Node):
         gp = float(rec.get('pitch', 0.95))
         return self.grasp_at(gx, gy, gz, pitch=gp)
 
+    def run_batch(self, steps: list):
+        """Execute a sequence of up to 8 tool steps in a single LLM turn; stops immediately on first ok=False.
+        Returns ONLY the final/failing step's images + state plus a compact batch_log."""
+        if not isinstance(steps, list) or not steps:
+            return {'ok': False, 'message': 'run_batch requires a non-empty steps list', 'images': [], 'state': {}}
+        steps = steps[:8]
+        batch_log = []
+        last_res = {'ok': True, 'message': 'empty', 'images': [], 'state': {}}
+        all_ok = True
+        for idx, st in enumerate(steps, 1):
+            if not isinstance(st, dict) or not st.get('op'):
+                all_ok = False
+                batch_log.append(f'{idx}. invalid_step')
+                break
+            op = str(st['op'])
+            if op == 'run_batch':
+                all_ok = False
+                batch_log.append(f'{idx}. nested_run_batch_forbidden')
+                break
+            args = st.get('args') if isinstance(st.get('args'), dict) else {k: v for k, v in st.items() if k != 'op'}
+            req = {'op': op, **args}
+            last_res = self.handle(req)
+            ok = bool(last_res.get('ok', False))
+            msg = str(last_res.get('message', ''))[:120]
+            batch_log.append(f'{idx}. {op}: {"OK" if ok else "FAIL"} ({msg})')
+            if not ok:
+                all_ok = False
+                break
+        last_res['ok'] = all_ok
+        last_res['message'] = f'run_batch({len(batch_log)}/{len(steps)}): ' + ' | '.join(batch_log)
+        return last_res
+
     def toss_item(
         self,
         q1_aim: float = 0.0,
@@ -3907,6 +3939,8 @@ class FreeRobot(Node):
                 yaw=req.get('yaw'),
                 standoff_m=float(req.get('standoff_m', 0.26)),
             )
+        if op == 'run_batch':
+            return self.run_batch(steps=req.get('steps') or [])
         if op == 'toss_item':
             return self.toss_item(
                 q1_aim=float(req.get('q1_aim', req.get('yaw', 0.0))),

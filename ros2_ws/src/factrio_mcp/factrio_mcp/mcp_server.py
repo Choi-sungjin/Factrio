@@ -224,6 +224,30 @@ TOOLS = [
         },
     },
     {
+        'name': 'run_batch',
+        'description': 'Run up to 8 tool steps sequentially in 1 LLM turn (e.g. approach_and_grasp -> navigate_to bin -> drop_in_bin). Stops immediately on first failure and returns only the final/failing step images + state.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'steps': {
+                    'type': 'array',
+                    'minItems': 1,
+                    'maxItems': 8,
+                    'items': {
+                        'type': 'object',
+                        'properties': {
+                            'op': {'type': 'string'},
+                            'args': {'type': 'object'},
+                        },
+                        'required': ['op'],
+                    },
+                },
+            },
+            'required': ['steps'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'stop',
         'description': 'Stop Nav2 and wheels immediately.',
         'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
