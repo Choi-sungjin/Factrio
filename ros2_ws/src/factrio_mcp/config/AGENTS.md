@@ -42,4 +42,4 @@
 ## 5. Carrying, Bin Disposal & Finish
 - **Carry Pose:** While holding an item, NEVER call `move_arm(preset='stow')` — keep the high `carry` pose from `grasp_at` so the held item stays above the LiDAR plane (`z=13.8 cm`).
 - **Drop (`drop_in_bin`):** Navigate to `known_bins[tag_id].approach_map` (or `<= 0.41 m` from the bin) and call `drop_in_bin(tag_id, auto_navigate=false, backup_dist=0.24)` directly without Pi tag re-search. It drops over the bin opening, captures `wrist_drop_verify`, verifies the rear floor via `look_back`, backs up safely, and stows.
-- **Finish:** Once all 3 items are confirmed dropped, call `finish_mission()` to return to the start pose in `stow` and stop.
+- **Finish:** Once all 3 items are confirmed dropped, call `finish_mission()` to return to the start pose in `stow` and stop. If `finish_mission()` stalls near a bin/corner and backup is blocked, do NOT give up with `stop()` immediately—rotate in place toward the widest open LiDAR direction (`scan_m`), drive `15–20 cm` into open space, then retry `finish_mission()`.
