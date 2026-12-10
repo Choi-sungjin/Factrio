@@ -1778,8 +1778,8 @@ class FreeRobot(Node):
                 age = round(max(0.0, now_m - snap[cam]['rgb_rx']), 2)
                 st = round(now_w - age, 3)
                 if include_images and cam == attach_cam:
-                    small = cv2.resize(rgb, (192, 144), interpolation=cv2.INTER_AREA)
-                    images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=68), 'stamp': st, 'age_s': age})
+                    small = cv2.resize(rgb, (384, 288), interpolation=cv2.INTER_AREA)
+                    images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=78), 'stamp': st, 'age_s': age})
             else:
                 tags[cam] = []
         # Ultra-compact state JSON (drop empty lists/dicts to cut repeated text tokens)
@@ -3552,9 +3552,9 @@ class FreeRobot(Node):
         if w_msg is not None:
             try:
                 w_rgb = decode_rgb(w_msg)
-                w_small = cv2.resize(w_rgb, (192, 144), interpolation=cv2.INTER_AREA)
+                w_small = cv2.resize(w_rgb, (384, 288), interpolation=cv2.INTER_AREA)
                 w_age = round(max(0.0, time.monotonic() - w_rx), 2)
-                wrist_verify_img = {'camera': 'wrist_drop_verify', 'jpeg': encode_jpeg_b64(w_small, quality=68), 'stamp': round(time.time() - w_age, 3), 'age_s': w_age}
+                wrist_verify_img = {'camera': 'wrist_drop_verify', 'jpeg': encode_jpeg_b64(w_small, quality=78), 'stamp': round(time.time() - w_age, 3), 'age_s': w_age}
             except Exception:
                 pass
         # Automatic look_back D435 floor-depth check so backup NEVER runs over low floor items behind the robot

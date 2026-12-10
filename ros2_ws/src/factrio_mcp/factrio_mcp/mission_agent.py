@@ -190,7 +190,7 @@ def main() -> int:
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
     ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '1')), help='Max recent images to keep in history (default 1 = latest only)')
     ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '24')), help='Safety cap for tool turns before compaction (normal reset happens on drop_in_bin OK)')
-    ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'low'), choices=['low', 'high', 'auto'])
+    ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'high'), choices=['low', 'high', 'auto'])
     ap.add_argument('--max-turns', type=int, default=100)
     ap.add_argument('--prompt', default='', help='Optional initial prompt (empty = interactive REPL)')
     ap.add_argument('--once', action='store_true', help='Exit after completing the initial prompt (non-interactive)')
