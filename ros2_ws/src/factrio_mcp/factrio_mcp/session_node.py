@@ -1873,9 +1873,18 @@ class FreeRobot(Node):
         except Exception:
             pass
 
-        out = self._sample_depth_point(depth, info_msg, tf_base, tf_map, float(u), float(v))
+        def _norm_uv(uu: float, vv: float) -> tuple[float, float]:
+            if uu > 1.0 or vv > 1.0:
+                w_ref = 384.0 if (uu <= 384.0 and vv <= 288.0) else float(depth.shape[1])
+                h_ref = 288.0 if (uu <= 384.0 and vv <= 288.0) else float(depth.shape[0])
+                uu = max(0.0, min(1.0, uu / max(1.0, w_ref)))
+                vv = max(0.0, min(1.0, vv / max(1.0, h_ref)))
+            return uu, vv
+
+        u_n, v_n = _norm_uv(float(u), float(v))
+        out = self._sample_depth_point(depth, info_msg, tf_base, tf_map, u_n, v_n)
         if out is None:
-            return {'ok': False, 'message': f'no valid depth around ({u:.3f}, {v:.3f}) — object may be closer than D435 min depth (0.18m) or transparent; use move_arm(preset="look_down") or back up 0.10m and re-measure on opaque cap/label'}
+            return {'ok': False, 'message': f'no valid depth around ({u_n:.3f}, {v_n:.3f}) — object may be closer than D435 min depth (0.18m) or transparent; use move_arm(preset="look_down") or back up 0.10m and re-measure on opaque cap/label'}
         if tf_base_err is not None:
             out[f'point_{BASE_FRAME}_error'] = tf_base_err
 
@@ -1888,7 +1897,7 @@ class FreeRobot(Node):
             for item in points[:6]:
                 if not isinstance(item, dict) or 'u' not in item or 'v' not in item:
                     continue
-                pu, pv = float(item['u']), float(item['v'])
+                pu, pv = _norm_uv(float(item['u']), float(item['v']))
                 sp = self._sample_depth_point(depth, info_msg, tf_base, tf_map, pu, pv)
                 if sp is not None:
                     pts_out.append(sp)
@@ -3439,6 +3448,11 @@ class FreeRobot(Node):
             costmap_added += int(self._auto_scan_depth_to_costmap(dep_msg, dep_info))
             all_tags.extend(tags)
             images.append({'camera': cam_label, 'jpeg': encode_jpeg_b64(rgb, quality=88)})
+            if dep_msg is not None and (cam_label == 'wrist_focus_near' or not include_near):
+                try:
+                    images.append({'camera': f'{cam_label}_depth', 'jpeg': colorize_depth_b64(dep_msg, width=384, height=288)})
+                except Exception:
+                    pass
 
         if stow_after:
             self._send_smooth_arm([0.0, -1.31, 1.05, 0.26], duration=0.90)
