@@ -6,7 +6,7 @@
 - **Kinematics & Limits:**
   - Chassis: `285 x 310 mm` (front bumper `+0.095 m`, rear `-0.200 m`).
   - Arm shoulder origin: `BASE_X = -0.080 m` in `base_footprint`, `joint1 in [-3.14, +2.82] rad` (`+-152 deg` safe working range), max arm reach `r_arm <= 0.275 m`.
-  - Gripper: max opening `68 mm` (`0.0185 m` open, `-0.0084 m` closed, measured `> -0.0050 m` indicates a successful grasp).
+  - Gripper: max opening `68 mm` (`0.0185 m` open, `-0.0084 m` closed, measured `> -0.0070 m` indicates a successful grasp).
 - **Cameras:**
   - `wrist` (D435 on wrist): provides RGB + aligned TURBO colormap `wrist_depth` (`0.15 m` blue -> `0.90 m` red, black = invalid/no depth). `measure_pixel` samples raw `640x480` depth.
   - `pi` (3rd-floor fixed front RGB): used during driving and carrying.
@@ -37,7 +37,7 @@
     - **Can:** aim at body center `+1.5 cm` inward from the camera-facing surface (`z=0.032, pitch=0.95` lying; `z=0.085, pitch=0.30` upright).
     - **Paper carton:** grasp across its narrow width (`z=0.032, pitch=0.95..1.05`).
   - Call `grasp_at(x, y, z, pitch)` directly without rotating the wheels (`joint1` reaches `+-152 deg` up to `r_arm <= 0.275 m`).
-- **Wide (>68 mm) Sideways Objects:** If an object is wider than `68 mm` across the jaw, prefer pivoting it in place with a one-shot `nudge_object(x, y)` rather than spinning/detouring the base, then re-measure and grasp.
+- **Wide (>68 mm) Sideways Objects — Reposition Base First:** Because the 4-DOF arm has no wrist roll, the jaws always open perpendicular to the arm ray. If a lying object's long axis is across the jaws (`> 68 mm`) and there is open floor space around it (`scan_m` / map clear), **reposition the robot base (`navigate_to` / `approach_and_grasp`) ~90 deg around the object to stand along its long axis (`~0.24 m` from center)** so the arm ray aligns with the long axis and the jaws close cleanly across the narrow waist. Only use `nudge_object(x, y)` (at most 1 attempt) as a fallback when the object is trapped against a wall/pillar/bin with no room to approach along its long axis (never repeatedly nudge round PET bottles or cans in open space).
 
 ## 5. Carrying, Bin Disposal & Finish
 - **Carry Pose:** While holding an item, NEVER call `move_arm(preset='stow')` — keep the high `carry` pose from `grasp_at` so the held item stays above the LiDAR plane (`z=13.8 cm`).

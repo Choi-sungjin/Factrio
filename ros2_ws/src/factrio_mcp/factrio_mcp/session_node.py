@@ -3060,15 +3060,17 @@ class FreeRobot(Node):
             return res
         # Smooth, firm grip close (0.65s) so lightweight bottles/cans are not kicked out
         _, measured = self._send_gripper(-0.0084, duration=0.65)
-        min_jaw = -0.0050
+        # Empty closed gripper reads ~-0.0083..-0.0085m; -0.0070m (~2.8mm) catches true empty closes
+        # without falsely dropping thin/crushed paper cartons or PET bottles (~4-6mm).
+        min_jaw = -0.0070
         grasped = measured is not None and measured > min_jaw
         if grasped:
             if q_lift is not None:
-                self._send_smooth_arm(q_lift, duration=0.45)
+                self._send_smooth_arm(q_lift, duration=0.65)
             # High Carry Tuck above LiDAR plane (base_scan z=0.138m) and Pi camera (z=0.081m)
             q_tuck, _ = solve_arm_auto_pitch(0.10, 0.0, 0.30, 0.0)
             if q_tuck is not None:
-                self._send_smooth_arm(q_tuck, duration=0.50)
+                self._send_smooth_arm(q_tuck, duration=0.75)
             post_jaw = self.joint_summary()['gripper']
             if post_jaw is not None and post_jaw <= min_jaw:
                 grasped = False
