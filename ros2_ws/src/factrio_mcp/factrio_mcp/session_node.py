@@ -880,6 +880,8 @@ class FreeRobot(Node):
             entry['pose_type'] = str(pose_type)
         self.item_memory[lbl] = entry
         self._save_item_memory()
+        self._publish_mission_markers()
+        self._publish_trash_targets()
 
     def _mark_item_picked_near_map(self, mx: float, my: float, radius: float = 0.30):
         best_k = None
@@ -894,6 +896,8 @@ class FreeRobot(Node):
         if best_k is not None:
             self.item_memory[best_k]['status'] = 'picked'
             self._save_item_memory()
+            self._publish_mission_markers()
+            self._publish_trash_targets()
 
     def _known_items_summary(self):
         return {k: dict(v) for k, v in sorted(self.item_memory.items())}
@@ -1514,6 +1518,25 @@ class FreeRobot(Node):
             item.n_pts = int(t['n_pts'])
             item.range_m = float(t['range_m'])
             item.seen_in = ['measure_pixel']
+            msg.targets.append(item)
+        # Also publish pending AI-labeled known_items (e.g. transparent PET) so Nav2 TrashMarkLayer avoids running them over!
+        for idx, (kind, it) in enumerate(sorted(self.item_memory.items()), start=901):
+            if not isinstance(it, dict) or it.get('status') == 'picked' or 'map_xy' not in it:
+                continue
+            item = TrashTarget()
+            item.id = int(idx)
+            item.status = 'candidate'
+            item.position.x = float(it['map_xy'][0])
+            item.position.y = float(it['map_xy'][1])
+            item.position.z = 0.0
+            item.height_m = 0.08
+            item.length_m = 0.14
+            item.width_m = 0.10
+            item.yaw_rad = 0.0
+            item.n_obs = 2
+            item.n_pts = 40
+            item.range_m = float(it.get('obs_dist_m', 0.8))
+            item.seen_in = [f'known_item:{kind}']
             msg.targets.append(item)
         self.trash_pub.publish(msg)
 
