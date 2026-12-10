@@ -3547,6 +3547,59 @@ class FreeRobot(Node):
         )
         return res
 
+    def approach_and_grasp(self, x: float, y: float, yaw=None, standoff_m: float = 0.26):
+        """Composite 1-turn skill: navigate to open-side standoff near map (x,y) -> look_down -> detect visible_objects -> grasp_at.
+        Falls back cleanly to returning wrist RGB + visible_objects if item is transparent or sideways (>68mm)."""
+        tx, ty = float(x), float(y)
+        standoff = max(0.18, min(0.40, float(standoff_m)))
+        cur = self.lookup_pose('map')
+        if cur is None:
+            return {'ok': False, 'message': 'approach_and_grasp: map pose unavailable', 'images': [], 'state': {}}
+        dx0, dy0 = tx - cur['x'], ty - cur['y']
+        dist0 = math.hypot(dx0, dy0)
+        aim_yaw = float(yaw) if yaw is not None else math.atan2(dy0, dx0)
+        if dist0 > 0.38:
+            # Stage standoff_m before target along current open approach ray
+            ux, uy = dx0 / max(1e-6, dist0), dy0 / max(1e-6, dist0)
+            ax, ay = tx - ux * standoff, ty - uy * standoff
+            nav_res = self.navigate_to(ax, ay, yaw=aim_yaw, frame='map', timeout=25.0, precise=False)
+            cur2 = self.lookup_pose('map')
+            rem_now = math.hypot(tx - cur2['x'], ty - cur2['y']) if cur2 else 9.9
+            if not nav_res.get('ok') and rem_now > 0.55:
+                nav_res['message'] = f'approach_and_grasp aborted at navigate (rem={rem_now:.2f}m): ' + str(nav_res.get('message', ''))
+                return nav_res
+        else:
+            # Already close: turn smoothly to face item if needed
+            dyaw = math.atan2(math.sin(aim_yaw - cur['yaw_rad']), math.cos(aim_yaw - cur['yaw_rad']))
+            if abs(dyaw) > 0.18:
+                self._wheel_rotate(dyaw, speed=0.55, stop_dist=0.12, ignore_lidar=False)
+
+        # Tilt to look_down and scan visible_objects on fresh depth
+        self._send_smooth_arm([0.0, -0.50, -0.10, 1.15], duration=0.75)
+        self._wait_fresh_wrist(timeout=2.0, settle_s=0.30, require_wrist=True)
+        obs = self.observe(wait_sec=1.0)
+        vis = (obs.get('state') or {}).get('visible_objects') or []
+        cand = None
+        for o in vis:
+            if float(o.get('r_arm_m', 9.9)) <= 0.42:
+                cand = o
+                break
+        if cand is None:
+            obs['ok'] = False
+            obs['message'] = f'approach_and_grasp: reached ({tx:.2f},{ty:.2f}) in look_down, but no depth cluster in visible_objects (transparent PET?); use measure_pixel -> grasp_at.'
+            return obs
+        if not cand.get('jaw_fit_68mm', False):
+            obs['ok'] = False
+            obs['message'] = (
+                f'approach_and_grasp: reached ({tx:.2f},{ty:.2f}) in look_down, object waist={cand.get("waist_across_jaw_mm")}mm > 68mm '
+                f'(axis_off={cand.get("axis_off_arm_deg")}deg); push one end or align along long axis then grasp_at.'
+            )
+            return obs
+        rec = cand.get('recommended_grasp') or {}
+        gx, gy, gz = float(rec.get('x', 0.18)), float(rec.get('y', 0.0)), float(rec.get('z', 0.032))
+        gp = float(rec.get('pitch', 0.95))
+        return self.grasp_at(gx, gy, gz, pitch=gp)
+
     def toss_item(
         self,
         q1_aim: float = 0.0,
@@ -3846,6 +3899,13 @@ class FreeRobot(Node):
                 standoff_m=float(req.get('standoff_m', 0.39)),
                 auto_navigate=bool(req.get('auto_navigate', True)),
                 backup_dist=float(req.get('backup_dist', 0.24)),
+            )
+        if op == 'approach_and_grasp':
+            return self.approach_and_grasp(
+                x=float(req['x']),
+                y=float(req['y']),
+                yaw=req.get('yaw'),
+                standoff_m=float(req.get('standoff_m', 0.26)),
             )
         if op == 'toss_item':
             return self.toss_item(

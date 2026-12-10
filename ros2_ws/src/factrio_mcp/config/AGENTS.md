@@ -15,13 +15,11 @@
 - **여유 있는 방향으로 접근·회전:** 벽·코너로 파고들지 말고 항상 `scan_m`에서 열린 공간 쪽으로 회전·접근합니다.
 - **주행:** 장거리 이동은 `navigate_to`, 근접 미세 이동만 `move_base`/`move_robot`(`speed=0.08..0.16`, `rot_speed=0.45..0.65`). Nav2 정체 시 열린 공간으로 `15~20 cm` 짧게 탈출 후 재시도.
 
-## 3. 파지 원칙 (`grasp_at`)
-1. **어느 방향에서든 `joint1(±152°)`으로 바로 파지:** 정면 고집 금지. 어깨 기준 `r = hypot(x + 0.080, y) ≤ 0.275 m` (정면 `0.275 < r ≤ 0.365 m`는 `grasp_at`이 자동 전진 후 파지!).
-2. **`state.visible_objects` 우선 활용:** `look_down` 직후 `visible_objects`에 `in_grasp_range == true && jaw_fit_68mm == true`이면 `measure_pixel` 없이 바로 `grasp_at` 호출(투명 페트병 등 누락 시에만 `measure_pixel` 보조).
-3. **장축 정렬 & 높이:** 누운 물체는 장축과 그리퍼 평행(`|axis_off_arm_deg| ≤ 20°`, 폭 `≤ 68 mm`), `z = 0.032 m`, `pitch = 0.95 rad`(수직 하강). 서 있는 병·캔은 `z ≈ 0.080~0.095 m`, `pitch = 0.30 rad`(수평 진입). 폭 `> 68 mm`면 닫힌 그리퍼로 한쪽 끝을 살짝 밀어 회전 후 재파지.
+## 3. 파지 원칙 (`approach_and_grasp` 우선!)
+1. **원샷 파지 `approach_and_grasp(x, y)` 우선 사용:** `map_xy`가 파악된 물체는 `navigate_to` + `look_down` + `grasp_at`을 나눠 부르지 말고 **`approach_and_grasp(x, y)` 1회 호출**로 열린 쪽 접근 → `look_down` → 자동 탐지 → 파지까지 한 번에 수행합니다.
+2. **예외(투명 페트병·가로 >68 mm) 시에만 수동 보조:** `approach_and_grasp`가 `look_down` 영상과 함께 폴백 반환하면, 투명 병은 `measure_pixel` → `grasp_at`, 폭 `> 68 mm`는 닫힌 그리퍼로 한쪽 끝을 살짝 밀어 회전 후 `grasp_at`으로 잡습니다(정면 고집 금지, `joint1 ±152°` 어느 방향이든 가능; 누운 물체 `z=0.032, pitch=0.95`, 서 있는 병·캔 `z=0.085, pitch=0.30`).
 
-## 4. 수거함 투하 (`state.bin_disposal_mode`)
-- **`place_first` (기본):** `known_bins`의 `approach_map` 또는 수거함 `≤ 0.48 m` 도착 → Pi 태그 재탐색 없이 바로 **`drop_in_bin(tag_id, auto_navigate=false, backup_dist=0.24)`** 1회 호출.
+## 4. 수거함 투하 (`drop_in_bin`)
+- `known_bins`의 `approach_map` 또는 수거함 `≤ 0.48 m` 도착 → Pi 태그 재탐색 없이 바로 **`drop_in_bin(tag_id, auto_navigate=false, backup_dist=0.24)`** 1회 호출.
   - `drop_in_bin`이 `known_bins` 기준으로 팔만 수거함 위로 뻗어 투하 → **`wrist_drop_verify` 손목 카메라로 안착 확인** → `look_back` 바닥 depth 확인 후 안전 후진 + `stow`까지 한 번에 처리합니다.
-- **`throw_first`:** 터렛 거리 `0.38 ~ 0.65 m`, `|q1_aim| ≤ 2.65 rad` 안이면 `toss_item(q1_aim=atan2(y_bin, x_bin + 0.080))` 우선, 실패 시 `drop_in_bin` 폴백.
 - **완료:** 3종 분리수거 후 `stow` 상태로 시작 좌표 복귀 → `stop()`.

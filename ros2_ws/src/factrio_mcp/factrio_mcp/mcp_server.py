@@ -194,6 +194,21 @@ TOOLS = [
         },
     },
     {
+        'name': 'approach_and_grasp',
+        'description': 'One-shot composite skill: navigate to open-side standoff near map (x,y) -> look_down -> detect visible_objects -> grasp_at. Falls back with wrist RGB if transparent or sideways (>68mm).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'x': {'type': 'number'},
+                'y': {'type': 'number'},
+                'yaw': {'type': 'number', 'minimum': -3.15, 'maximum': 3.15},
+                'standoff_m': {'type': 'number', 'minimum': 0.18, 'maximum': 0.40},
+            },
+            'required': ['x', 'y'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'drop_in_bin',
         'description': 'One-shot bin drop for tag_id (30=can,31=pet,32=paper): drops directly from known_bins if <=0.48m, captures wrist_drop_verify, look_back floor check, backs up + stows.',
         'inputSchema': {
@@ -205,31 +220,6 @@ TOOLS = [
                 'backup_dist': {'type': 'number', 'minimum': 0.0, 'maximum': 0.35},
             },
             'required': ['tag_id'],
-            'additionalProperties': False,
-        },
-    },
-    {
-        'name': 'toss_item',
-        'description': 'Overhead whip throw at q1_aim = atan2(y_bin, x_bin + 0.080) (DXL 200/120, 89 deg zenith, grip_lead_s=+0.050s).',
-        'inputSchema': {
-            'type': 'object',
-            'properties': {
-                'q1_aim': {'type': 'number', 'minimum': -3.142, 'maximum': 2.82},
-                'q2_wind': {'type': 'number', 'minimum': -1.75, 'maximum': 0.0},
-                'q3_wind': {'type': 'number', 'minimum': -0.92, 'maximum': 0.5},
-                'q4_wind': {'type': 'number', 'minimum': -1.75, 'maximum': 0.5},
-                'q2_end': {'type': 'number', 'minimum': -0.2, 'maximum': 1.50},
-                'q3_end': {'type': 'number', 'minimum': -0.92, 'maximum': 0.8},
-                'q4_end': {'type': 'number', 'minimum': -0.5, 'maximum': 1.50},
-                't_swing': {'type': 'number', 'minimum': 0.16, 'maximum': 0.60},
-                'q2_release_rad': {'type': 'number', 'minimum': -1.50, 'maximum': 0.80},
-                'whip_exp': {'type': 'number', 'minimum': 0.80, 'maximum': 2.20},
-                'whip_delay': {'type': 'number', 'minimum': 0.0, 'maximum': 0.45},
-                'release_ratio': {'type': 'number', 'minimum': 0.10, 'maximum': 0.95},
-                'grip_lead_s': {'type': 'number', 'minimum': -0.25, 'maximum': 0.15},
-                'dxl_vel_unit': {'type': 'number', 'minimum': 50.0, 'maximum': 400.0},
-                'dxl_acc_unit': {'type': 'number', 'minimum': 15.0, 'maximum': 300.0},
-            },
             'additionalProperties': False,
         },
     },
