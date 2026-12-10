@@ -126,14 +126,15 @@ def _estimate_cost(model: str, service_tier: str, tot_in: int, tot_cached: int, 
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description='Direct OpenAI API autonomous runner for Astra')
+    ap = argparse.ArgumentParser(description='Direct OpenAI API interactive/autonomous runner for Astra')
     ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'))
     ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
     ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '2')))
     ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'low'), choices=['low', 'high', 'auto'])
     ap.add_argument('--max-turns', type=int, default=60)
-    ap.add_argument('--prompt', default=DEFAULT_MISSION_PROMPT)
+    ap.add_argument('--prompt', default='', help='Optional initial prompt (empty = interactive REPL)')
+    ap.add_argument('--once', action='store_true', help='Exit after completing the initial prompt (non-interactive)')
     args = ap.parse_args()
 
     api_key = _load_api_key()
@@ -150,27 +151,29 @@ def main() -> int:
         f'keep_images={args.keep_images} detail={args.image_detail} log={log_path}',
         flush=True,
     )
+    print('[astra_agent] 대화형 모드 준비 완료! (명령어: /mission 자동3종미션, /stop 긴급정지, /tokens 토큰확인, /reset 대화초기화, /quit 종료)', flush=True)
 
     # Notify Foxglove that direct Python agent started
     try:
         backend.call({
             'op': 'codex_log',
             'source': 'agent',
-            'msg': f'Direct Python Agent started ({args.model}/{args.reasoning}/{args.service_tier}, keep_img={args.keep_images})',
+            'msg': f'Direct Python Agent ready ({args.model}/{args.reasoning}/{args.service_tier}, keep_img={args.keep_images})',
             'tokens': {'turn': 0, 'model': args.model, 'total_tokens': 0, 'est_cost_usd': 0.0},
         })
     except Exception:
         pass
 
-    history: list[dict[str, Any]] = [
-        {'role': 'user', 'content': [{'type': 'input_text', 'text': args.prompt}]}
-    ]
-
+    history: list[dict[str, Any]] = []
     tot_in = tot_cached = tot_out = 0
+    turn = 0
     t_start = time.monotonic()
 
-    try:
-        for turn in range(1, args.max_turns + 1):
+    def _run_user_message(user_text: str):
+        nonlocal tot_in, tot_cached, tot_out, turn
+        history.append({'role': 'user', 'content': [{'type': 'input_text', 'text': user_text}]})
+        for _ in range(args.max_turns):
+            turn += 1
             active_imgs = _prune_old_images(history, keep_last_n=args.keep_images)
             t0 = time.monotonic()
             data = _call_responses_api(
@@ -229,7 +232,7 @@ def main() -> int:
             }
             print(
                 f'[T{turn:02d} | {dt_llm:.1f}s | in={u_in:,}(cch={u_cch:,}) out={u_out} | '
-                f'tot={tot_in+tot_out:,} (${est_cost:.3f}) | imgs={active_imgs}] {ai_msg[:140]}',
+                f'tot={tot_in+tot_out:,} (${est_cost:.3f}) | imgs={active_imgs}] {ai_msg}',
                 flush=True,
             )
             log_f.write(json.dumps({'turn': turn, 'tokens': tok_summary, 'ai': ai_msg, 'calls': [c['name'] for c in func_calls]}, ensure_ascii=False) + '\n')
@@ -247,7 +250,6 @@ def main() -> int:
                 pass
 
             if not func_calls:
-                print(f'[astra_agent] Mission finished in {turn} turns, {tot_in+tot_out:,} total tokens (~${est_cost:.3f}), {time.monotonic()-t_start:.1f}s.', flush=True)
                 break
 
             # Execute tool calls synchronously and feed back results + latest images
@@ -280,7 +282,6 @@ def main() -> int:
                     b64 = im.get('jpeg') or ''
                     if len(b64) > 50:
                         cam = im.get('camera', 'cam')
-                        # Keep panorama crisp ("auto"), use low-token detail for regular frames
                         det = 'auto' if 'panorama' in cam or fname == 'scan_panorama' else args.image_detail
                         pending_images.append((cam, b64, det))
 
@@ -295,6 +296,42 @@ def main() -> int:
                         'detail': det,
                     })
                 history.append({'role': 'user', 'content': img_content})
+
+    try:
+        if args.prompt:
+            _run_user_message(args.prompt)
+            if args.once:
+                return 0
+        while True:
+            try:
+                user_in = input('\nYou> ').strip()
+            except (EOFError, KeyboardInterrupt):
+                print('\n[astra_agent] 종료합니다.')
+                break
+            if not user_in:
+                continue
+            if user_in in ('/quit', '/exit', 'quit', 'exit'):
+                break
+            if user_in == '/stop':
+                print('  <- stop:', backend.call({'op': 'stop'}).get('message'))
+                continue
+            if user_in == '/reset':
+                history.clear()
+                print('[astra_agent] 대화 히스토리를 초기화했습니다 (누적 토큰 카운터는 유지).')
+                continue
+            if user_in == '/tokens':
+                est = _estimate_cost(args.model, args.service_tier, tot_in, tot_cached, tot_out)
+                print(f'[tokens] turns={turn} in={tot_in:,} (cached={tot_cached:,}) out={tot_out:,} total={tot_in+tot_out:,} est=${est:.4f}')
+                continue
+            if user_in == '/mission':
+                user_in = DEFAULT_MISSION_PROMPT
+            try:
+                _run_user_message(user_in)
+            except KeyboardInterrupt:
+                print('\n[astra_agent] 사용자 중단 — 로봇 정지 중...')
+                backend.call({'op': 'stop'})
+            except Exception as exc:
+                print(f'[astra_agent] ERROR: {exc}', flush=True)
     finally:
         log_f.close()
         backend.close()
