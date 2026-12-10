@@ -190,7 +190,7 @@ def main() -> int:
     ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'))
     ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
-    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '6')), help='Safety cap for images in history before 1-shot compaction (no per-turn prefix mutation)')
+    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '1')), help='Max recent images to keep in history (default 1 = latest only)')
     ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '24')), help='Safety cap for tool turns before compaction (normal reset happens on drop_in_bin OK)')
     ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'low'), choices=['low', 'high', 'auto'])
     ap.add_argument('--max-turns', type=int, default=100)
@@ -321,7 +321,7 @@ def main() -> int:
             turn += 1
             active_imgs = _count_active_images(history)
             if active_imgs > args.keep_images:
-                _prune_old_images(history, keep_last_n=max(1, args.keep_images // 2))
+                _prune_old_images(history, keep_last_n=args.keep_images)
                 active_imgs = _count_active_images(history)
             t0 = time.monotonic()
             data = _call_responses_api(
