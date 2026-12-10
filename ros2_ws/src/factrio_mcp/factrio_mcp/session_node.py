@@ -274,6 +274,21 @@ def decode_rgb(msg: Image) -> np.ndarray:
     raise RuntimeError(f'unsupported rgb encoding {msg.encoding}')
 
 
+def colorize_depth_b64(dep_msg: Image, width: int = 384, height: int = 288, d_min: float = 0.15, d_max: float = 0.90) -> str:
+    """Render aligned wrist depth (meters) as a TURBO colormap JPEG (black=invalid/no-depth) for AI 3D pose reasoning."""
+    dm = decode_depth_m(dep_msg)
+    valid = np.isfinite(dm) & (dm > 0.05) & (dm < 3.0)
+    norm = np.clip((dm - d_min) / max(1e-3, d_max - d_min), 0.0, 1.0)
+    u8 = (norm * 255.0).astype(np.uint8)
+    cm = cv2.applyColorMap(u8, cv2.COLORMAP_TURBO)
+    cm[~valid] = (0, 0, 0)
+    small = cv2.resize(cm, (width, height), interpolation=cv2.INTER_NEAREST)
+    cv2.rectangle(small, (0, 0), (width, 18), (0, 0, 0), -1)
+    cv2.putText(small, f'Depth {d_min:.2f}m(blue)->{d_max:.2f}m(red) | black=no depth', (6, 13),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.38, (235, 240, 245), 1, cv2.LINE_AA)
+    return encode_jpeg_b64(small, quality=75)
+
+
 def decode_depth_m(msg: Image) -> np.ndarray:
     enc = msg.encoding.lower()
     if enc in ('16uc1', 'mono16'):
@@ -1756,6 +1771,12 @@ class FreeRobot(Node):
                 if include_images and cam == attach_cam:
                     small = cv2.resize(rgb, (384, 288), interpolation=cv2.INTER_AREA)
                     images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=78), 'stamp': st, 'age_s': age})
+                    if cam == 'wrist' and snap['wrist']['depth'] is not None:
+                        try:
+                            dep_b64 = colorize_depth_b64(snap['wrist']['depth'], width=384, height=288)
+                            images.append({'camera': 'wrist_depth', 'jpeg': dep_b64, 'stamp': st, 'age_s': age})
+                        except Exception:
+                            pass
             else:
                 tags[cam] = []
         # Ultra-compact state JSON (drop empty lists/dicts to cut repeated text tokens)

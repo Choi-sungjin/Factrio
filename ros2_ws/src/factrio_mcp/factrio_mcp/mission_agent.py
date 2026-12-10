@@ -107,6 +107,15 @@ def _should_attach_images(fname: str, res: dict[str, Any], fargs: dict[str, Any]
     return True
 
 
+def _count_image_messages(history: list[dict[str, Any]]) -> int:
+    cnt = 0
+    for item in history:
+        content = item.get('content')
+        if isinstance(content, list) and any(isinstance(c, dict) and c.get('type') == 'input_image' for c in content):
+            cnt += 1
+    return cnt
+
+
 def _count_active_images(history: list[dict[str, Any]]) -> int:
     active = 0
     for item in history:
@@ -335,10 +344,9 @@ def main() -> int:
         history.append({'role': 'user', 'content': content})
         for _ in range(args.max_turns):
             turn += 1
-            active_imgs = _count_active_images(history)
-            if active_imgs > args.keep_images:
+            if _count_image_messages(history) > args.keep_images:
                 _prune_old_images(history, keep_last_n=args.keep_images)
-                active_imgs = _count_active_images(history)
+            active_imgs = _count_active_images(history)
             t0 = time.monotonic()
             data = _call_responses_api(
                 api_key=api_key,
