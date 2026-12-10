@@ -47,4 +47,8 @@
   3. **`auto`:** 거리·각도·물체 상태에 따라 AI 자율 선택.
 - **비충돌 & 바닥 카메라(`pi`/`wrist`) + LiDAR 융합 주행:** LiDAR(`z=0.138 m`)는 바닥과 낮은 물체를 못 보므로 `pi`/`wrist` 카메라 + 코스트맵을 반드시 함께 확인합니다. 운반 중에는 고상 자세(`carry`, `x=0.10, z=0.30, pitch=0.0`)를 유지하고 `pi` 카메라 + LiDAR(`scan_m`·`costmap`)만 신뢰합니다.
 - **실패 시 자력 복구 & 시작 자리 복귀:** 실패해도 재관측·재시도·3점 턴으로 자력 탈출합니다. 3종 분리수거 완료 후 `stow` 상태로 첫 `observe()`의 시작 좌표(`x_start, y_start, yaw_start`)에 복귀해 `stop()`하고 완료 보고합니다.
-- **속도 & 토큰 최적화 (`search_knowledge` 중복 조회 금지):** 이동 직후 프레임이 선명하면 습관적 추가 `observe()` 없이 바로 다음 행동으로 진행합니다. 이 `AGENTS.md`에 이미 명시된 기본 주행·파지·수거함 투하 절차는 **`search_knowledge` (RAG)를 습관적으로 호출하지 말고** 바로 행동하며, 예상치 못한 특수 오류 복구에만 최소한으로 사용합니다. 근접 `move_base`/`move_robot`은 `speed=0.08..0.16 m/s`, `rot_speed=0.45..0.65 rad/s`, 팔 이동은 `duration=0.55..0.80 s`를 사용합니다.
+- **속도 & 토큰 최적화 (`search_knowledge`·`inspect_bearing` 남발 금지):**
+  - 이동 직후 프레임이 선명하면 습관적 추가 `observe()` 없이 바로 다음 행동으로 진행합니다.
+  - `state.known_bins`와 `state.known_items`는 매 `observe()` 응답에 이미 포함되어 있으므로 **`search_knowledge` (RAG)로 통/물체 좌표를 재조회하지 마세요.** `AGENTS.md`에 이미 명시된 기본 주행·파지·투하 절차도 RAG 조회 금지(예상치 못한 특수 오류 복구 시에만 최소 사용).
+  - 파노라마에서 위치가 이미 명확한 물체는 `inspect_bearing`을 여러 번 반복하지 말고 바로 이동해 `look_down`(`state.visible_objects`)으로 1번에 확인·파지합니다.
+  - 근접 `move_base`/`move_robot`은 `speed=0.08..0.16 m/s`, `rot_speed=0.45..0.65 rad/s`, 팔 이동은 `duration=0.55..0.80 s`를 사용합니다.

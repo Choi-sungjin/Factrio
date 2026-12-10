@@ -2842,7 +2842,7 @@ class FreeRobot(Node):
             return res
         # Smooth, firm grip close (0.65s) so lightweight bottles/cans are not kicked out
         _, measured = self._send_gripper(-0.0084, duration=0.65)
-        min_jaw = -0.0065
+        min_jaw = -0.0050
         grasped = measured is not None and measured > min_jaw
         if grasped:
             if q_lift is not None:
@@ -3307,13 +3307,14 @@ class FreeRobot(Node):
                 self._wait_fresh_wrist(timeout=1.8, settle_s=0.40)
                 cur2 = self.lookup_pose('map')
                 rem_d = round(math.hypot(bx - cur2['x'], by - cur2['y']), 3) if cur2 else round(dist_m, 3)
-                res = self.observe(wait_sec=1.0)
-                res['ok'] = True
+                aligned_kb = (rem_d <= 0.45) and (abs(rem_d - standoff_m) <= 0.11)
+                res = self.observe(wait_sec=1.0, pi_only=True)
+                res['ok'] = aligned_kb
                 dyn_drop = self._compute_bin_drop_target_base(tag_id) or {
                     'x': 0.28, 'y': 0.0, 'z': 0.27, 'pitch': -0.10, 'source': 'default_front',
                 }
                 res['state']['bin_alignment'] = {
-                    'aligned': True,
+                    'aligned': aligned_kb,
                     'tag_id': tag_id,
                     'kind': TAG_KINDS[tag_id],
                     'source': 'known_bins_memory',
@@ -3325,7 +3326,10 @@ class FreeRobot(Node):
                         'note': 'Dynamic bin-center overhead drop target computed from this bin position (AprilTag back wall shifted 9.75 cm inward). Use move_arm(x, y, z, pitch) directly -> set_gripper(0.0192).',
                     },
                 }
-                res['message'] = f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned via known_bins (dist={rem_d}m) — ready to drop immediately without re-detecting tag'
+                if aligned_kb:
+                    res['message'] = f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned via known_bins (dist={rem_d}m) — ready to drop immediately without re-detecting tag'
+                else:
+                    res['message'] = f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): NOT aligned via known_bins (dist={rem_d}m > 0.45m reach limit; move closer before dropping)'
                 return res
             res = self.observe(wait_sec=1.0)
             res['ok'] = False
