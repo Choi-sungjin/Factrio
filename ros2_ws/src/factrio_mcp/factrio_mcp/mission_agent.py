@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Direct OpenAI Responses API autonomous mission runner for Astra robot.
+
+Replaces Codex CLI to eliminate:
+  - ~18k-token Codex CLI system prompt overhead
+  - O(N^2) image accumulation (sliding window keeps only last N turns' images)
+  - Wasted `wait` polling turns (direct synchronous MCP backend execution)
+Streams live reasoning, tool calls, and token telemetry to Foxglove (/astra/codex_log & /astra/codex_latest).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+import time
+from typing import Any
+
+import requests
+
+_PKG_PARENT = str(pathlib.Path(__file__).resolve().parents[1])
+if _PKG_PARENT not in sys.path:
+    sys.path.insert(0, _PKG_PARENT)
+
+from factrio_mcp.mcp_server import Backend, TOOLS
+
+API_URL = os.environ.get('OPENAI_BASE_URL', 'https://api.openai.com/v1').rstrip('/') + '/responses'
+DEFAULT_MISSION_PROMPT = (
+    '경기장 내 3종 재활용 쓰레기(캔=30, 페트병=31, 종이팩=32)를 모두 찾아 올바른 수거함에 분리수거한 뒤 '
+    '시작 좌표로 stow 상태 복귀 후 stop()으로 미션을 완료하세요. '
+    '먼저 observe()로 시작 좌표를 기록하고 scan_panorama(stow_after=true)로 전체를 스캔한 뒤 진행하세요.'
+)
+
+
+def _load_api_key() -> str:
+    key = os.environ.get('OPENAI_API_KEY', '').strip()
+    if key:
+        return key
+    auth_path = pathlib.Path.home() / '.codex' / 'auth.json'
+    if auth_path.exists():
+        data = json.loads(auth_path.read_text(encoding='utf-8'))
+        key = str(data.get('OPENAI_API_KEY') or '').strip()
+        if key:
+            return key
+    raise RuntimeError('OPENAI_API_KEY not found in env or ~/.codex/auth.json')
+
+
+def _build_responses_tools() -> list[dict[str, Any]]:
+    out = []
+    for t in TOOLS:
+        out.append({
+            'type': 'function',
+            'name': t['name'],
+            'description': t['description'],
+            'parameters': t['inputSchema'],
+        })
+    return out
+
+
+def _prune_old_images(history: list[dict[str, Any]], keep_last_n: int = 2) -> int:
+    """Keep input_image items only in the most recent `keep_last_n` user/tool-image messages;
+    replace older images with a compact 1-line placeholder to prevent O(N^2) vision token blowup."""
+    img_msg_indices = []
+    for idx, item in enumerate(history):
+        content = item.get('content')
+        if isinstance(content, list) and any(isinstance(c, dict) and c.get('type') == 'input_image' for c in content):
+            img_msg_indices.append(idx)
+    to_prune = set(img_msg_indices[:-keep_last_n]) if keep_last_n > 0 else set(img_msg_indices)
+    for idx in to_prune:
+        new_content = []
+        for c in history[idx]['content']:
+            if isinstance(c, dict) and c.get('type') == 'input_image':
+                new_content.append({'type': 'input_text', 'text': '[이전 이미지 생략됨]'})
+            else:
+                new_content.append(c)
+        history[idx]['content'] = new_content
+    active = 0
+    for item in history:
+        content = item.get('content')
+        if isinstance(content, list):
+            active += sum(1 for c in content if isinstance(c, dict) and c.get('type') == 'input_image')
+    return active
+
+
+def _call_responses_api(
+    api_key: str,
+    model: str,
+    reasoning_effort: str,
+    service_tier: str,
+    instructions: str,
+    tools: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        'model': model,
+        'instructions': instructions,
+        'tools': tools,
+        'input': history,
+        'store': False,
+    }
+    if reasoning_effort and reasoning_effort != 'none':
+        payload['reasoning'] = {'effort': reasoning_effort}
+    if service_tier and service_tier != 'default':
+        payload['service_tier'] = service_tier
+    headers = {
+        'Authorization': f'Bearer {api_key}',
+        'Content-Type': 'application/json',
+    }
+    resp = requests.post(API_URL, headers=headers, json=payload, timeout=120)
+    if resp.status_code >= 400:
+        raise RuntimeError(f'OpenAI API {resp.status_code}: {resp.text[:500]}')
+    return resp.json()
+
+
+def _estimate_cost(model: str, service_tier: str, tot_in: int, tot_cached: int, tot_out: int) -> float:
+    # Approximate dashboard rates ($/1M tokens)
+    if 'terra' in model:
+        rate_in, rate_cch, rate_out = 0.25, 0.06, 1.50
+    elif service_tier == 'ultrafast':
+        rate_in, rate_cch, rate_out = 2.00, 0.45, 8.00
+    else:
+        rate_in, rate_cch, rate_out = 1.25, 0.25, 5.00
+    uncached = max(0, tot_in - tot_cached)
+    return (uncached * rate_in + tot_cached * rate_cch + tot_out * rate_out) / 1_000_000.0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description='Direct OpenAI API autonomous runner for Astra')
+    ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'))
+    ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
+    ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
+    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '2')))
+    ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'low'), choices=['low', 'high', 'auto'])
+    ap.add_argument('--max-turns', type=int, default=60)
+    ap.add_argument('--prompt', default=DEFAULT_MISSION_PROMPT)
+    args = ap.parse_args()
+
+    api_key = _load_api_key()
+    agents_md = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'AGENTS.md'
+    instructions = agents_md.read_text(encoding='utf-8').strip()
+    tools = _build_responses_tools()
+
+    log_path = f'/tmp/astra_agent_{int(time.time())}.jsonl'
+    log_f = open(log_path, 'w', encoding='utf-8')
+
+    backend = Backend()
+    print(
+        f'[astra_agent] model={args.model} reasoning={args.reasoning} tier={args.service_tier} '
+        f'keep_images={args.keep_images} detail={args.image_detail} log={log_path}',
+        flush=True,
+    )
+
+    # Notify Foxglove that direct Python agent started
+    try:
+        backend.call({
+            'op': 'codex_log',
+            'source': 'agent',
+            'msg': f'Direct Python Agent started ({args.model}/{args.reasoning}/{args.service_tier}, keep_img={args.keep_images})',
+            'tokens': {'turn': 0, 'model': args.model, 'total_tokens': 0, 'est_cost_usd': 0.0},
+        })
+    except Exception:
+        pass
+
+    history: list[dict[str, Any]] = [
+        {'role': 'user', 'content': [{'type': 'input_text', 'text': args.prompt}]}
+    ]
+
+    tot_in = tot_cached = tot_out = 0
+    t_start = time.monotonic()
+
+    try:
+        for turn in range(1, args.max_turns + 1):
+            active_imgs = _prune_old_images(history, keep_last_n=args.keep_images)
+            t0 = time.monotonic()
+            data = _call_responses_api(
+                api_key=api_key,
+                model=args.model,
+                reasoning_effort=args.reasoning,
+                service_tier=args.service_tier,
+                instructions=instructions,
+                tools=tools,
+                history=history,
+            )
+            dt_llm = time.monotonic() - t0
+            usage = data.get('usage') or {}
+            u_in = int(usage.get('input_tokens', 0))
+            u_out = int(usage.get('output_tokens', 0))
+            u_cch = int((usage.get('input_tokens_details') or {}).get('cached_tokens', 0))
+            tot_in += u_in
+            tot_cached += u_cch
+            tot_out += u_out
+            est_cost = _estimate_cost(args.model, args.service_tier, tot_in, tot_cached, tot_out)
+
+            output_items = data.get('output') or []
+            assistant_texts = []
+            func_calls = []
+
+            for item in output_items:
+                itype = item.get('type')
+                if itype == 'message':
+                    history.append({'role': 'assistant', 'content': item.get('content', [])})
+                    for c in item.get('content') or []:
+                        if isinstance(c, dict) and c.get('type') in ('output_text', 'text'):
+                            assistant_texts.append(str(c.get('text', '')).strip())
+                elif itype == 'function_call':
+                    history.append({
+                        'type': 'function_call',
+                        'call_id': item['call_id'],
+                        'name': item['name'],
+                        'arguments': item['arguments'],
+                    })
+                    func_calls.append(item)
+
+            ai_msg = ' '.join(t for t in assistant_texts if t)
+            tok_summary = {
+                'turn': turn,
+                'model': f'{args.model} ({args.service_tier})',
+                'last_in': u_in,
+                'last_cached': u_cch,
+                'last_out': u_out,
+                'total_in': tot_in,
+                'total_out': tot_out,
+                'total_tokens': tot_in + tot_out,
+                'cache_pct': round(100.0 * tot_cached / max(1, tot_in), 1),
+                'active_images': active_imgs,
+                'est_cost_usd': round(est_cost, 4),
+                'elapsed_s': round(time.monotonic() - t_start, 1),
+            }
+            print(
+                f'[T{turn:02d} | {dt_llm:.1f}s | in={u_in:,}(cch={u_cch:,}) out={u_out} | '
+                f'tot={tot_in+tot_out:,} (${est_cost:.3f}) | imgs={active_imgs}] {ai_msg[:140]}',
+                flush=True,
+            )
+            log_f.write(json.dumps({'turn': turn, 'tokens': tok_summary, 'ai': ai_msg, 'calls': [c['name'] for c in func_calls]}, ensure_ascii=False) + '\n')
+            log_f.flush()
+
+            try:
+                backend.call({
+                    'op': 'codex_log',
+                    'source': 'ai',
+                    'msg': f'[T{turn} | {tot_in+tot_out:,} tok | ${est_cost:.3f}] {ai_msg[:300]}' if ai_msg else f'[T{turn} | {tot_in+tot_out:,} tok | ${est_cost:.3f}] calling {[c["name"] for c in func_calls]}',
+                    'ai_text': ai_msg[:400],
+                    'tokens': tok_summary,
+                })
+            except Exception:
+                pass
+
+            if not func_calls:
+                print(f'[astra_agent] Mission finished in {turn} turns, {tot_in+tot_out:,} total tokens (~${est_cost:.3f}), {time.monotonic()-t_start:.1f}s.', flush=True)
+                break
+
+            # Execute tool calls synchronously and feed back results + latest images
+            pending_images = []
+            for fc in func_calls:
+                fname = fc['name']
+                call_id = fc['call_id']
+                try:
+                    fargs = json.loads(fc['arguments']) if fc.get('arguments') else {}
+                except Exception:
+                    fargs = {}
+                print(f'  -> {fname}({json.dumps(fargs, ensure_ascii=False)[:140]})', flush=True)
+                t_tool = time.monotonic()
+                res = backend.call({'op': fname, **fargs})
+                dt_tool = time.monotonic() - t_tool
+                imgs = res.get('images') or []
+                text_payload = {
+                    'ok': res.get('ok', False),
+                    'message': res.get('message', ''),
+                    'viewed_images': [im.get('camera', 'img') for im in imgs],
+                    'state': res.get('state', {}),
+                }
+                print(f'  <- {fname} ({dt_tool:.1f}s) ok={text_payload["ok"]} msg={str(text_payload["message"])[:140]}', flush=True)
+                history.append({
+                    'type': 'function_call_output',
+                    'call_id': call_id,
+                    'output': json.dumps(text_payload, ensure_ascii=False),
+                })
+                for im in imgs:
+                    b64 = im.get('jpeg') or ''
+                    if len(b64) > 50:
+                        cam = im.get('camera', 'cam')
+                        # Keep panorama crisp ("auto"), use low-token detail for regular frames
+                        det = 'auto' if 'panorama' in cam or fname == 'scan_panorama' else args.image_detail
+                        pending_images.append((cam, b64, det))
+
+            if pending_images:
+                img_content: list[dict[str, Any]] = [
+                    {'type': 'input_text', 'text': f'최신 카메라 영상 ({", ".join(c for c, _, _ in pending_images)}):'}
+                ]
+                for cam, b64, det in pending_images:
+                    img_content.append({
+                        'type': 'input_image',
+                        'image_url': f'data:image/jpeg;base64,{b64}',
+                        'detail': det,
+                    })
+                history.append({'role': 'user', 'content': img_content})
+    finally:
+        log_f.close()
+        backend.close()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

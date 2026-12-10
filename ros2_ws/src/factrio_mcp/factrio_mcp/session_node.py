@@ -494,6 +494,7 @@ class FreeRobot(Node):
         self._codex_turn = 0
         self._last_codex_ai = ''
         self._last_rag = ''
+        self._last_tokens = {}
         self._last_measure_map = None
         _bm = os.environ.get('ASTRA_BIN_MODE', 'place_first').strip().lower()
         self.bin_disposal_mode = _bm if _bm in ('throw_first', 'place_first', 'auto') else 'place_first'
@@ -641,7 +642,7 @@ class FreeRobot(Node):
                 'last_msg': str(last_msg)[:240],
                 'holding': bool(self._holding_item),
                 'bin_disposal_mode': self.bin_disposal_mode,
-                'last_rag': self._last_rag[:200],
+                'tokens': self._last_tokens,
                 'latest_ai_text': self._last_codex_ai[:400],
                 'known_items': {k: v.get('status') for k, v in self.item_memory.items()},
                 'known_bins': sorted(int(k) for k in self.bin_memory.keys()),
@@ -3893,6 +3894,8 @@ class FreeRobot(Node):
                 self._last_codex_ai = str(req['ai_text'])
             if req.get('rag'):
                 self._last_rag = str(req['rag'])
+            if isinstance(req.get('tokens'), dict):
+                self._last_tokens = req['tokens']
             if msg:
                 self._publish_codex_log(src, msg, level=lvl)
             self._publish_codex_state(last_tool=src, last_ok=True, last_msg=msg[:160])
