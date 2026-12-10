@@ -206,15 +206,16 @@ local_costmap:
       plugins: ["voxel_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
-        # Listed AFTER inflation_layer: trash keeps only a tight clearance ring, not wall inflation.
+        # Listed AFTER inflation_layer: NavfnPlanner is a center-point planner so it needs an INSCRIBED clearance ring (~0.14m)
+        # to keep the 305x330mm chassis/wheels from clipping floor items while still allowing 0.19m approach_and_grasp staging.
         plugin: "factrio_navigation::TrashMarkLayer"
         enabled: true
         targets_topic: /trash_search_node/targets
         padding_m: 0.005
         min_radius_m: 0.025
-        clearance_m: 0.0            # No INSCRIBED ring: avoid Invalid pose indices [0] when starting beside an adjacent item
-        gradient_m: 0.08            # Tight cost slope (0.20 -> 0.08): avoids closing narrow corridors between obstacles
-        cost_scaling_factor: 10.0
+        clearance_m: 0.14
+        gradient_m: 0.14
+        cost_scaling_factor: 8.0
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
@@ -228,9 +229,8 @@ local_costmap:
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
         padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
         min_radius_m: 0.10
-        clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
-                                    # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
-        gradient_m: 0.12
+        clearance_m: 0.14
+        gradient_m: 0.14
         cost_scaling_factor: 6.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       inflation_layer:
@@ -288,15 +288,16 @@ global_costmap:
       plugins: ["static_layer", "wall_inflation_layer", "obstacle_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
-        # Listed AFTER inflation_layer: trash keeps only a tight clearance ring, not wall inflation.
+        # Listed AFTER inflation_layer: NavfnPlanner is a center-point planner so it needs an INSCRIBED clearance ring (~0.14m)
+        # to keep the 305x330mm chassis/wheels from clipping floor items while still allowing 0.19m approach_and_grasp staging.
         plugin: "factrio_navigation::TrashMarkLayer"
         enabled: true
         targets_topic: /trash_search_node/targets
         padding_m: 0.005
         min_radius_m: 0.025
-        clearance_m: 0.0            # No INSCRIBED ring: avoid Invalid pose indices [0] when starting beside an adjacent item
-        gradient_m: 0.08            # Tight cost slope (0.20 -> 0.08): avoids closing narrow corridors between obstacles
-        cost_scaling_factor: 10.0
+        clearance_m: 0.14
+        gradient_m: 0.14
+        cost_scaling_factor: 8.0
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
@@ -310,9 +311,8 @@ global_costmap:
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
         padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
         min_radius_m: 0.10
-        clearance_m: 0.0            # no INSCRIBED ring: Smac counts 253 under the footprint as a collision ("Start
-                                    # occupied" after a turn put a footprint corner 2 cm into the ring, Isaac probe)
-        gradient_m: 0.12
+        clearance_m: 0.14
+        gradient_m: 0.14
         cost_scaling_factor: 6.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       obstacle_layer:

@@ -544,6 +544,8 @@ class FreeRobot(Node):
         if self.bin_memory:
             self._publish_bin_marks()
         self._publish_mission_markers()
+        # 1 Hz republish so late-subscribing/reconnecting Foxglove 3D panels always receive bin & item labels
+        self._marker_timer = self.create_timer(1.0, self._publish_mission_markers, callback_group=self.group)
         self._publish_codex_log('session', 'Astra MCP session started — live Codex & mission telemetry ready')
 
     def _publish_codex_log(self, source: str, message: str, level: int = 20):
