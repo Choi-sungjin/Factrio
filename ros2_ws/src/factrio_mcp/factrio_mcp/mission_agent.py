@@ -55,7 +55,22 @@ def _build_responses_tools() -> list[dict[str, Any]]:
             'description': t['description'],
             'parameters': t['inputSchema'],
         })
+    out.append({
+        'type': 'function',
+        'name': 'finish_mission',
+        'description': 'Return to saved start pose in stow and call stop() in 1 call (use once all 3 items are dropped).',
+        'parameters': {'type': 'object', 'properties': {}},
+    })
     return out
+
+
+def _should_attach_images(fname: str, res: dict[str, Any]) -> bool:
+    """Skip vision attachment on routine ok=True motion/grasp/drop turns where JSON state suffices."""
+    if not res.get('ok', False):
+        return True
+    if fname in ('navigate_to', 'approach_and_grasp', 'drop_in_bin', 'run_batch', 'finish_mission', 'stop'):
+        return False
+    return True
 
 
 def _prune_old_images(history: list[dict[str, Any]], keep_last_n: int = 2) -> int:
@@ -130,8 +145,8 @@ def main() -> int:
     ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'))
     ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
-    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '1')))
-    ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '4')), help='Max recent tool turns to keep in history before 0ms in-memory compaction')
+    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '3')), help='Safety cap for images in history (keep >=3 so prefix cache stays intact during 1 item)')
+    ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '12')), help='Safety cap for tool turns before compaction (normal reset happens on drop_in_bin OK)')
     ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'low'), choices=['low', 'high', 'auto'])
     ap.add_argument('--max-turns', type=int, default=60)
     ap.add_argument('--prompt', default='', help='Optional initial prompt (empty = interactive REPL)')
@@ -200,9 +215,63 @@ def main() -> int:
         }
         history = [header_msg] + tail
 
-    def _run_user_message(user_text: str):
+    def _bootstrap_mission_message(prompt_text: str) -> list[dict[str, Any]]:
+        """Pre-run observe() + scan_panorama(stow_after=True) in Python to save 2-3 LLM turns."""
+        print('[astra_agent] 사전 실행 중: observe() -> scan_panorama(stow_after=true)...', flush=True)
+        obs = backend.call({'op': 'observe'})
+        obs_st = obs.get('state') if isinstance(obs.get('state'), dict) else {}
+        if obs_st.get('pose_map'):
+            start_pose_memo.clear()
+            start_pose_memo.update(obs_st['pose_map'])
+        pano = backend.call({'op': 'scan_panorama', 'stow_after': True})
+        pano_st = pano.get('state') if isinstance(pano.get('state'), dict) else {}
+        if not start_pose_memo and pano_st.get('pose_map'):
+            start_pose_memo.update(pano_st['pose_map'])
+        completed_log.append(f'scan_panorama: {"OK" if pano.get("ok") else "FAIL"} ({str(pano.get("message", ""))[:80]})')
+        boot_info = {
+            'start_pose': start_pose_memo or None,
+            'panorama_ok': bool(pano.get('ok', False)),
+            'panorama_msg': pano.get('message', ''),
+            'state': pano_st or obs_st,
+        }
+        print(f'  <- bootstrap done: start_pose={start_pose_memo} pano_ok={boot_info["panorama_ok"]}', flush=True)
+        content: list[dict[str, Any]] = [{
+            'type': 'input_text',
+            'text': f'{prompt_text}\n\n[사전 observe+scan_panorama 완료]\n{json.dumps(boot_info, ensure_ascii=False)}',
+        }]
+        for im in (pano.get('images') or []):
+            b64 = im.get('jpeg') or ''
+            if len(b64) > 50:
+                content.append({
+                    'type': 'input_image',
+                    'image_url': f'data:image/jpeg;base64,{b64}',
+                    'detail': 'auto',
+                })
+        return content
+
+    def _exec_finish_mission() -> dict[str, Any]:
+        """Return to saved start_pose in stow and call stop() in 1 tool call."""
+        msgs = []
+        r_stow = backend.call({'op': 'move_arm', 'preset': 'stow'})
+        msgs.append(f'stow={r_stow.get("ok")}')
+        last_res = r_stow
+        if start_pose_memo and 'x' in start_pose_memo and 'y' in start_pose_memo:
+            nav_args: dict[str, Any] = {'op': 'navigate_to', 'x': float(start_pose_memo['x']), 'y': float(start_pose_memo['y'])}
+            if 'yaw' in start_pose_memo:
+                nav_args['yaw'] = float(start_pose_memo['yaw'])
+            r_nav = backend.call(nav_args)
+            msgs.append(f'return_nav={r_nav.get("ok")}({str(r_nav.get("message", ""))[:60]})')
+            last_res = r_nav
+            if not r_nav.get('ok'):
+                return {'ok': False, 'message': ' | '.join(msgs), 'state': r_nav.get('state', {}), 'images': r_nav.get('images', [])}
+        r_stop = backend.call({'op': 'stop'})
+        msgs.append(f'stop={r_stop.get("ok")}')
+        return {'ok': bool(r_stop.get('ok', True)), 'message': ' | '.join(msgs), 'state': r_stop.get('state') or last_res.get('state') or {}, 'images': []}
+
+    def _run_user_message(user_text: str, prebuilt_content: list[dict[str, Any]] | None = None):
         nonlocal tot_in, tot_cached, tot_out, turn
-        history.append({'role': 'user', 'content': [{'type': 'input_text', 'text': user_text}]})
+        content = prebuilt_content if prebuilt_content is not None else [{'type': 'input_text', 'text': user_text}]
+        history.append({'role': 'user', 'content': content})
         for _ in range(args.max_turns):
             turn += 1
             active_imgs = _prune_old_images(history, keep_last_n=args.keep_images)
@@ -296,9 +365,14 @@ def main() -> int:
                     fargs = {}
                 print(f'  -> {fname}({json.dumps(fargs, ensure_ascii=False)[:140]})', flush=True)
                 t_tool = time.monotonic()
-                res = backend.call({'op': fname, **fargs})
+                if fname == 'finish_mission':
+                    res = _exec_finish_mission()
+                else:
+                    res = backend.call({'op': fname, **fargs})
                 dt_tool = time.monotonic() - t_tool
-                imgs = res.get('images') or []
+                raw_imgs = res.get('images') or []
+                attach_imgs = _should_attach_images(fname, res)
+                imgs = raw_imgs if attach_imgs else []
                 st_now = res.get('state') if isinstance(res.get('state'), dict) else {}
                 if st_now:
                     last_state_seen = st_now
@@ -310,11 +384,15 @@ def main() -> int:
                     'viewed_images': [im.get('camera', 'img') for im in imgs],
                     'state': st_now,
                 }
-                print(f'  <- {fname} ({dt_tool:.1f}s) ok={text_payload["ok"]} msg={str(text_payload["message"])[:140]}', flush=True)
-                if fname in ('scan_panorama', 'grasp_at', 'approach_and_grasp', 'drop_in_bin', 'run_batch', 'stop'):
+                print(f'  <- {fname} ({dt_tool:.1f}s) ok={text_payload["ok"]} imgs={len(imgs)}/{len(raw_imgs)} msg={str(text_payload["message"])[:140]}', flush=True)
+                if fname in ('scan_panorama', 'grasp_at', 'approach_and_grasp', 'drop_in_bin', 'run_batch', 'finish_mission', 'stop'):
                     completed_log.append(f'{fname}: {"OK" if text_payload["ok"] else "FAIL"} ({str(text_payload["message"])[:90]})')
                 if fname == 'drop_in_bin' and text_payload['ok']:
                     dropped_item_ok = True
+                elif fname == 'run_batch' and text_payload['ok']:
+                    steps_arg = fargs.get('steps') or []
+                    if any(isinstance(s, dict) and s.get('tool') == 'drop_in_bin' for s in steps_arg):
+                        dropped_item_ok = True
                 history.append({
                     'type': 'function_call_output',
                     'call_id': call_id,
@@ -372,7 +450,15 @@ def main() -> int:
                 print(f'[tokens] turns={turn} in={tot_in:,} (cached={tot_cached:,}) out={tot_out:,} total={tot_in+tot_out:,} est=${est:.4f}')
                 continue
             if user_in == '/mission':
-                user_in = DEFAULT_MISSION_PROMPT
+                prebuilt = _bootstrap_mission_message(DEFAULT_MISSION_PROMPT)
+                try:
+                    _run_user_message(DEFAULT_MISSION_PROMPT, prebuilt_content=prebuilt)
+                except KeyboardInterrupt:
+                    print('\n[astra_agent] 사용자 중단 — 로봇 정지 중...')
+                    backend.call({'op': 'stop'})
+                except Exception as exc:
+                    print(f'[astra_agent] ERROR: {exc}', flush=True)
+                continue
             try:
                 _run_user_message(user_in)
             except KeyboardInterrupt:
