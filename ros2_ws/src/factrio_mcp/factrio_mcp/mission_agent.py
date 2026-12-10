@@ -130,7 +130,8 @@ def main() -> int:
     ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'))
     ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
-    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '2')))
+    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '1')))
+    ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '4')), help='Max recent tool turns to keep in history before 0ms in-memory compaction')
     ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'low'), choices=['low', 'high', 'auto'])
     ap.add_argument('--max-turns', type=int, default=60)
     ap.add_argument('--prompt', default='', help='Optional initial prompt (empty = interactive REPL)')
@@ -165,9 +166,39 @@ def main() -> int:
         pass
 
     history: list[dict[str, Any]] = []
+    completed_log: list[str] = []
+    start_pose_memo: dict[str, Any] = {}
     tot_in = tot_cached = tot_out = 0
     turn = 0
     t_start = time.monotonic()
+
+    def _compact_history(latest_state: dict[str, Any] | None = None, force: bool = False):
+        """0ms in-memory history compaction: keeps context capped at ~3-7k tokens so re-reads per write stay ~5-8x instead of 40x+."""
+        nonlocal history
+        # Count function_call items in history
+        fc_indices = [idx for idx, it in enumerate(history) if it.get('type') == 'function_call']
+        if not force and len(fc_indices) <= args.keep_turns:
+            return
+        # Keep the last `keep_turns` tool turns (from the `keep_turns`-th from last function_call onward)
+        if force:
+            tail = []
+        else:
+            cut_idx = fc_indices[-args.keep_turns]
+            tail = history[cut_idx:]
+        summary_obj = {
+            'mission_goal': '3종 분리수거(can=30, pet=31, paper=32) 완료 후 시작 좌표 stow 복귀 -> stop()',
+            'start_pose': start_pose_memo or None,
+            'completed_steps': completed_log[-10:],
+            'latest_state': latest_state or {},
+        }
+        header_msg = {
+            'role': 'user',
+            'content': [{
+                'type': 'input_text',
+                'text': '[메모리 압축 요약 — 이전 턴 히스토리 생략]\n' + json.dumps(summary_obj, ensure_ascii=False),
+            }],
+        }
+        history = [header_msg] + tail
 
     def _run_user_message(user_text: str):
         nonlocal tot_in, tot_cached, tot_out, turn
@@ -254,6 +285,8 @@ def main() -> int:
 
             # Execute tool calls synchronously and feed back results + latest images
             pending_images = []
+            last_state_seen = None
+            dropped_item_ok = False
             for fc in func_calls:
                 fname = fc['name']
                 call_id = fc['call_id']
@@ -266,13 +299,22 @@ def main() -> int:
                 res = backend.call({'op': fname, **fargs})
                 dt_tool = time.monotonic() - t_tool
                 imgs = res.get('images') or []
+                st_now = res.get('state') if isinstance(res.get('state'), dict) else {}
+                if st_now:
+                    last_state_seen = st_now
+                    if not start_pose_memo and st_now.get('pose_map'):
+                        start_pose_memo.update(st_now['pose_map'])
                 text_payload = {
                     'ok': res.get('ok', False),
                     'message': res.get('message', ''),
                     'viewed_images': [im.get('camera', 'img') for im in imgs],
-                    'state': res.get('state', {}),
+                    'state': st_now,
                 }
                 print(f'  <- {fname} ({dt_tool:.1f}s) ok={text_payload["ok"]} msg={str(text_payload["message"])[:140]}', flush=True)
+                if fname in ('scan_panorama', 'grasp_at', 'approach_and_grasp', 'drop_in_bin', 'run_batch', 'stop'):
+                    completed_log.append(f'{fname}: {"OK" if text_payload["ok"] else "FAIL"} ({str(text_payload["message"])[:90]})')
+                if fname == 'drop_in_bin' and text_payload['ok']:
+                    dropped_item_ok = True
                 history.append({
                     'type': 'function_call_output',
                     'call_id': call_id,
@@ -284,6 +326,12 @@ def main() -> int:
                         cam = im.get('camera', 'cam')
                         det = 'auto' if 'panorama' in cam or fname == 'scan_panorama' else args.image_detail
                         pending_images.append((cam, b64, det))
+
+            # 0ms in-memory compaction: full reset right after each successful bin drop, or sliding window every N turns
+            if dropped_item_ok:
+                _compact_history(latest_state=last_state_seen, force=True)
+            else:
+                _compact_history(latest_state=last_state_seen, force=False)
 
             if pending_images:
                 img_content: list[dict[str, Any]] = [
