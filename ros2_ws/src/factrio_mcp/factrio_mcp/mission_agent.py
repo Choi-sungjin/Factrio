@@ -165,10 +165,27 @@ def _call_responses_api(
         'Authorization': f'Bearer {api_key}',
         'Content-Type': 'application/json',
     }
-    resp = requests.post(API_URL, headers=headers, json=payload, timeout=120)
-    if resp.status_code >= 400:
-        raise RuntimeError(f'OpenAI API {resp.status_code}: {resp.text[:500]}')
-    return resp.json()
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            resp = requests.post(API_URL, headers=headers, json=payload, timeout=120)
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                wait_s = 2 ** (attempt + 1)
+                print(f'[astra_agent] OpenAI API {resp.status_code}, retrying in {wait_s}s ({attempt+1}/3)...', flush=True)
+                time.sleep(wait_s)
+                continue
+            if resp.status_code >= 400:
+                raise RuntimeError(f'OpenAI API {resp.status_code}: {resp.text[:500]}')
+            return resp.json()
+        except requests.RequestException as exc:
+            last_err = exc
+            if attempt < 2:
+                wait_s = 2 ** (attempt + 1)
+                print(f'[astra_agent] Network error ({exc}), retrying in {wait_s}s ({attempt+1}/3)...', flush=True)
+                time.sleep(wait_s)
+                continue
+            raise
+    raise RuntimeError(f'OpenAI API failed after 3 attempts: {last_err}')
 
 
 def _estimate_cost(model: str, service_tier: str, tot_in: int, tot_cached: int, tot_out: int) -> float:
@@ -300,8 +317,9 @@ def main() -> int:
         last_res = r_stow
         if start_pose_memo and 'x' in start_pose_memo and 'y' in start_pose_memo:
             nav_args: dict[str, Any] = {'op': 'navigate_to', 'x': float(start_pose_memo['x']), 'y': float(start_pose_memo['y'])}
-            if 'yaw' in start_pose_memo:
-                nav_args['yaw'] = float(start_pose_memo['yaw'])
+            yaw_val = start_pose_memo.get('yaw_rad', start_pose_memo.get('yaw'))
+            if yaw_val is not None:
+                nav_args['yaw'] = float(yaw_val)
             r_nav = backend.call(nav_args)
             msgs.append(f'return_nav={r_nav.get("ok")}({str(r_nav.get("message", ""))[:60]})')
             last_res = r_nav

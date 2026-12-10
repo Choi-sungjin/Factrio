@@ -2199,6 +2199,10 @@ class FreeRobot(Node):
         valid = np.isfinite(ranges) & (ranges >= max(0.105, s.range_min)) & (ranges <= s.range_max) & (~in_robot)
         if mode == 'front':
             m = valid & (np.abs(wrapped) <= 0.61)
+        elif mode == 'front_left':
+            m = valid & (wrapped >= 0.39) & (wrapped <= 1.18)
+        elif mode == 'front_right':
+            m = valid & (wrapped >= -1.18) & (wrapped <= -0.39)
         elif mode == 'back':
             m = valid & (np.abs(wrapped) >= 2.53)
         else:
