@@ -3645,29 +3645,39 @@ class FreeRobot(Node):
             return {'ok': False, 'message': 'approach_and_grasp: map pose unavailable', 'images': [], 'state': {}}
         dx0, dy0 = tx - cur['x'], ty - cur['y']
         dist0 = math.hypot(dx0, dy0)
-        aim_yaw = float(yaw) if yaw is not None else math.atan2(dy0, dx0)
         if dist0 > 0.38:
-            # Stage standoff_m before target along current open approach ray
+            # Stage standoff_m before target along current open approach ray; omit yaw unless explicitly requested to avoid RotateToGoal spin
             ux, uy = dx0 / max(1e-6, dist0), dy0 / max(1e-6, dist0)
             ax, ay = tx - ux * standoff, ty - uy * standoff
-            nav_res = self.navigate_to(ax, ay, yaw=aim_yaw, frame='map', timeout=25.0, precise=False)
+            nav_yaw = float(yaw) if yaw is not None else None
+            nav_res = self.navigate_to(ax, ay, yaw=nav_yaw, frame='map', timeout=25.0, precise=False)
             cur2 = self.lookup_pose('map')
             rem_now = math.hypot(tx - cur2['x'], ty - cur2['y']) if cur2 else 9.9
             if not nav_res.get('ok') and rem_now > 0.55:
                 nav_res['message'] = f'approach_and_grasp aborted at navigate (rem={rem_now:.2f}m): ' + str(nav_res.get('message', ''))
                 return nav_res
         else:
-            # Already close: turn smoothly to face item if needed
-            dyaw = math.atan2(math.sin(aim_yaw - cur['yaw_rad']), math.cos(aim_yaw - cur['yaw_rad']))
-            if abs(dyaw) > 0.18:
-                self._wheel_rotate(dyaw, speed=0.55, stop_dist=0.12, ignore_lidar=False)
+            cur2 = cur
 
-        # Open gripper (if empty) + tilt to look_down and scan visible_objects on fresh unobstructed depth
+        # Compute bearing from current robot pose to target: use arm joint1 (+-140 deg) directly with ZERO wheel spin!
+        j1_aim = 0.0
+        if cur2 is not None:
+            dx_c, dy_c = tx - cur2['x'], ty - cur2['y']
+            bearing = wrap(math.atan2(dy_c, dx_c) - cur2['yaw_rad'])
+            if abs(bearing) > 2.45:
+                # Only if directly behind the robot (>140 deg), rotate wheels the minimum angle to bring inside +-110 deg
+                min_turn = bearing - math.copysign(1.90, bearing)
+                self._wheel_rotate(min_turn, speed=0.55, stop_dist=0.12, ignore_lidar=False)
+                cur2 = self.lookup_pose('map') or cur2
+                bearing = wrap(math.atan2(ty - cur2['y'], tx - cur2['x']) - cur2['yaw_rad'])
+            j1_aim = max(-2.55, min(2.55, bearing))
+
+        # Open gripper (if empty) + aim joint1 directly at item in look_down pose (no forced wheel spin to 0 deg)
         if not getattr(self, '_holding_item', False):
             g_cur = (self.joint_summary() or {}).get('gripper')
             if g_cur is None or g_cur < 0.015:
                 self._send_gripper(0.0185, duration=0.45)
-        self._send_smooth_arm([0.0, -0.50, -0.10, 1.15], duration=0.75)
+        self._send_smooth_arm([j1_aim, -0.50, -0.10, 1.15], duration=0.75)
         self._wait_fresh_wrist(timeout=2.0, settle_s=0.30, require_wrist=True)
         obs = self.observe(wait_sec=1.0)
         vis = (obs.get('state') or {}).get('visible_objects') or []
