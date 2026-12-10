@@ -3257,8 +3257,8 @@ class FreeRobot(Node):
                 views.append({'tier': tier_name, 'joint1_rad': round(j1_val, 3), 'deg': round(math.degrees(j1_val), 1), 'tags': tags})
             return pass_frames, None
 
-        # Tucked-in-footprint dual-tier 360 panorama (gripper stays <=0.120m from arm base => inside chassis footprint, never hits walls!):
-        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -1.25, 0.75, 0.41, 'upper_far')
+        # Tucked-in-footprint dual-tier 360 panorama (zero floor blind ring: UPPER +10deg [0.48m..inf], LOWER +38deg [0.16m..0.81m], r_max<=0.119m inside chassis!):
+        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -1.25, 0.75, 0.67, 'upper_far')
         if err_u:
             return {'ok': False, 'message': err_u}
         frames_lower, err_l = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -1.15, 0.60, 1.21, 'lower_near')
@@ -3317,7 +3317,7 @@ class FreeRobot(Node):
         if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
             self._send_gripper(0.0185, duration=0.40)
 
-        poses = [('wrist_focus_far', (-1.25, 0.75, 0.41))]
+        poses = [('wrist_focus_far', (-1.25, 0.75, 0.67))]
         if include_near:
             # Tucked-in-footprint near sweep (stays inside robot chassis radius, zero wall collision)
             poses.append(('wrist_focus_near', (-1.15, 0.60, 1.21)))
