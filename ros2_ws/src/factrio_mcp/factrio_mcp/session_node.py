@@ -2748,32 +2748,49 @@ class FreeRobot(Node):
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
         r_arm = math.hypot(x - BASE_X, y)
-        # Auto micro-approach for targets slightly out of reach (0.275 < r <= 0.36m) roughly in front:
-        # eliminates extra move_base LLM turns!
+        # Auto micro-backup if target is TOO CLOSE to front bumper (0.08 < x < 0.148, |y| < 0.165)
         auto_note = ''
+        if 0.08 < x < 0.148 and abs(y) < 0.165:
+            rear_d = self.lidar_min_in_cone('back')
+            want_back = min(0.07, max(0.04, 0.165 - x))
+            if rear_d is None or rear_d >= want_back + 0.14:
+                p0 = self.lookup_pose('odom')
+                ok_b, _ = self._wheel_drive(-want_back, speed=0.08, stop_dist=0.14, ignore_lidar=False)
+                p1 = self.lookup_pose('odom')
+                backed = math.hypot(p1['x'] - p0['x'], p1['y'] - p0['y']) if (p0 and p1) else (want_back if ok_b else 0.0)
+                if backed > 0.005:
+                    x += backed
+                    r_arm = math.hypot(x - BASE_X, y)
+                    auto_note = f' [auto_back={backed:.3f}m]'
+            else:
+                return {'ok': False, 'message': f'grasp_at TOO CLOSE to chassis (x={x:.3f}m < 0.148m) and rear blocked ({rear_d:.2f}m); back up or pivot away before grasping.'}
+        # Auto micro-approach for targets slightly out of reach (0.275 < r <= 0.365m) roughly in front:
+        # eliminates extra move_base LLM turns!
         if 0.275 < r_arm <= 0.365 and x > 0.14 and abs(y) <= 0.12:
-            want_step = min(0.14, max(0.03, r_arm - 0.230))
+            want_step = min(0.15, max(0.04, r_arm - 0.215))
             p0 = self.lookup_pose('odom')
-            ok_d, d_msg = self._wheel_drive(want_step, speed=0.08, stop_dist=0.185, ignore_lidar=False)
+            ok_d, d_msg = self._wheel_drive(want_step, speed=0.08, stop_dist=0.15, ignore_lidar=False)
             p1 = self.lookup_pose('odom')
             moved = math.hypot(p1['x'] - p0['x'], p1['y'] - p0['y']) if (p0 and p1) else (want_step if ok_d else 0.0)
             if moved > 0.005:
                 x -= moved
                 r_arm = math.hypot(x - BASE_X, y)
-                auto_note = f' [auto_step={moved:.3f}m]'
+                auto_note += f' [auto_step={moved:.3f}m]'
         if r_arm > 0.275:
-            dist = round(max(0.04, r_arm - 0.230), 3)
+            dist = round(max(0.04, r_arm - 0.220), 3)
             return {
                 'ok': False,
                 'message': (
                     f'grasp_at target too far (r={r_arm:.3f}m > 0.275m, x={x:.3f}m, y={y:.3f}m){auto_note} — '
-                    f'move ~{int(round(dist*1000))}mm closer so r<=0.275m (target r~0.23m). '
+                    f'move ~{int(round(dist*1000))}mm closer so r<=0.275m (target r~0.22m). '
                     'Grasping from ANY side/angle via joint1 (+-152 deg) is preferred!'
                 ),
             }
         q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)
         if q_target is None:
-            dist = round(max(0.04, r_arm - 0.230), 3)
+            if x < 0.15 and abs(y) < 0.17:
+                return {'ok': False, 'message': f'grasp_at TOO CLOSE to chassis ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Back up ~60mm first!'}
+            dist = round(max(0.04, r_arm - 0.220), 3)
             return {'ok': False, 'message': f'grasp_at IK unreachable for ({x:.3f}, {y:.3f}, {z:.3f}) pitch={pitch}. Move ~{int(round(dist*1000))}mm closer (any side/angle via joint1 is fine).'}
 
         mp_grasp = self._base_xy_to_map(x, y)
@@ -3449,7 +3466,7 @@ class FreeRobot(Node):
         if binfo and 'map_xy' in binfo and cur_m is not None:
             bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
             dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
-            if dist_bin <= 0.48:
+            if dist_bin <= 0.41:
                 dyn = self._compute_bin_drop_target_base(tag_id)
                 if dyn is not None:
                     q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
@@ -3477,6 +3494,9 @@ class FreeRobot(Node):
             arm_res['message'] = f'drop_in_bin(tag={tag_id}) aborted at move_arm: ' + str(arm_res.get('message', ''))
             return arm_res
         g_ok, g_meas = self._send_gripper(0.0185, duration=0.40)
+        if g_meas is None:
+            g_meas = self.joint_summary().get('gripper')
+        drop_ok = bool(g_ok) or (g_meas is not None and g_meas >= 0.014)
         self._holding_item = False
         # Capture wrist camera snapshot right over the bin so AI visually verifies the dropped item inside the bin!
         wrist_verify_img = None
@@ -3540,7 +3560,7 @@ class FreeRobot(Node):
         res = self.observe(wait_sec=0.8, pi_only=True)
         if wrist_verify_img is not None:
             res['images'] = [wrist_verify_img] + list(res.get('images') or [])
-        res['ok'] = bool(g_ok)
+        res['ok'] = drop_ok
         res['message'] = (
             f'drop_in_bin(tag={tag_id} {TAG_KINDS[tag_id]}, {direct_note}): dropped (gripper={g_meas}) '
             f'rear_check={rear_floor_note} backed_up={safe_back:.2f}m + stowed'
