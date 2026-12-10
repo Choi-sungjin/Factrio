@@ -96,15 +96,13 @@ def _compact_json(obj: Any) -> str:
 
 
 def _should_attach_images(fname: str, res: dict[str, Any], fargs: dict[str, Any] | None = None) -> bool:
-    """Skip vision attachment on routine ok=True motion/grasp/drop turns, but ALWAYS attach when looking down/back."""
+    """Attach the latest image on visual/navigation/grasp turns so AI judges visually;
+    skip only on pure non-visual actuator calls (set_gripper, stow/carry, stop, finish_mission)."""
     if not res.get('ok', False):
         return True
-    if fname == 'move_arm' and isinstance(fargs, dict) and fargs.get('preset') in ('look_down', 'look_back'):
-        return True
-    if fname in (
-        'navigate_to', 'move_base', 'move_arm', 'move_robot', 'set_gripper',
-        'approach_and_grasp', 'drop_in_bin', 'run_batch', 'finish_mission', 'stop',
-    ):
+    if fname == 'move_arm' and isinstance(fargs, dict) and fargs.get('preset') in ('stow', 'carry'):
+        return False
+    if fname in ('set_gripper', 'stop', 'finish_mission'):
         return False
     return True
 
@@ -500,15 +498,7 @@ def main() -> int:
                 print(f'[tokens] turns={turn} in={tot_in:,} (cached={tot_cached:,}) out={tot_out:,} total={tot_in+tot_out:,} est=${est:.4f}')
                 continue
             if user_in == '/mission':
-                prebuilt = _bootstrap_mission_message(DEFAULT_MISSION_PROMPT)
-                try:
-                    _run_user_message(DEFAULT_MISSION_PROMPT, prebuilt_content=prebuilt)
-                except KeyboardInterrupt:
-                    print('\n[astra_agent] 사용자 중단 — 로봇 정지 중...')
-                    backend.call({'op': 'stop'})
-                except Exception as exc:
-                    print(f'[astra_agent] ERROR: {exc}', flush=True)
-                continue
+                user_in = DEFAULT_MISSION_PROMPT
             try:
                 _run_user_message(user_in)
             except KeyboardInterrupt:

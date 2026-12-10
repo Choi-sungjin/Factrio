@@ -3658,24 +3658,12 @@ class FreeRobot(Node):
             obs['message'] = f'approach_and_grasp: reached ({tx:.2f},{ty:.2f}) in look_down, but no depth cluster in visible_objects (transparent PET?); use measure_pixel -> grasp_at.'
             return obs
         if not cand.get('jaw_fit_68mm', False):
-            # Auto one-shot nudge to rotate >68mm sideways object, then re-check once before falling back
-            rec0 = cand.get('recommended_grasp') or cand.get('base_m') or {}
-            nx = float(rec0.get('x', 0.20))
-            ny = float(rec0.get('y', 0.0))
-            nudge_res = self.nudge_object(nx, ny, side='right' if ny <= 0.0 else 'left', sweep_m=0.075)
-            obs2 = nudge_res if nudge_res.get('state') else self.observe(wait_sec=1.0)
-            vis2 = (obs2.get('state') or {}).get('visible_objects') or []
-            cand2 = next((o for o in vis2 if float(o.get('r_arm_m', 9.9)) <= 0.42), None)
-            if cand2 is not None and cand2.get('jaw_fit_68mm', False):
-                cand = cand2
-            else:
-                obs2['ok'] = False
-                w_mm = cand2.get('waist_across_jaw_mm') if cand2 else cand.get('waist_across_jaw_mm')
-                obs2['message'] = (
-                    f'approach_and_grasp: auto-nudged once at ({nx:.2f},{ny:.2f}), still waist={w_mm}mm > 68mm; '
-                    f'use measure_pixel -> grasp_at or nudge_object.'
-                )
-                return obs2
+            obs['ok'] = False
+            obs['message'] = (
+                f'approach_and_grasp: reached ({tx:.2f},{ty:.2f}) in look_down, object waist={cand.get("waist_across_jaw_mm")}mm > 68mm '
+                f'(axis_off={cand.get("axis_off_arm_deg")}deg); decide whether to nudge_object(x,y), reposition to long axis, or measure_pixel -> grasp_at.'
+            )
+            return obs
         rec = cand.get('recommended_grasp') or {}
         gx, gy, gz = float(rec.get('x', 0.18)), float(rec.get('y', 0.0)), float(rec.get('z', 0.032))
         gp = float(rec.get('pitch', 0.95))
