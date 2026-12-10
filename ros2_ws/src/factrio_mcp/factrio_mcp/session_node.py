@@ -1770,6 +1770,8 @@ class FreeRobot(Node):
                 st = round(now_w - age, 3)
                 if include_images and cam == attach_cam:
                     small = cv2.resize(rgb, (384, 288), interpolation=cv2.INTER_AREA)
+                    if cam == 'wrist':
+                        self._last_wrist_img_wh = (384.0, 288.0)
                     images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=78), 'stamp': st, 'age_s': age})
                     if cam == 'wrist' and snap['wrist']['depth'] is not None:
                         try:
@@ -1875,8 +1877,9 @@ class FreeRobot(Node):
 
         def _norm_uv(uu: float, vv: float) -> tuple[float, float]:
             if uu > 1.0 or vv > 1.0:
-                w_ref = 384.0 if (uu <= 384.0 and vv <= 288.0) else float(depth.shape[1])
-                h_ref = 288.0 if (uu <= 384.0 and vv <= 288.0) else float(depth.shape[0])
+                w_ref, h_ref = getattr(self, '_last_wrist_img_wh', (float(depth.shape[1]), float(depth.shape[0])))
+                if uu > w_ref or vv > h_ref:
+                    w_ref, h_ref = float(depth.shape[1]), float(depth.shape[0])
                 uu = max(0.0, min(1.0, uu / max(1.0, w_ref)))
                 vv = max(0.0, min(1.0, vv / max(1.0, h_ref)))
             return uu, vv
@@ -3447,6 +3450,7 @@ class FreeRobot(Node):
             self._record_tags_to_bin_memory('wrist', tags, dep_msg, dep_info)
             costmap_added += int(self._auto_scan_depth_to_costmap(dep_msg, dep_info))
             all_tags.extend(tags)
+            self._last_wrist_img_wh = (float(rgb.shape[1]), float(rgb.shape[0]))
             images.append({'camera': cam_label, 'jpeg': encode_jpeg_b64(rgb, quality=88)})
             if dep_msg is not None and (cam_label == 'wrist_focus_near' or not include_near):
                 try:
@@ -3799,11 +3803,10 @@ class FreeRobot(Node):
         dx0, dy0 = tx - cur['x'], ty - cur['y']
         dist0 = math.hypot(dx0, dy0)
         if dist0 > 0.38:
-            # Stage standoff_m before target along current open approach ray; omit yaw unless explicitly requested to avoid RotateToGoal spin
+            # Stage standoff_m before target along current open approach ray; NEVER force RotateToGoal yaw spin (arm joint1 aims +-140 deg!)
             ux, uy = dx0 / max(1e-6, dist0), dy0 / max(1e-6, dist0)
             ax, ay = tx - ux * standoff, ty - uy * standoff
-            nav_yaw = float(yaw) if yaw is not None else None
-            nav_res = self.navigate_to(ax, ay, yaw=nav_yaw, frame='map', timeout=25.0, precise=False)
+            nav_res = self.navigate_to(ax, ay, yaw=None, frame='map', timeout=25.0, precise=False)
             cur2 = self.lookup_pose('map')
             rem_now = math.hypot(tx - cur2['x'], ty - cur2['y']) if cur2 else 9.9
             if not nav_res.get('ok') and rem_now > 0.55:

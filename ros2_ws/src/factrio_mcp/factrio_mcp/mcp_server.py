@@ -37,7 +37,7 @@ TOOLS = [
     },
     {
         'name': 'measure_pixel',
-        'description': '3D depth at wrist (u,v); pass label(can|pet|paper) to save map_xy to known_items, optional points=[{u,v}].',
+        'description': '3D depth at wrist normalized (u,v) in [0..1]; pass label(can|pet|paper) to save map_xy, optional points=[{u,v}].',
         'inputSchema': {
             'type': 'object',
             'properties': {
