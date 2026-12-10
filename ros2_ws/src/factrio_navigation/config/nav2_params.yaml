@@ -461,7 +461,7 @@ collision_monitor:
     PolygonStop:
       type: "polygon"
       action_type: "stop"
-      points: "[[0.105, 0.175], [0.105, -0.175], [-0.220, -0.175], [-0.220, 0.175]]"
+      points: "[[0.135, 0.175], [0.135, -0.175], [-0.220, -0.175], [-0.220, 0.175]]"
       min_points: 4
       max_points: 4
       visualize: true

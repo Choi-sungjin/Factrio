@@ -104,12 +104,12 @@ class PiLidarEstop(Node):
         trigger = False
         reason = ''
         if scan_fresh and vx > 0.015:
-            # Allow close slow fine-approach up to 3 cm from front bumper (vx <= 0.10 m/s),
-            # while keeping full braking margin (11..16 cm) during normal/fast Nav2 travel.
+            # Allow close slow fine-approach up to 5 cm from front bumper (vx <= 0.10 m/s),
+            # while keeping full braking margin (9..16 cm) during normal/fast Nav2 travel.
             if vx <= 0.10:
-                margin_f = 0.03
+                margin_f = 0.05
             else:
-                margin_f = max(0.08, 0.03 + 0.65 * (vx - 0.10))
+                margin_f = max(0.09, 0.05 + 0.65 * (vx - 0.10))
             if self.front_clear_m < margin_f and self.front_hits >= 3:
                 trigger = True
                 reason = f'FRONT bumper clearance {self.front_clear_m*100:.1f}cm < {margin_f*100:.1f}cm (vx={vx:+.2f})'

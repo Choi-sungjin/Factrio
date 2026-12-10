@@ -1436,16 +1436,16 @@ class FreeRobot(Node):
         vis_objs.sort(key=lambda o: o['r_arm_m'])
         self._last_visible_objects = vis_objs[:5]
 
-        # --- 2) Arena-wide costmap trash/obstacle marks (excludes close chassis ring to avoid false costmap obstacles) ---
+        # --- 2) Arena-wide costmap trash/obstacle marks (excludes close chassis ring; catches flat 3.9cm paper packs too!) ---
         keep = (
             not_chassis
             & not_ee
-            & (pts_b[:, 2] > 0.048)
+            & (pts_b[:, 2] > 0.028)
             & (pts_b[:, 2] < 0.24)
             & (rad_b < 1.30)
         )
         obj = pts_b[keep]
-        if len(obj) < 25:
+        if len(obj) < 20:
             self._reconcile_visible_trash_with_depth(pts_b, set())
             return 0
 
@@ -1466,16 +1466,16 @@ class FreeRobot(Node):
         pt_labels = labels[gy, gx]
         for lbl in range(1, num_labels):
             cpts = obj[pt_labels == lbl]
-            if len(cpts) < 25:
+            if len(cpts) < 20:
                 continue
             lo = np.percentile(cpts, 5, axis=0)
             hi = np.percentile(cpts, 95, axis=0)
             dx = float(hi[0] - lo[0])
             dy = float(hi[1] - lo[1])
             dz = float(hi[2])
-            if dx > 0.35 or dy > 0.35 or dx < 0.025 or dy < 0.025 or dz < 0.048:
+            if dx > 0.35 or dy > 0.35 or dx < 0.022 or dy < 0.022 or dz < 0.032:
                 continue
-            if float(np.percentile(cpts[:, 2], 80)) < 0.055:
+            if float(np.percentile(cpts[:, 2], 80)) < 0.035:
                 continue
             cx = float(0.5 * (lo[0] + hi[0]))
             cy = float(0.5 * (lo[1] + hi[1]))
@@ -3430,16 +3430,37 @@ class FreeRobot(Node):
         return res
 
     def drop_in_bin(self, tag_id: int, standoff_m: float = 0.39, auto_navigate: bool = True, backup_dist: float = 0.24):
-        """One-shot place_first bin drop: align_to_bin -> extend arm over bin -> release -> safe 24cm backup + stow."""
+        """One-shot place_first bin drop: uses known_bins directly when already within arm reach (no Pi-tag re-alignment needed),
+        extends arm over bin from any angle, releases, captures wrist RGB to verify item in bin, then look_back + safe backup + stow."""
         tag_id = int(tag_id)
         if tag_id not in TAG_KINDS:
             return {'ok': False, 'message': f'invalid tag_id {tag_id} (expected 30, 31, or 32)', 'images': [], 'state': {}}
-        al = self.align_to_bin(tag_id=tag_id, standoff_m=float(standoff_m), auto_navigate=bool(auto_navigate))
-        if not al.get('ok'):
-            al['message'] = f'drop_in_bin(tag={tag_id}) aborted at align: ' + str(al.get('message', ''))
-            return al
-        ba = (al.get('state') or {}).get('bin_alignment') or {}
-        rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.275, 'pitch': -0.10}
+
+        # Fast direct-drop path: if bin is already in known_bins and robot is within 0.48 m (no need to spin & re-detect tag with Pi cam!)
+        rec = None
+        direct_note = ''
+        binfo = self.bin_memory.get(tag_id)
+        cur_m = self.lookup_pose('map')
+        if binfo and 'map_xy' in binfo and cur_m is not None:
+            bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
+            dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
+            if dist_bin <= 0.48:
+                dyn = self._compute_bin_drop_target_base(tag_id)
+                if dyn is not None:
+                    q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
+                    if q_chk is not None:
+                        rec = dyn
+                        direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
+
+        if rec is None:
+            al = self.align_to_bin(tag_id=tag_id, standoff_m=float(standoff_m), auto_navigate=bool(auto_navigate))
+            if not al.get('ok'):
+                al['message'] = f'drop_in_bin(tag={tag_id}) aborted at align: ' + str(al.get('message', ''))
+                return al
+            ba = (al.get('state') or {}).get('bin_alignment') or {}
+            rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.275, 'pitch': -0.10}
+            direct_note = 'aligned'
+
         arm_res = self.move_arm(
             x=float(rec.get('x', 0.255)),
             y=float(rec.get('y', 0.0)),
@@ -3452,6 +3473,20 @@ class FreeRobot(Node):
             return arm_res
         g_ok, g_meas = self._send_gripper(0.0185, duration=0.40)
         self._holding_item = False
+        # Capture wrist camera snapshot right over the bin so AI visually verifies the dropped item inside the bin!
+        wrist_verify_img = None
+        self._wait_fresh_wrist(timeout=1.2, settle_s=0.20, require_wrist=True)
+        with self.lock:
+            w_msg = self.cams['wrist']['rgb']
+            w_rx = self.cams['wrist']['rgb_rx']
+        if w_msg is not None:
+            try:
+                w_rgb = decode_rgb(w_msg)
+                w_small = cv2.resize(w_rgb, (224, 168), interpolation=cv2.INTER_AREA)
+                w_age = round(max(0.0, time.monotonic() - w_rx), 2)
+                wrist_verify_img = {'camera': 'wrist_drop_verify', 'jpeg': encode_jpeg_b64(w_small, quality=75), 'stamp': round(time.time() - w_age, 3), 'age_s': w_age}
+            except Exception:
+                pass
         # Automatic look_back D435 floor-depth check so backup NEVER runs over low floor items behind the robot
         rear_floor_note = 'clear'
         rear_floor_clear_m = None
@@ -3498,9 +3533,11 @@ class FreeRobot(Node):
         else:
             post = self.move_arm(preset='stow', duration=0.75)
         res = self.observe(wait_sec=0.8, pi_only=True)
+        if wrist_verify_img is not None:
+            res['images'] = [wrist_verify_img] + list(res.get('images') or [])
         res['ok'] = bool(g_ok)
         res['message'] = (
-            f'drop_in_bin(tag={tag_id} {TAG_KINDS[tag_id]}): dropped (gripper={g_meas}) '
+            f'drop_in_bin(tag={tag_id} {TAG_KINDS[tag_id]}, {direct_note}): dropped (gripper={g_meas}) '
             f'rear_check={rear_floor_note} backed_up={safe_back:.2f}m + stowed'
         )
         return res
