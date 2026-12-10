@@ -2278,6 +2278,49 @@ class FreeRobot(Node):
                         return res
                     parts.append(f'floor_guard clamped {distance:.2f}->{safe_d:.2f}m (obj@{block_x:.2f}m)')
                     distance = safe_d
+            elif distance < -0.02 and not ignore_lidar and not self.sim_time:
+                # Rear backup evidence guard: verify rear floor via look_back D435 depth (unless already looking back) + rear LiDAR
+                want_back = abs(distance)
+                with self.lock:
+                    q_prev = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
+                did_look_back = False
+                if q_prev is None or q_prev[0] > -2.0:
+                    self._send_smooth_arm([-2.80, -0.50, -0.10, 1.15], duration=0.75)
+                    self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
+                    did_look_back = True
+                rear_floor_clear = want_back
+                rear_note = 'rear_floor=clear'
+                try:
+                    vis_rear = self._auto_scan_depth_to_costmap() or []
+                    nearest_rx = None
+                    for vo in vis_rear:
+                        bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
+                        rx = float(bpt.get('x', 0.0))
+                        ry = float(bpt.get('y', 9.9))
+                        if -0.65 < rx < -0.14 and abs(ry) < 0.165:
+                            if nearest_rx is None or rx > nearest_rx:
+                                nearest_rx = rx
+                    if nearest_rx is not None:
+                        rear_floor_clear = max(0.0, (-0.20 - nearest_rx) - 0.05)
+                        rear_note = f'rear_floor_obj@{abs(nearest_rx):.2f}m(cap={rear_floor_clear:.2f}m)'
+                except Exception:
+                    pass
+                rear_lidar = self.lidar_min_in_cone('back')
+                safe_back = want_back if rear_lidar is None else max(0.0, min(want_back, rear_lidar - 0.14))
+                safe_back = min(safe_back, rear_floor_clear)
+                if did_look_back and q_prev is not None:
+                    self._send_smooth_arm(q_prev, duration=0.70)
+                if safe_back < 0.015:
+                    self._wait_fresh_wrist(timeout=1.8, settle_s=0.25)
+                    res = self.observe(wait_sec=0.8)
+                    res['ok'] = False
+                    res['message'] = f'move_base backup blocked ({rear_note}, rear_lidar={rear_lidar}); rear path not clear.'
+                    return res
+                if safe_back < want_back - 0.005:
+                    parts.append(f'rear_guard clamped {-want_back:.2f}->{-safe_back:.2f}m ({rear_note})')
+                    distance = -safe_back
+                else:
+                    parts.append(rear_note)
             d_ok, d_msg = self._wheel_drive(distance, speed=float(speed), stop_dist=float(stop_dist), ignore_lidar=ignore_lidar)
             parts.append(d_msg)
             ok = d_ok
