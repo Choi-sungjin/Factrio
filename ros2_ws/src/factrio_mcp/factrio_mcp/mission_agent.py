@@ -113,7 +113,7 @@ def _call_responses_api(
     return resp.json()
 
 
-def _estimate_turn_cost(model: str, service_tier: str, u_in: int, u_cached: int, u_out: int) -> float:
+def _estimate_cost(model: str, service_tier: str, tot_in: int, tot_cached: int, tot_out: int) -> float:
     # Approximate dashboard rates ($/1M tokens)
     if 'terra' in model:
         rate_in, rate_cch, rate_out = 0.25, 0.06, 1.50
@@ -121,14 +121,13 @@ def _estimate_turn_cost(model: str, service_tier: str, u_in: int, u_cached: int,
         rate_in, rate_cch, rate_out = 2.00, 0.45, 8.00
     else:
         rate_in, rate_cch, rate_out = 1.25, 0.25, 5.00
-    uncached = max(0, u_in - u_cached)
-    return (uncached * rate_in + u_cached * rate_cch + u_out * rate_out) / 1_000_000.0
+    uncached = max(0, tot_in - tot_cached)
+    return (uncached * rate_in + tot_cached * rate_cch + tot_out * rate_out) / 1_000_000.0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description='Direct OpenAI API interactive/autonomous runner for Astra')
-    ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'), help='Smart tier model (panorama & error recovery)')
-    ap.add_argument('--fast-model', default=os.environ.get('ASTRA_FAST_MODEL', 'gpt-6.1-terra'), help='Cheap tier model (routine turns; set same as --model to disable routing)')
+    ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'))
     ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
     ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '1')))
@@ -149,8 +148,8 @@ def main() -> int:
 
     backend = Backend()
     print(
-        f'[astra_agent] smart={args.model}({args.service_tier}) fast={args.fast_model} reasoning={args.reasoning} '
-        f'keep_turns={args.keep_turns} keep_images={args.keep_images} detail={args.image_detail} log={log_path}',
+        f'[astra_agent] model={args.model} reasoning={args.reasoning} tier={args.service_tier} '
+        f'keep_images={args.keep_images} detail={args.image_detail} log={log_path}',
         flush=True,
     )
     print('[astra_agent] 대화형 모드 준비 완료! (명령어: /mission 자동3종미션, /stop 긴급정지, /tokens 토큰확인, /reset 대화초기화, /quit 종료)', flush=True)
@@ -160,8 +159,8 @@ def main() -> int:
         backend.call({
             'op': 'codex_log',
             'source': 'agent',
-            'msg': f'Direct Agent ready (smart={args.model}, fast={args.fast_model}, keep_turns={args.keep_turns})',
-            'tokens': {'turn': 0, 'model': f'{args.model}/{args.fast_model}', 'total_tokens': 0, 'est_cost_usd': 0.0},
+            'msg': f'Direct Python Agent ready ({args.model}/{args.reasoning}/{args.service_tier}, keep_img={args.keep_images})',
+            'tokens': {'turn': 0, 'model': args.model, 'total_tokens': 0, 'est_cost_usd': 0.0},
         })
     except Exception:
         pass
@@ -170,7 +169,6 @@ def main() -> int:
     completed_log: list[str] = []
     start_pose_memo: dict[str, Any] = {}
     tot_in = tot_cached = tot_out = 0
-    tot_cost = 0.0
     turn = 0
     t_start = time.monotonic()
 
@@ -203,20 +201,17 @@ def main() -> int:
         history = [header_msg] + tail
 
     def _run_user_message(user_text: str):
-        nonlocal tot_in, tot_cached, tot_out, tot_cost, turn
+        nonlocal tot_in, tot_cached, tot_out, turn
         history.append({'role': 'user', 'content': [{'type': 'input_text', 'text': user_text}]})
-        use_smart = True  # First turn of user request uses smart model; routine ok turns route to fast_model
         for _ in range(args.max_turns):
             turn += 1
             active_imgs = _prune_old_images(history, keep_last_n=args.keep_images)
-            cur_model = args.model if use_smart else args.fast_model
-            cur_tier = args.service_tier if cur_model == args.model else 'default'
             t0 = time.monotonic()
             data = _call_responses_api(
                 api_key=api_key,
-                model=cur_model,
+                model=args.model,
                 reasoning_effort=args.reasoning,
-                service_tier=cur_tier,
+                service_tier=args.service_tier,
                 instructions=instructions,
                 tools=tools,
                 history=history,
@@ -229,8 +224,7 @@ def main() -> int:
             tot_in += u_in
             tot_cached += u_cch
             tot_out += u_out
-            tot_cost += _estimate_turn_cost(cur_model, cur_tier, u_in, u_cch, u_out)
-            est_cost = tot_cost
+            est_cost = _estimate_cost(args.model, args.service_tier, tot_in, tot_cached, tot_out)
 
             output_items = data.get('output') or []
             assistant_texts = []
@@ -255,7 +249,7 @@ def main() -> int:
             ai_msg = ' '.join(t for t in assistant_texts if t)
             tok_summary = {
                 'turn': turn,
-                'model': f'{cur_model} ({cur_tier})',
+                'model': f'{args.model} ({args.service_tier})',
                 'last_in': u_in,
                 'last_cached': u_cch,
                 'last_out': u_out,
@@ -268,7 +262,7 @@ def main() -> int:
                 'elapsed_s': round(time.monotonic() - t_start, 1),
             }
             print(
-                f'[T{turn:02d} | {cur_model} | {dt_llm:.1f}s | in={u_in:,}(cch={u_cch:,}) out={u_out} | '
+                f'[T{turn:02d} | {dt_llm:.1f}s | in={u_in:,}(cch={u_cch:,}) out={u_out} | '
                 f'tot={tot_in+tot_out:,} (${est_cost:.3f}) | imgs={active_imgs}] {ai_msg}',
                 flush=True,
             )
@@ -293,7 +287,6 @@ def main() -> int:
             pending_images = []
             last_state_seen = None
             dropped_item_ok = False
-            next_use_smart = False
             for fc in func_calls:
                 fname = fc['name']
                 call_id = fc['call_id']
@@ -318,9 +311,6 @@ def main() -> int:
                     'state': st_now,
                 }
                 print(f'  <- {fname} ({dt_tool:.1f}s) ok={text_payload["ok"]} msg={str(text_payload["message"])[:140]}', flush=True)
-                # Escalate next turn to smart model (gpt-6.2-sol) ONLY on panorama analysis or failure recovery
-                if (not text_payload['ok']) or fname == 'scan_panorama':
-                    next_use_smart = True
                 if fname in ('scan_panorama', 'grasp_at', 'approach_and_grasp', 'drop_in_bin', 'run_batch', 'stop'):
                     completed_log.append(f'{fname}: {"OK" if text_payload["ok"] else "FAIL"} ({str(text_payload["message"])[:90]})')
                 if fname == 'drop_in_bin' and text_payload['ok']:
@@ -337,7 +327,6 @@ def main() -> int:
                         det = 'auto' if 'panorama' in cam or fname == 'scan_panorama' else args.image_detail
                         pending_images.append((cam, b64, det))
 
-            use_smart = next_use_smart
             # 0ms in-memory compaction: full reset right after each successful bin drop, or sliding window every N turns
             if dropped_item_ok:
                 _compact_history(latest_state=last_state_seen, force=True)
@@ -379,7 +368,8 @@ def main() -> int:
                 print('[astra_agent] 대화 히스토리를 초기화했습니다 (누적 토큰 카운터는 유지).')
                 continue
             if user_in == '/tokens':
-                print(f'[tokens] turns={turn} in={tot_in:,} (cached={tot_cached:,}) out={tot_out:,} total={tot_in+tot_out:,} est=${tot_cost:.4f}')
+                est = _estimate_cost(args.model, args.service_tier, tot_in, tot_cached, tot_out)
+                print(f'[tokens] turns={turn} in={tot_in:,} (cached={tot_cached:,}) out={tot_out:,} total={tot_in+tot_out:,} est=${est:.4f}')
                 continue
             if user_in == '/mission':
                 user_in = DEFAULT_MISSION_PROMPT
