@@ -3422,7 +3422,8 @@ class FreeRobot(Node):
                                 still_hits = 0
                         prev_q = cur_q
                     time.sleep(0.06)
-                time.sleep(0.55)
+                # Wait for a FRESH frame that arrives strictly AFTER arm motion has settled (zero Wi-Fi motion blur!)
+                self._wait_fresh_wrist(timeout=2.5, settle_s=0.45, require_wrist=True)
             else:
                 time.sleep(0.20)
             with self.lock:
