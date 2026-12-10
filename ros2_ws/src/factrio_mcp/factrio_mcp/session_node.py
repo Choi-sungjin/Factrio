@@ -2290,8 +2290,10 @@ class FreeRobot(Node):
                     vis_now = self._auto_scan_depth_to_costmap() or []
                 except Exception:
                     vis_now = []
+                standoff_m = 0.145  # 5cm clear of +0.095m front bumper, keeps object center (~0.175m, r_arm=0.255m) inside 0.27m reach
                 block_x = None
                 block_y = 0.0
+                live_pts = []
                 for vo in vis_now:
                     try:
                         bxy = vo.get('base_xy')
@@ -2300,31 +2302,40 @@ class FreeRobot(Node):
                         else:
                             bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
                             ox, oy = float(bpt.get('x', 9.9)), float(bpt.get('y', 9.9))
-                        if 0.05 < ox < (distance + 0.175) and abs(oy) < 0.155:
+                        live_pts.append((ox, oy))
+                        if 0.05 < ox < (distance + standoff_m) and abs(oy) < 0.155:
                             if block_x is None or ox < block_x:
                                 block_x, block_y = ox, oy
                     except Exception:
                         continue
                 # Also check known pending items in item_memory (protects transparent PET / stowed-arm drives!)
+                # Skip entries that were just nudged or are already superseded by a live D435 detection nearby.
                 cur_mp = self.lookup_pose('map')
                 if cur_mp is not None:
                     cyaw = float(cur_mp['yaw_rad'])
                     c_y, s_y = math.cos(cyaw), math.sin(cyaw)
                     for it_v in self.item_memory.values():
-                        if not isinstance(it_v, dict) or it_v.get('status') == 'picked' or 'map_xy' not in it_v:
+                        if (
+                            not isinstance(it_v, dict)
+                            or it_v.get('status') == 'picked'
+                            or it_v.get('nudged')
+                            or 'map_xy' not in it_v
+                        ):
                             continue
                         try:
                             dx_m = float(it_v['map_xy'][0]) - float(cur_mp['x'])
                             dy_m = float(it_v['map_xy'][1]) - float(cur_mp['y'])
                             ox = dx_m * c_y + dy_m * s_y
                             oy = -dx_m * s_y + dy_m * c_y
-                            if 0.05 < ox < (distance + 0.175) and abs(oy) < 0.155:
+                            if any(math.hypot(ox - lx, oy - ly) < 0.18 for lx, ly in live_pts):
+                                continue
+                            if 0.05 < ox < (distance + standoff_m) and abs(oy) < 0.155:
                                 if block_x is None or ox < block_x:
                                     block_x, block_y = ox, oy
                         except Exception:
                             continue
                 if block_x is not None:
-                    safe_d = max(0.0, block_x - 0.175)
+                    safe_d = max(0.0, block_x - standoff_m)
                     if safe_d < 0.012:
                         self._wait_fresh_wrist(timeout=2.0, settle_s=0.25)
                         res = self.observe(wait_sec=0.8)
@@ -3892,6 +3903,16 @@ class FreeRobot(Node):
             moved += 1
         self._send_smooth_arm([0.0, -0.50, -0.10, 1.15], duration=0.70)
         self._send_gripper(0.0185, duration=0.45)
+        if moved >= 2:
+            cur_mp = self.lookup_pose('map')
+            if cur_mp is not None:
+                cyaw = float(cur_mp['yaw_rad'])
+                nx_m = float(cur_mp['x']) + x * math.cos(cyaw) - y * math.sin(cyaw)
+                ny_m = float(cur_mp['y']) + x * math.sin(cyaw) + y * math.cos(cyaw)
+                for it_v in self.item_memory.values():
+                    if isinstance(it_v, dict) and it_v.get('status') != 'picked' and 'map_xy' in it_v:
+                        if math.hypot(float(it_v['map_xy'][0]) - nx_m, float(it_v['map_xy'][1]) - ny_m) < 0.22:
+                            it_v['nudged'] = True
         self._wait_fresh_wrist(timeout=2.0, settle_s=0.30, require_wrist=True)
         obs = self.observe(wait_sec=0.9)
         obs['ok'] = moved >= 2
