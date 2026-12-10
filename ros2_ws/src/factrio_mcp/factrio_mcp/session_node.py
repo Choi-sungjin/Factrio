@@ -2201,6 +2201,10 @@ class FreeRobot(Node):
             m = valid & (wrapped >= 0.39) & (wrapped <= 1.18)
         elif mode == 'front_right':
             m = valid & (wrapped >= -1.18) & (wrapped <= -0.39)
+        elif mode == 'back_left':
+            m = valid & (wrapped >= 1.96) & (wrapped <= 2.75)
+        elif mode == 'back_right':
+            m = valid & (wrapped >= -2.75) & (wrapped <= -1.96)
         elif mode == 'back':
             m = valid & (np.abs(wrapped) >= 2.53)
         else:
@@ -2266,6 +2270,24 @@ class FreeRobot(Node):
                                 block_x, block_y = ox, oy
                     except Exception:
                         continue
+                # Also check known pending items in item_memory (protects transparent PET / stowed-arm drives!)
+                cur_mp = self.lookup_pose('map')
+                if cur_mp is not None:
+                    cyaw = float(cur_mp['yaw_rad'])
+                    c_y, s_y = math.cos(cyaw), math.sin(cyaw)
+                    for it_v in self.item_memory.values():
+                        if not isinstance(it_v, dict) or it_v.get('status') == 'picked' or 'map_xy' not in it_v:
+                            continue
+                        try:
+                            dx_m = float(it_v['map_xy'][0]) - float(cur_mp['x'])
+                            dy_m = float(it_v['map_xy'][1]) - float(cur_mp['y'])
+                            ox = dx_m * c_y + dy_m * s_y
+                            oy = -dx_m * s_y + dy_m * c_y
+                            if 0.05 < ox < (distance + 0.175) and abs(oy) < 0.155:
+                                if block_x is None or ox < block_x:
+                                    block_x, block_y = ox, oy
+                        except Exception:
+                            continue
                 if block_x is not None:
                     safe_d = max(0.0, block_x - 0.175)
                     if safe_d < 0.012:
@@ -2299,7 +2321,7 @@ class FreeRobot(Node):
                     q_prev = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
                 did_look_back = False
                 if q_prev is None or q_prev[0] > -2.0:
-                    self._send_smooth_arm([-2.80, -0.50, -0.10, 1.15], duration=0.75)
+                    self._send_smooth_arm([-2.80, -0.9173, 0.5952, 0.9403], duration=0.75)
                     self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
                     did_look_back = True
                 try:
@@ -2425,7 +2447,8 @@ class FreeRobot(Node):
         lag_s = 0.14 if not self.sim_time else 0.0
         last_prog_t = time.monotonic()
         last_prog_s = 0.0
-        corner_guard = min(guard, 0.20) if (use_lidar and direction > 0) else 0.0
+        corner_guard = min(guard, 0.20) if use_lidar else 0.0
+        corner_cones = ('front_left', 'front_right') if direction > 0 else ('back_left', 'back_right')
         while time.monotonic() - t0 < timeout:
             if use_lidar:
                 near = self.lidar_min_in_cone(cone)
@@ -2433,8 +2456,8 @@ class FreeRobot(Node):
                     reason = 'lidar_stop'
                     stop_detail = f'{cone} obstacle at {near:.3f} m (< {guard:.3f} m)'
                     break
-                if direction > 0 and corner_guard > 0.0:
-                    for c_side in ('front_left', 'front_right'):
+                if corner_guard > 0.0:
+                    for c_side in corner_cones:
                         c_near = self.lidar_min_in_cone(c_side)
                         if c_near is not None and c_near < corner_guard:
                             reason = 'lidar_stop'
@@ -2580,7 +2603,7 @@ class FreeRobot(Node):
             'stow': [0.0, -1.31, 1.05, 0.26],
             'carry': [0.0, -0.747, 0.648, 0.099],
             'look_down': [0.0, -0.50, -0.10, 1.15],
-            'look_back': [-2.80, -0.50, -0.10, 1.15],
+            'look_back': [-2.80, -0.9173, 0.5952, 0.9403],
         }
         if preset is not None:
             if preset not in presets:
@@ -2684,7 +2707,7 @@ class FreeRobot(Node):
                 'stow': [0.0, -1.31, 1.05, 0.26],
                 'carry': [0.0, -0.747, 0.648, 0.099],
                 'look_down': [0.0, -0.50, -0.10, 1.15],
-                'look_back': [-2.80, -0.50, -0.10, 1.15],
+                'look_back': [-2.80, -0.9173, 0.5952, 0.9403],
             }
             if arm_preset is not None:
                 if arm_preset not in presets:
@@ -3654,7 +3677,7 @@ class FreeRobot(Node):
         rear_floor_clear_m = None
         want_back = max(0.0, min(0.35, float(backup_dist)))
         if want_back >= 0.05 and not self.sim_time:
-            self._send_smooth_arm([-2.80, -0.50, -0.10, 1.15], duration=0.80)
+            self._send_smooth_arm([-2.80, -0.9173, 0.5952, 0.9403], duration=0.80)
             self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
             with self.lock:
                 d_msg = self.cams['wrist']['depth']
