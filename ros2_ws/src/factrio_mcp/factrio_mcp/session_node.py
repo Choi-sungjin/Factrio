@@ -2886,12 +2886,31 @@ class FreeRobot(Node):
             pt.time_from_start = BuiltinDuration(sec=int(t), nanosec=int((t - int(t)) * 1e9))
             pts.append(pt)
         goal.trajectory.points = pts
-        gh = wait_future(self.arm_client.send_goal_async(goal), 5.0)
+        q_final = list(pts[-1].positions)
+        gh = wait_future(self.arm_client.send_goal_async(goal), 10.0)
+        if gh is None:
+            time.sleep(0.25)
+            gh = wait_future(self.arm_client.send_goal_async(goal), 10.0)
         if gh is None or not gh.accepted:
             return False, 'rejected'
-        result = wait_future(gh.get_result_async(), dur + 6.0)
-        ok = result is not None and int(result.status) == 4
-        return ok, f'status={result.status if result else "timeout"}'
+        result = wait_future(gh.get_result_async(), dur + 10.0)
+        if result is not None and int(result.status) == 4:
+            return True, 'status=4'
+        # Over lossy/high-RTT Wi-Fi, FollowJointTrajectory result packets can drop even when the
+        # Pi arm_controller completed the entry cleanly. Verify actual /joint_states before failing!
+        deadline = time.monotonic() + 2.0
+        max_err = 999.0
+        while True:
+            with self.lock:
+                q_cur = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
+            if q_cur is not None:
+                max_err = max(abs(q_cur[k] - q_final[k]) for k in range(4))
+                if max_err <= 0.085:
+                    return True, f'reached_via_joint_states(err={max_err:.3f}rad)'
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.10)
+        return False, f'status={result.status if result else "timeout"} err={max_err:.3f}rad'
 
     def _send_joint_waypoints(self, waypoints, duration: float = 1.45):
         """Send an explicit multi-waypoint joint trajectory (e.g. cuRobo 20Hz dome-arc keyframes)."""
@@ -2932,12 +2951,31 @@ class FreeRobot(Node):
             pt.time_from_start = BuiltinDuration(sec=int(t), nanosec=int((t - int(t)) * 1e9))
             pts.append(pt)
         goal.trajectory.points = pts
-        gh = wait_future(self.arm_client.send_goal_async(goal), 5.0)
+        q_final = list(pts[-1].positions)
+        gh = wait_future(self.arm_client.send_goal_async(goal), 10.0)
+        if gh is None:
+            time.sleep(0.25)
+            gh = wait_future(self.arm_client.send_goal_async(goal), 10.0)
         if gh is None or not gh.accepted:
             return False, 'rejected'
-        result = wait_future(gh.get_result_async(), dur + 6.0)
-        ok = result is not None and int(result.status) == 4
-        return ok, f'status={result.status if result else "timeout"}'
+        result = wait_future(gh.get_result_async(), dur + 10.0)
+        if result is not None and int(result.status) == 4:
+            return True, 'status=4'
+        # Over lossy/high-RTT Wi-Fi, FollowJointTrajectory result packets can drop even when the
+        # Pi arm_controller completed the entry cleanly. Verify actual /joint_states before failing!
+        deadline = time.monotonic() + 2.0
+        max_err = 999.0
+        while True:
+            with self.lock:
+                q_cur = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
+            if q_cur is not None:
+                max_err = max(abs(q_cur[k] - q_final[k]) for k in range(4))
+                if max_err <= 0.085:
+                    return True, f'reached_via_joint_states(err={max_err:.3f}rad)'
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.10)
+        return False, f'status={result.status if result else "timeout"} err={max_err:.3f}rad'
 
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
