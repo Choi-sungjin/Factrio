@@ -3984,6 +3984,8 @@ class FreeRobot(Node):
         return res
 
     def dispatch(self, req: dict):
+        # Strip explicit JSON null values so optional float(req.get(k, default)) calls never raise TypeError
+        req = {k: v for k, v in req.items() if v is not None}
         op = req.get('op')
         if op == 'codex_log':
             src = str(req.get('source', 'ai'))

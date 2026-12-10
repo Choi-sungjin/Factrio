@@ -413,6 +413,19 @@ def main() -> int:
                 t_tool = time.monotonic()
                 if fname == 'finish_mission':
                     res = _exec_finish_mission()
+                elif fname == 'run_batch' and isinstance(fargs.get('steps'), list) and any(
+                    isinstance(s, dict) and (s.get('op') == 'finish_mission' or s.get('tool') == 'finish_mission')
+                    for s in fargs['steps']
+                ):
+                    pre_steps = [s for s in fargs['steps'] if not (isinstance(s, dict) and (s.get('op') == 'finish_mission' or s.get('tool') == 'finish_mission'))]
+                    if pre_steps:
+                        res = backend.call({'op': 'run_batch', 'steps': pre_steps})
+                        if res.get('ok'):
+                            fin = _exec_finish_mission()
+                            fin['message'] = f'{res.get("message", "")} | finish_mission: {fin.get("message", "")}'
+                            res = fin
+                    else:
+                        res = _exec_finish_mission()
                 else:
                     res = backend.call({'op': fname, **fargs})
                 dt_tool = time.monotonic() - t_tool
