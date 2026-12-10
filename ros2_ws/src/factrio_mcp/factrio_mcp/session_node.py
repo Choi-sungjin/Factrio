@@ -3161,18 +3161,19 @@ class FreeRobot(Node):
             out = cv2.resize(out, (2048, max(200, int(round(out.shape[0] * scale)))), interpolation=cv2.INTER_AREA)
         return out
 
-    def scan_panorama(self, angles=None, stow_after: bool = True, sweep_speed_rad_s: float = 0.40):
+    def scan_panorama(self, angles=None, stow_after: bool = True, sweep_speed_rad_s: float = 0.35):
         if not angles:
-            # 8 symmetric views (44.0 deg step < 55.6 deg HFOV => narrow 11.6 deg overlap: zero blind spots AND zero parallax object duplication!)
-            angles = [2.68, 1.91, 1.15, 0.38, -0.38, -1.15, -1.91, -2.68]
+            # 12 dense views (~28 deg step << 55.6 deg HFOV) so occasional Wi-Fi frame drops never leave black gaps!
+            angles = [round(2.68 - i * (5.36 / 11.0), 3) for i in range(12)]
         angles = [max(-2.72, min(2.72, float(a))) for a in angles]
         sweep_speed_rad_s = max(0.15, min(2.0, float(sweep_speed_rad_s)))
         if not self.arm_client.wait_for_server(timeout_sec=10.0):
             return {'ok': False, 'message': '/arm_controller/follow_joint_trajectory unavailable'}
         cur_grip = self.joint_summary().get('gripper')
         if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
-            # Empty closed/half-closed gripper blocks bottom-center camera view; open wide automatically
-            self._send_gripper(0.0185, duration=0.40)
+            # Empty closed/half-closed gripper blocks bottom-center camera view; open wide and wait to finish
+            self._send_gripper(0.0185, duration=0.60)
+            time.sleep(0.20)
         # Dual-tier continuous 360 panorama (non-stop sweep, 30 deg capture flags, zero blind spots):
         #  - Pass 1 (UPPER / FAR):  j2=-0.50, j3=-0.10, j4=+0.42 (+2.72 -> -2.72 rad continuous)
         #  - Pass 2 (LOWER / NEAR): j2=-0.9173, j3=+0.5952, j4=+0.9403 (-2.72 -> +2.72 rad continuous, reversed)
@@ -3294,12 +3295,37 @@ class FreeRobot(Node):
                 self._auto_scan_depth_to_costmap(dep_msg, dep_info)
                 pass_frames.append((j1_val, rgb, tags))
                 views.append({'tier': tier_name, 'joint1_rad': round(j1_val, 3), 'deg': round(math.degrees(j1_val), 1), 'tags': tags})
+            # Auto-patch any large angular gap (> 48 deg) caused by transient Wi-Fi frame drops
+            if len(pass_frames) >= 2:
+                sorted_j1 = sorted(f[0] for f in pass_frames)
+                gap_targets = []
+                for k in range(len(sorted_j1) - 1):
+                    if (sorted_j1[k + 1] - sorted_j1[k]) > 0.84:
+                        gap_targets.append(0.5 * (sorted_j1[k] + sorted_j1[k + 1]))
+                for gt in gap_targets[:2]:
+                    ok_g, _ = self._send_smooth_arm([gt, j2_p, j3_p, j4_p], duration=0.80)
+                    if not ok_g:
+                        continue
+                    self._wait_fresh_wrist(timeout=1.4, settle_s=0.18, require_wrist=True)
+                    with self.lock:
+                        rgb_g = self.cams['wrist']['rgb']
+                        dep_g = self.cams['wrist']['depth']
+                        info_g = self.cams['wrist']['rgb_info']
+                        dep_info_g = self.cams['wrist']['depth_info'] or info_g
+                        j1_g = float(self.joints.get('joint1', gt))
+                    if rgb_g is not None:
+                        rgb_dec = decode_rgb(rgb_g)
+                        tags_g = self._get_tags('wrist', rgb_dec, info_g)
+                        self._record_tags_to_bin_memory('wrist', tags_g, dep_g, dep_info_g)
+                        self._auto_scan_depth_to_costmap(dep_g, dep_info_g)
+                        pass_frames.append((j1_g, rgb_dec, tags_g))
+                        views.append({'tier': tier_name, 'joint1_rad': round(j1_g, 3), 'deg': round(math.degrees(j1_g), 1), 'tags': tags_g})
             return pass_frames, None
 
         # High-tucked dual-tier 360 panorama:
-        # - UPPER (-0.85, +0.25, +0.77): z_wr=0.35m (zero deck occlusion), pitch=+10deg [0.55m..inf], r_max=0.146m (4cm tucked vs old 0.186m)
+        # - UPPER (-0.85, +0.25, +0.65): z_wr=0.35m (zero deck occlusion), pitch=+3deg [0.75m..inf] + full AprilTag wall height, r_max=0.148m
         # - LOWER (-0.9173, +0.5952, +0.9403): z_wr=0.31m, pitch=+35deg [0.19m..0.96m], r_max=0.133m (inside chassis) -> 0m blind ring!
-        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.85, 0.25, 0.77, 'upper_far')
+        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.85, 0.25, 0.65, 'upper_far')
         if err_u:
             return {'ok': False, 'message': err_u}
         frames_lower, err_l = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.9173, 0.5952, 0.9403, 'lower_near')
@@ -3358,7 +3384,7 @@ class FreeRobot(Node):
         if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
             self._send_gripper(0.0185, duration=0.40)
 
-        poses = [('wrist_focus_far', (-0.85, 0.25, 0.77))]
+        poses = [('wrist_focus_far', (-0.85, 0.25, 0.65))]
         if include_near:
             # High-tucked near sweep (z_wr=0.31m clear of deck/LiDAR, r_max=0.133m inside chassis)
             poses.append(('wrist_focus_near', (-0.9173, 0.5952, 0.9403)))
