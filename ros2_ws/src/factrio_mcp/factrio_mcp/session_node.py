@@ -2243,6 +2243,38 @@ class FreeRobot(Node):
                 res['message'] = f'move_base stopped during rotate: {r_msg}'
                 return res
         if abs(distance) > 0.008:
+            # Floor-object collision guard: LiDAR (17cm high) misses 4-7cm floor trash, so clamp/block forward drive into visible floor objects
+            if distance > 0.008 and not ignore_lidar:
+                vis_now = []
+                try:
+                    vis_now = self._auto_scan_depth_to_costmap() or []
+                except Exception:
+                    vis_now = []
+                block_x = None
+                block_y = 0.0
+                for vo in vis_now:
+                    try:
+                        bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
+                        ox = float(bpt.get('x', 9.9))
+                        oy = float(bpt.get('y', 9.9))
+                        if 0.05 < ox < (distance + 0.175) and abs(oy) < 0.155:
+                            if block_x is None or ox < block_x:
+                                block_x, block_y = ox, oy
+                    except Exception:
+                        continue
+                if block_x is not None:
+                    safe_d = max(0.0, block_x - 0.175)
+                    if safe_d < 0.012:
+                        self._wait_fresh_wrist(timeout=2.0, settle_s=0.25)
+                        res = self.observe(wait_sec=0.8)
+                        res['ok'] = False
+                        res['message'] = (
+                            f'move_base blocked: floor object ahead at base ({block_x:.2f},{block_y:.2f})m; '
+                            f'do not drive into it (use grasp_at/nudge_object or back up).'
+                        )
+                        return res
+                    parts.append(f'floor_guard clamped {distance:.2f}->{safe_d:.2f}m (obj@{block_x:.2f}m)')
+                    distance = safe_d
             d_ok, d_msg = self._wheel_drive(distance, speed=float(speed), stop_dist=float(stop_dist), ignore_lidar=ignore_lidar)
             parts.append(d_msg)
             ok = d_ok
@@ -3610,16 +3642,61 @@ class FreeRobot(Node):
             obs['message'] = f'approach_and_grasp: reached ({tx:.2f},{ty:.2f}) in look_down, but no depth cluster in visible_objects (transparent PET?); use measure_pixel -> grasp_at.'
             return obs
         if not cand.get('jaw_fit_68mm', False):
-            obs['ok'] = False
-            obs['message'] = (
-                f'approach_and_grasp: reached ({tx:.2f},{ty:.2f}) in look_down, object waist={cand.get("waist_across_jaw_mm")}mm > 68mm '
-                f'(axis_off={cand.get("axis_off_arm_deg")}deg); push one end or align along long axis then grasp_at.'
-            )
-            return obs
+            # Auto one-shot nudge to rotate >68mm sideways object, then re-check once before falling back
+            rec0 = cand.get('recommended_grasp') or cand.get('base_m') or {}
+            nx = float(rec0.get('x', 0.20))
+            ny = float(rec0.get('y', 0.0))
+            nudge_res = self.nudge_object(nx, ny, side='right' if ny <= 0.0 else 'left', sweep_m=0.075)
+            obs2 = nudge_res if nudge_res.get('state') else self.observe(wait_sec=1.0)
+            vis2 = (obs2.get('state') or {}).get('visible_objects') or []
+            cand2 = next((o for o in vis2 if float(o.get('r_arm_m', 9.9)) <= 0.42), None)
+            if cand2 is not None and cand2.get('jaw_fit_68mm', False):
+                cand = cand2
+            else:
+                obs2['ok'] = False
+                w_mm = cand2.get('waist_across_jaw_mm') if cand2 else cand.get('waist_across_jaw_mm')
+                obs2['message'] = (
+                    f'approach_and_grasp: auto-nudged once at ({nx:.2f},{ny:.2f}), still waist={w_mm}mm > 68mm; '
+                    f'use measure_pixel -> grasp_at or nudge_object.'
+                )
+                return obs2
         rec = cand.get('recommended_grasp') or {}
         gx, gy, gz = float(rec.get('x', 0.18)), float(rec.get('y', 0.0)), float(rec.get('z', 0.032))
         gp = float(rec.get('pitch', 0.95))
         return self.grasp_at(gx, gy, gz, pitch=gp)
+
+    def nudge_object(self, x: float, y: float, side: str = 'right', sweep_m: float = 0.075):
+        """One-shot closed-gripper sweep on one end of a wide (>68mm) object to rotate it into graspable orientation."""
+        x = float(x)
+        y = float(y)
+        sweep_m = max(0.03, min(0.11, float(sweep_m)))
+        sgn = -1.0 if str(side).lower().startswith('r') else 1.0
+        # Start slightly to the outer side of one end, dip down to z=0.036, sweep across end to pivot object, lift & look_down
+        y_start = y + sgn * 0.055
+        y_end = y_start - sgn * sweep_m
+        x_end = max(0.14, min(0.28, x + 0.025))
+        pts = [
+            (x, y_start, 0.095, 0.95, 0.65),
+            (x, y_start, 0.036, 0.95, 0.55),
+            (x_end, y_end, 0.036, 0.95, 0.65),
+            (x_end, y_end, 0.105, 0.90, 0.55),
+        ]
+        self._send_gripper(-0.0084, duration=0.45)
+        moved = 0
+        for px, py, pz, pp, dur in pts:
+            sol = self._solve_arm_auto_pitch(px, py, pz, pp)
+            if sol is None:
+                continue
+            q, _ = sol
+            self._send_smooth_arm(q, duration=dur)
+            moved += 1
+        self._send_smooth_arm([0.0, -0.50, -0.10, 1.15], duration=0.70)
+        self._send_gripper(0.0185, duration=0.45)
+        self._wait_fresh_wrist(timeout=2.0, settle_s=0.30, require_wrist=True)
+        obs = self.observe(wait_sec=0.9)
+        obs['ok'] = moved >= 2
+        obs['message'] = f'nudge_object ({side}, {moved}/4 pts) at ({x:.2f},{y:.2f}) -> look_down'
+        return obs
 
     def run_batch(self, steps: list):
         """Execute a sequence of up to 8 tool steps in a single LLM turn; stops immediately on first ok=False.
@@ -3961,6 +4038,13 @@ class FreeRobot(Node):
                 y=float(req['y']),
                 yaw=req.get('yaw'),
                 standoff_m=float(req.get('standoff_m', 0.26)),
+            )
+        if op == 'nudge_object':
+            return self.nudge_object(
+                x=float(req['x']),
+                y=float(req['y']),
+                side=str(req.get('side', 'right')),
+                sweep_m=float(req.get('sweep_m', 0.075)),
             )
         if op == 'run_batch':
             return self.run_batch(steps=req.get('steps') or [])

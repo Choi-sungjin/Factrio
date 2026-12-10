@@ -178,7 +178,7 @@ TOOLS = [
     },
     {
         'name': 'approach_and_grasp',
-        'description': 'Nav to open standoff near map (x,y), detect & grasp.',
+        'description': 'Nav to open standoff near map (x,y), detect & grasp (auto-nudges once if >68mm).',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -186,6 +186,20 @@ TOOLS = [
                 'y': {'type': 'number'},
                 'yaw': {'type': 'number'},
                 'standoff_m': {'type': 'number'},
+            },
+            'required': ['x', 'y'],
+        },
+    },
+    {
+        'name': 'nudge_object',
+        'description': 'One-shot closed-gripper sweep at base (x,y) to pivot >68mm object, then look_down.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'x': {'type': 'number'},
+                'y': {'type': 'number'},
+                'side': {'type': 'string', 'enum': ['right', 'left']},
+                'sweep_m': {'type': 'number'},
             },
             'required': ['x', 'y'],
         },

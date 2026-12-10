@@ -96,12 +96,24 @@ def _compact_json(obj: Any) -> str:
 
 
 def _should_attach_images(fname: str, res: dict[str, Any]) -> bool:
-    """Skip vision attachment on routine ok=True motion/grasp/drop turns where JSON state suffices."""
+    """Skip vision attachment on routine ok=True motion/arm/grasp/drop turns where JSON state suffices."""
     if not res.get('ok', False):
         return True
-    if fname in ('navigate_to', 'approach_and_grasp', 'drop_in_bin', 'run_batch', 'finish_mission', 'stop'):
+    if fname in (
+        'navigate_to', 'move_base', 'move_arm', 'move_robot', 'set_gripper',
+        'approach_and_grasp', 'drop_in_bin', 'run_batch', 'finish_mission', 'stop',
+    ):
         return False
     return True
+
+
+def _count_active_images(history: list[dict[str, Any]]) -> int:
+    active = 0
+    for item in history:
+        content = item.get('content')
+        if isinstance(content, list):
+            active += sum(1 for c in content if isinstance(c, dict) and c.get('type') == 'input_image')
+    return active
 
 
 def _prune_old_images(history: list[dict[str, Any]], keep_last_n: int = 2) -> int:
@@ -176,10 +188,10 @@ def main() -> int:
     ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'))
     ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
-    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '3')), help='Safety cap for images in history (keep >=3 so prefix cache stays intact during 1 item)')
-    ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '12')), help='Safety cap for tool turns before compaction (normal reset happens on drop_in_bin OK)')
+    ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '6')), help='Safety cap for images in history before 1-shot compaction (no per-turn prefix mutation)')
+    ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '16')), help='Safety cap for tool turns before compaction (normal reset happens on drop_in_bin OK)')
     ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'low'), choices=['low', 'high', 'auto'])
-    ap.add_argument('--max-turns', type=int, default=60)
+    ap.add_argument('--max-turns', type=int, default=100)
     ap.add_argument('--prompt', default='', help='Optional initial prompt (empty = interactive REPL)')
     ap.add_argument('--once', action='store_true', help='Exit after completing the initial prompt (non-interactive)')
     args = ap.parse_args()
@@ -305,7 +317,10 @@ def main() -> int:
         history.append({'role': 'user', 'content': content})
         for _ in range(args.max_turns):
             turn += 1
-            active_imgs = _prune_old_images(history, keep_last_n=args.keep_images)
+            active_imgs = _count_active_images(history)
+            if active_imgs > args.keep_images:
+                _prune_old_images(history, keep_last_n=max(1, args.keep_images // 2))
+                active_imgs = _count_active_images(history)
             t0 = time.monotonic()
             data = _call_responses_api(
                 api_key=api_key,
