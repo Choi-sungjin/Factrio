@@ -3155,10 +3155,10 @@ class FreeRobot(Node):
             tx = max(4, min(canvas_w - 110, cx_px - 36))
             cv2.putText(out, txt, (tx, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (240, 245, 255), 1, cv2.LINE_AA)
 
-        # Cap max width to 2048 px so JPEG stays crisp and fast for vision models
-        if out.shape[1] > 2048:
-            scale = 2048.0 / out.shape[1]
-            out = cv2.resize(out, (2048, max(200, int(round(out.shape[0] * scale)))), interpolation=cv2.INTER_AREA)
+        # Cap max width to 3072 px so far items (paper pack, PET, AprilTags) stay sharp for vision models
+        if out.shape[1] > 3072:
+            scale = 3072.0 / out.shape[1]
+            out = cv2.resize(out, (3072, max(200, int(round(out.shape[0] * scale)))), interpolation=cv2.INTER_AREA)
         return out
 
     def scan_panorama(self, angles=None, stow_after: bool = True, sweep_speed_rad_s: float = 0.45):
@@ -3365,7 +3365,7 @@ class FreeRobot(Node):
                 r = np.hstack([r, np.zeros((r.shape[0], w_max - r.shape[1], 3), dtype=np.uint8)])
             aligned_rows.append(r)
         pano = np.vstack(aligned_rows) if len(aligned_rows) > 1 else aligned_rows[0]
-        pano_b64 = encode_jpeg_b64(pano, quality=85)
+        pano_b64 = encode_jpeg_b64(pano, quality=92)
         return {
             'ok': True,
             'message': f'3-tier continuous 360 panorama stitched at {sweep_speed_rad_s:.2f} rad/s (upper={len(frames_upper)}, mid={len(frames_mid)}, lower={len(frames_lower)})',
