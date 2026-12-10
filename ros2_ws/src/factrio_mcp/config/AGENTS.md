@@ -33,7 +33,7 @@
 - **Measure & Compute `(x, y, z, pitch)`:**
   - Call `measure_pixel(u, v, label=..., points=[end1, end2])` using normalized `0..1` coordinates on **valid colored depth pixels** (avoid black no-depth holes).
   - Visually judge upright vs lying, long-axis orientation, and the narrowest graspable section:
-    - **PET bottle (light, transparent):** aim at opaque cap/red neck/label `+1.5 cm` inward from the front surface with steep vertical descent (`z=0.032, pitch=1.05`) so the light bottle is not pushed forward.
+    - **PET bottle (light, transparent):** prefer grasping the **opaque labeled body center** (`~60 mm < 68 mm`, rests stably on the floor with reliable depth, aim `+1.5 cm` inward, `z=0.032, pitch=0.95` lying / `z=0.085, pitch=0.30` upright); avoid aiming at the narrow floating cap/neck tip which easily slips or gets kicked away.
     - **Can:** aim at body center `+1.5 cm` inward from the camera-facing surface (`z=0.032, pitch=0.95` lying; `z=0.085, pitch=0.30` upright).
     - **Paper carton:** grasp across its narrow width (`z=0.032, pitch=0.95..1.05`).
   - Call `grasp_at(x, y, z, pitch)` directly without rotating the wheels (`joint1` reaches `+-152 deg` up to `r_arm <= 0.275 m`).

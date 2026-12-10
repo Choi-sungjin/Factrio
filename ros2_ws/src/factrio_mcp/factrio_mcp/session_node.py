@@ -3814,12 +3814,12 @@ class FreeRobot(Node):
             'state': {'known_items': self._known_items_summary()},
         }
 
-    def approach_and_grasp(self, x: float, y: float, yaw=None, standoff_m: float = 0.26, label: str | None = None):
+    def approach_and_grasp(self, x: float, y: float, yaw=None, standoff_m: float = 0.19, label: str | None = None):
         """Composite 1-turn skill: navigate to open-side standoff near map (x,y) -> aim joint1 look_down for AI RGB/Depth pose estimation."""
         tx, ty = float(x), float(y)
         if label:
             self._record_item_memory(label, tx, ty)
-        standoff = max(0.18, min(0.40, float(standoff_m)))
+        standoff = max(0.17, min(0.40, float(standoff_m)))
         cur = self.lookup_pose('map')
         if cur is None:
             return {'ok': False, 'message': 'approach_and_grasp: map pose unavailable', 'images': [], 'state': {}}
@@ -4241,7 +4241,7 @@ class FreeRobot(Node):
                 x=float(req['x']),
                 y=float(req['y']),
                 yaw=req.get('yaw'),
-                standoff_m=float(req.get('standoff_m', 0.26)),
+                standoff_m=float(req.get('standoff_m', 0.19)),
                 label=req.get('label'),
             )
         if op == 'nudge_object':
