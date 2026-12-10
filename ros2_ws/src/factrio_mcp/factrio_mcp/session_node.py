@@ -2570,13 +2570,17 @@ class FreeRobot(Node):
         if preset is not None:
             if preset not in presets:
                 return {'ok': False, 'message': f'unknown preset {preset} (use stow, carry, or look_down)'}
+            # Never fold to stow while holding an item (held item drops into LiDAR plane z=13.8cm and blocks Nav2!)
+            eff_preset = 'carry' if (preset == 'stow' and getattr(self, '_holding_item', False)) else preset
             # Open gripper before look_down/look_back when not holding an item so closed jaws never block D435 RGB/Depth
-            if preset in ('look_down', 'look_back') and not getattr(self, '_holding_item', False):
+            if eff_preset in ('look_down', 'look_back') and not getattr(self, '_holding_item', False):
                 g_cur = (self.joint_summary() or {}).get('gripper')
                 if g_cur is None or g_cur < 0.015:
                     self._send_gripper(0.0185, duration=0.45)
-            res = self.move_joints(presets[preset], duration=duration)
-            if preset in ('stow', 'carry'):
+            res = self.move_joints(presets[eff_preset], duration=duration)
+            if eff_preset != preset:
+                res['message'] = f'move_arm(stow->carry kept while holding item): ' + str(res.get('message', ''))
+            if eff_preset in ('stow', 'carry'):
                 res['images'] = []
             res['message'] = f'move_arm preset={preset} -> ' + res['message']
             return res
@@ -2857,7 +2861,10 @@ class FreeRobot(Node):
         if 0.08 < x < 0.148 and abs(y) < 0.165:
             rear_d = self.lidar_min_in_cone('back')
             want_back = min(0.07, max(0.04, 0.165 - x))
-            if rear_d is None or rear_d >= want_back + 0.14:
+            # Pre-check that backing up won't push target beyond 0.270m arm reach (avoids moving robot & invalidating coords!)
+            if math.hypot((x + want_back) - BASE_X, y) > 0.270:
+                want_back = 0.0
+            if want_back >= 0.02 and (rear_d is None or rear_d >= want_back + 0.14):
                 p0 = self.lookup_pose('odom')
                 ok_b, _ = self._wheel_drive(-want_back, speed=0.08, stop_dist=0.14, ignore_lidar=False)
                 p1 = self.lookup_pose('odom')
@@ -2866,7 +2873,7 @@ class FreeRobot(Node):
                     x += backed
                     r_arm = math.hypot(x - BASE_X, y)
                     auto_note = f' [auto_back={backed:.3f}m]'
-            else:
+            elif want_back >= 0.02:
                 return {'ok': False, 'message': f'grasp_at TOO CLOSE to chassis (x={x:.3f}m < 0.148m) and rear blocked ({rear_d:.2f}m); back up or pivot away before grasping.'}
         # Auto micro-approach for targets slightly out of reach (0.275 < r <= 0.365m) roughly in front:
         # eliminates extra move_base LLM turns!
@@ -3250,10 +3257,11 @@ class FreeRobot(Node):
                 views.append({'tier': tier_name, 'joint1_rad': round(j1_val, 3), 'deg': round(math.degrees(j1_val), 1), 'tags': tags})
             return pass_frames, None
 
-        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.50, -0.10, 0.42, 'upper_far')
+        # Tucked-in-footprint dual-tier 360 panorama (gripper stays <=0.120m from arm base => inside chassis footprint, never hits walls!):
+        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -1.25, 0.75, 0.41, 'upper_far')
         if err_u:
             return {'ok': False, 'message': err_u}
-        frames_lower, err_l = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.9173, 0.5952, 0.9403, 'lower_near')
+        frames_lower, err_l = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -1.15, 0.60, 1.21, 'lower_near')
         if err_l:
             return {'ok': False, 'message': err_l}
         if stow_after:
@@ -3309,10 +3317,10 @@ class FreeRobot(Node):
         if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
             self._send_gripper(0.0185, duration=0.40)
 
-        poses = [('wrist_focus_far', (-0.50, -0.10, 0.42))]
+        poses = [('wrist_focus_far', (-1.25, 0.75, 0.41))]
         if include_near:
-            # Close body-sweep pose (gpt-action-policy kPoseLookRad) so items right next to the robot are never missed
-            poses.append(('wrist_focus_near', (-0.9173, 0.5952, 0.9403)))
+            # Tucked-in-footprint near sweep (stays inside robot chassis radius, zero wall collision)
+            poses.append(('wrist_focus_near', (-1.15, 0.60, 1.21)))
 
         images = []
         costmap_added = 0
