@@ -512,14 +512,13 @@ class FreeRobot(Node):
         self.bin_memory_path = _mem_dir / 'factrio_bin_memory.json'
         self.bin_memory: dict[int, dict] = {}
         self.item_memory_path = _mem_dir / 'factrio_item_memory.json'
+        # Always start a new session with fresh item memory so old picked/stale coords never mislead the agent
         self.item_memory: dict[str, dict] = {}
         try:
-            if self.item_memory_path.is_file() and (time.time() - self.item_memory_path.stat().st_mtime) <= 600.0:
-                raw_im = json.loads(self.item_memory_path.read_text(encoding='utf-8'))
-                if isinstance(raw_im, dict):
-                    self.item_memory = {str(k): v for k, v in raw_im.items() if isinstance(v, dict) and k in ('can', 'pet', 'paper')}
+            if self.item_memory_path.is_file():
+                self.item_memory_path.unlink()
         except Exception:
-            self.item_memory = {}
+            pass
         try:
             if self.bin_memory_path.is_file() and (time.time() - self.bin_memory_path.stat().st_mtime) <= 600.0:
                 raw = json.loads(self.bin_memory_path.read_text(encoding='utf-8'))
@@ -2362,6 +2361,9 @@ class FreeRobot(Node):
         dt_loop = 0.04
         dv_max = 0.28 * dt_loop
         lag_s = 0.14 if not self.sim_time else 0.0
+        last_prog_t = time.monotonic()
+        last_prog_s = 0.0
+        corner_guard = min(guard, 0.20) if (use_lidar and direction > 0) else 0.0
         while time.monotonic() - t0 < timeout:
             if use_lidar:
                 near = self.lidar_min_in_cone(cone)
@@ -2369,6 +2371,15 @@ class FreeRobot(Node):
                     reason = 'lidar_stop'
                     stop_detail = f'{cone} obstacle at {near:.3f} m (< {guard:.3f} m)'
                     break
+                if direction > 0 and corner_guard > 0.0:
+                    for c_side in ('front_left', 'front_right'):
+                        c_near = self.lidar_min_in_cone(c_side)
+                        if c_near is not None and c_near < corner_guard:
+                            reason = 'lidar_stop'
+                            stop_detail = f'{c_side} corner obstacle at {c_near:.3f} m (< {corner_guard:.3f} m)'
+                            break
+                    if reason == 'lidar_stop':
+                        break
             cur = self._fresh_odom_pose()
             if cur is None:
                 cur_v = 0.0
@@ -2377,7 +2388,15 @@ class FreeRobot(Node):
                 continue
             dx, dy = cur['x'] - start['x'], cur['y'] - start['y']
             signed = dx * math.cos(start['yaw_rad']) + dy * math.sin(start['yaw_rad'])
-            rem = abs(target) - signed * direction
+            prog = signed * direction
+            if prog - last_prog_s >= 0.004:
+                last_prog_s = prog
+                last_prog_t = time.monotonic()
+            elif (time.monotonic() - last_prog_t) >= 0.85 and (time.monotonic() - t0) >= 0.90:
+                reason = 'stall_stop'
+                stop_detail = f'wheels stalled against obstacle/wall after {prog:.3f} m'
+                break
+            rem = abs(target) - prog
             eff_rem = rem - abs(cur_v) * lag_s
             if rem <= 0.010 or eff_rem <= 0.008:
                 break
@@ -2397,8 +2416,8 @@ class FreeRobot(Node):
         cur = self.lookup_pose('odom')
         moved = ((cur['x'] - start['x']) * math.cos(start['yaw_rad']) + (cur['y'] - start['y']) * math.sin(start['yaw_rad'])) if cur else 0.0
         msg = (
-            f'lidar_stop: {stop_detail} after moving {moved:.3f} m (requested {target:.3f} m)'
-            if reason == 'lidar_stop'
+            f'{reason}: {stop_detail} after moving {moved:.3f} m (requested {target:.3f} m)'
+            if reason in ('lidar_stop', 'stall_stop')
             else f'drive {reason}: moved {moved:.3f} m (requested {target:.3f} m)'
         )
         return reason == 'reached', msg
@@ -3050,7 +3069,7 @@ class FreeRobot(Node):
         return out
 
     def scan_panorama(self, angles=None, stow_after: bool = True, sweep_speed_rad_s: float = 0.40):
-        if angles is None:
+        if not angles:
             # 8 symmetric views (44.0 deg step < 55.6 deg HFOV => narrow 11.6 deg overlap: zero blind spots AND zero parallax object duplication!)
             angles = [2.68, 1.91, 1.15, 0.38, -0.38, -1.15, -1.91, -2.68]
         angles = [max(-2.72, min(2.72, float(a))) for a in angles]
@@ -3688,10 +3707,9 @@ class FreeRobot(Node):
         self._send_gripper(-0.0084, duration=0.45)
         moved = 0
         for px, py, pz, pp, dur in pts:
-            sol = solve_arm_auto_pitch(px, py, pz, pp)
-            if sol is None:
+            q, _ = solve_arm_auto_pitch(px, py, pz, pp)
+            if q is None:
                 continue
-            q, _ = sol
             self._send_smooth_arm(q, duration=dur)
             moved += 1
         self._send_smooth_arm([0.0, -0.50, -0.10, 1.15], duration=0.70)
