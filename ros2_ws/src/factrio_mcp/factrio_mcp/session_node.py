@@ -3273,11 +3273,13 @@ class FreeRobot(Node):
                 views.append({'tier': tier_name, 'joint1_rad': round(j1_val, 3), 'deg': round(math.degrees(j1_val), 1), 'tags': tags})
             return pass_frames, None
 
-        # Tucked-in-footprint dual-tier 360 panorama (zero floor blind ring: UPPER +10deg [0.48m..inf], LOWER +38deg [0.16m..0.81m], r_max<=0.119m inside chassis!):
-        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -1.25, 0.75, 0.67, 'upper_far')
+        # High-tucked dual-tier 360 panorama:
+        # - UPPER (-0.85, +0.25, +0.77): z_wr=0.35m (zero deck occlusion), pitch=+10deg [0.55m..inf], r_max=0.146m (4cm tucked vs old 0.186m)
+        # - LOWER (-0.9173, +0.5952, +0.9403): z_wr=0.31m, pitch=+35deg [0.19m..0.96m], r_max=0.133m (inside chassis) -> 0m blind ring!
+        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.85, 0.25, 0.77, 'upper_far')
         if err_u:
             return {'ok': False, 'message': err_u}
-        frames_lower, err_l = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -1.15, 0.60, 1.21, 'lower_near')
+        frames_lower, err_l = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.9173, 0.5952, 0.9403, 'lower_near')
         if err_l:
             return {'ok': False, 'message': err_l}
         if stow_after:
@@ -3333,10 +3335,10 @@ class FreeRobot(Node):
         if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
             self._send_gripper(0.0185, duration=0.40)
 
-        poses = [('wrist_focus_far', (-1.25, 0.75, 0.67))]
+        poses = [('wrist_focus_far', (-0.85, 0.25, 0.77))]
         if include_near:
-            # Tucked-in-footprint near sweep (stays inside robot chassis radius, zero wall collision)
-            poses.append(('wrist_focus_near', (-1.15, 0.60, 1.21)))
+            # High-tucked near sweep (z_wr=0.31m clear of deck/LiDAR, r_max=0.133m inside chassis)
+            poses.append(('wrist_focus_near', (-0.9173, 0.5952, 0.9403)))
 
         images = []
         costmap_added = 0
