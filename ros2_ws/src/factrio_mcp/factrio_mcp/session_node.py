@@ -2504,6 +2504,11 @@ class FreeRobot(Node):
         if preset is not None:
             if preset not in presets:
                 return {'ok': False, 'message': f'unknown preset {preset} (use stow, carry, or look_down)'}
+            # Open gripper before look_down/look_back when not holding an item so closed jaws never block D435 RGB/Depth
+            if preset in ('look_down', 'look_back') and not getattr(self, '_holding_item', False):
+                g_cur = (self.joint_summary() or {}).get('gripper')
+                if g_cur is None or g_cur < 0.015:
+                    self._send_gripper(0.0185, duration=0.45)
             res = self.move_joints(presets[preset], duration=duration)
             if preset in ('stow', 'carry'):
                 res['images'] = []
@@ -2910,6 +2915,13 @@ class FreeRobot(Node):
             if post_jaw is not None and post_jaw <= min_jaw:
                 grasped = False
                 measured = post_jaw
+        if not grasped:
+            # Never leave closed gripper down on the floor blocking D435: open jaws and return to look_down for clean re-observation
+            self._send_gripper(0.0185, duration=0.45)
+            if q_lift is not None:
+                self._send_smooth_arm(q_lift, duration=0.40)
+            self._send_smooth_arm([0.0, -0.50, -0.10, 1.15], duration=0.70)
+            self._wait_fresh_wrist(timeout=2.0, settle_s=0.30, require_wrist=True)
         if mp_grasp is not None:
             self._set_trash_status_near_map(mp_grasp[0], mp_grasp[1], radius=0.25, status='picked' if grasped else 'candidate')
             if grasped:
@@ -2918,7 +2930,7 @@ class FreeRobot(Node):
         res = self.observe(wait_sec=0.4)
         res['ok'] = grasped
         res['message'] = (
-            f'grasp_at {"grasped_and_tucked" if grasped else "empty_close"} at ({x:.3f}, {y:.3f}, {z:.3f}, pitch={p_sol:.3f}) '
+            f'grasp_at {"grasped_and_tucked" if grasped else "empty_close (re-opened & returned to look_down)"} at ({x:.3f}, {y:.3f}, {z:.3f}, pitch={p_sol:.3f}) '
             f'gripper={measured}'
         )
         return res
@@ -3627,7 +3639,11 @@ class FreeRobot(Node):
             if abs(dyaw) > 0.18:
                 self._wheel_rotate(dyaw, speed=0.55, stop_dist=0.12, ignore_lidar=False)
 
-        # Tilt to look_down and scan visible_objects on fresh depth
+        # Open gripper (if empty) + tilt to look_down and scan visible_objects on fresh unobstructed depth
+        if not getattr(self, '_holding_item', False):
+            g_cur = (self.joint_summary() or {}).get('gripper')
+            if g_cur is None or g_cur < 0.015:
+                self._send_gripper(0.0185, duration=0.45)
         self._send_smooth_arm([0.0, -0.50, -0.10, 1.15], duration=0.75)
         self._wait_fresh_wrist(timeout=2.0, settle_s=0.30, require_wrist=True)
         obs = self.observe(wait_sec=1.0)

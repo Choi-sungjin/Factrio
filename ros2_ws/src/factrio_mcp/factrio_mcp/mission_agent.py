@@ -95,9 +95,11 @@ def _compact_json(obj: Any) -> str:
     return json.dumps(_round_compact(obj), ensure_ascii=False, separators=(',', ':'))
 
 
-def _should_attach_images(fname: str, res: dict[str, Any]) -> bool:
-    """Skip vision attachment on routine ok=True motion/arm/grasp/drop turns where JSON state suffices."""
+def _should_attach_images(fname: str, res: dict[str, Any], fargs: dict[str, Any] | None = None) -> bool:
+    """Skip vision attachment on routine ok=True motion/grasp/drop turns, but ALWAYS attach when looking down/back."""
     if not res.get('ok', False):
+        return True
+    if fname == 'move_arm' and isinstance(fargs, dict) and fargs.get('preset') in ('look_down', 'look_back'):
         return True
     if fname in (
         'navigate_to', 'move_base', 'move_arm', 'move_robot', 'set_gripper',
@@ -189,7 +191,7 @@ def main() -> int:
     ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
     ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '6')), help='Safety cap for images in history before 1-shot compaction (no per-turn prefix mutation)')
-    ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '16')), help='Safety cap for tool turns before compaction (normal reset happens on drop_in_bin OK)')
+    ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '24')), help='Safety cap for tool turns before compaction (normal reset happens on drop_in_bin OK)')
     ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'low'), choices=['low', 'high', 'auto'])
     ap.add_argument('--max-turns', type=int, default=100)
     ap.add_argument('--prompt', default='', help='Optional initial prompt (empty = interactive REPL)')
@@ -417,7 +419,7 @@ def main() -> int:
                     res = backend.call({'op': fname, **fargs})
                 dt_tool = time.monotonic() - t_tool
                 raw_imgs = res.get('images') or []
-                attach_imgs = _should_attach_images(fname, res)
+                attach_imgs = _should_attach_images(fname, res, fargs)
                 imgs = raw_imgs if attach_imgs else []
                 st_now = res.get('state') if isinstance(res.get('state'), dict) else {}
                 if st_now:
