@@ -2280,40 +2280,44 @@ class FreeRobot(Node):
                     parts.append(f'floor_guard clamped {distance:.2f}->{safe_d:.2f}m (obj@{block_x:.2f}m)')
                     distance = safe_d
             elif distance < -0.02 and not ignore_lidar and not self.sim_time:
-                # Rear backup evidence guard: verify rear floor via look_back D435 depth (unless already looking back) + rear LiDAR
+                # Rear backup evidence guard:
+                # - If empty-handed: verify rear floor via look_back D435 depth + rear LiDAR
+                # - If holding an item: NEVER swing held item down/back; keep High Carry Tuck and verify via rear LiDAR only
                 want_back = abs(distance)
-                with self.lock:
-                    q_prev = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
-                did_look_back = False
-                if q_prev is None or q_prev[0] > -2.0:
-                    self._send_smooth_arm([-2.80, -0.50, -0.10, 1.15], duration=0.75)
-                    self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
-                    did_look_back = True
+                holding_now = bool(getattr(self, '_holding_item', False)) or self._is_holding_item()
                 rear_floor_clear = want_back
-                rear_note = 'rear_floor=clear'
-                try:
-                    vis_rear = self._auto_scan_depth_to_costmap() or []
-                    nearest_rx = None
-                    for vo in vis_rear:
-                        bxy = vo.get('base_xy')
-                        if isinstance(bxy, (list, tuple)) and len(bxy) >= 2:
-                            rx, ry = float(bxy[0]), float(bxy[1])
-                        else:
-                            bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
-                            rx, ry = float(bpt.get('x', 0.0)), float(bpt.get('y', 9.9))
-                        if -0.65 < rx < -0.14 and abs(ry) < 0.165:
-                            if nearest_rx is None or rx > nearest_rx:
-                                nearest_rx = rx
-                    if nearest_rx is not None:
-                        rear_floor_clear = max(0.0, (-0.20 - nearest_rx) - 0.05)
-                        rear_note = f'rear_floor_obj@{abs(nearest_rx):.2f}m(cap={rear_floor_clear:.2f}m)'
-                except Exception:
-                    pass
+                rear_note = 'holding_item_rear_lidar_only' if holding_now else 'rear_floor=clear'
+                if not holding_now:
+                    with self.lock:
+                        q_prev = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
+                    did_look_back = False
+                    if q_prev is None or q_prev[0] > -2.0:
+                        self._send_smooth_arm([-2.80, -0.50, -0.10, 1.15], duration=0.75)
+                        self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
+                        did_look_back = True
+                    try:
+                        vis_rear = self._auto_scan_depth_to_costmap() or []
+                        nearest_rx = None
+                        for vo in vis_rear:
+                            bxy = vo.get('base_xy')
+                            if isinstance(bxy, (list, tuple)) and len(bxy) >= 2:
+                                rx, ry = float(bxy[0]), float(bxy[1])
+                            else:
+                                bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
+                                rx, ry = float(bpt.get('x', 0.0)), float(bpt.get('y', 9.9))
+                            if -0.65 < rx < -0.14 and abs(ry) < 0.165:
+                                if nearest_rx is None or rx > nearest_rx:
+                                    nearest_rx = rx
+                        if nearest_rx is not None:
+                            rear_floor_clear = max(0.0, (-0.20 - nearest_rx) - 0.05)
+                            rear_note = f'rear_floor_obj@{abs(nearest_rx):.2f}m(cap={rear_floor_clear:.2f}m)'
+                    except Exception:
+                        pass
+                    if did_look_back and q_prev is not None:
+                        self._send_smooth_arm(q_prev, duration=0.70)
                 rear_lidar = self.lidar_min_in_cone('back')
                 safe_back = want_back if rear_lidar is None else max(0.0, min(want_back, rear_lidar - 0.14))
                 safe_back = min(safe_back, rear_floor_clear)
-                if did_look_back and q_prev is not None:
-                    self._send_smooth_arm(q_prev, duration=0.70)
                 if safe_back < 0.015:
                     self._wait_fresh_wrist(timeout=1.8, settle_s=0.25)
                     res = self.observe(wait_sec=0.8)
@@ -3691,10 +3695,23 @@ class FreeRobot(Node):
         )
         return res
 
-    def approach_and_grasp(self, x: float, y: float, yaw=None, standoff_m: float = 0.26):
-        """Composite 1-turn skill: navigate to open-side standoff near map (x,y) -> look_down -> detect visible_objects -> grasp_at.
-        Falls back cleanly to returning wrist RGB + visible_objects if item is transparent or sideways (>68mm)."""
+    def save_item(self, label: str, x: float, y: float):
+        lbl = str(label or '').strip().lower()
+        if lbl not in ('can', 'pet', 'paper'):
+            return {'ok': False, 'message': f'save_item: invalid label {label} (use can|pet|paper)', 'images': [], 'state': {}}
+        self._record_item_memory(lbl, float(x), float(y))
+        return {
+            'ok': True,
+            'message': f'save_item: saved {lbl} at map ({float(x):.3f}, {float(y):.3f})',
+            'images': [],
+            'state': {'known_items': self._known_items_summary()},
+        }
+
+    def approach_and_grasp(self, x: float, y: float, yaw=None, standoff_m: float = 0.26, label: str | None = None):
+        """Composite 1-turn skill: navigate to open-side standoff near map (x,y) -> aim joint1 look_down for AI RGB/Depth pose estimation."""
         tx, ty = float(x), float(y)
+        if label:
+            self._record_item_memory(label, tx, ty)
         standoff = max(0.18, min(0.40, float(standoff_m)))
         cur = self.lookup_pose('map')
         if cur is None:
@@ -4111,12 +4128,15 @@ class FreeRobot(Node):
                 auto_navigate=bool(req.get('auto_navigate', True)),
                 backup_dist=float(req.get('backup_dist', 0.24)),
             )
+        if op == 'save_item':
+            return self.save_item(label=str(req['label']), x=float(req['x']), y=float(req['y']))
         if op == 'approach_and_grasp':
             return self.approach_and_grasp(
                 x=float(req['x']),
                 y=float(req['y']),
                 yaw=req.get('yaw'),
                 standoff_m=float(req.get('standoff_m', 0.26)),
+                label=req.get('label'),
             )
         if op == 'nudge_object':
             return self.nudge_object(

@@ -37,7 +37,7 @@ TOOLS = [
     },
     {
         'name': 'measure_pixel',
-        'description': '3D depth at wrist (u,v); optional points=[{u,v}] & label.',
+        'description': '3D depth at wrist (u,v); pass label(can|pet|paper) to save map_xy to known_items, optional points=[{u,v}].',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -177,8 +177,21 @@ TOOLS = [
         },
     },
     {
+        'name': 'save_item',
+        'description': 'Save spotted item map (x,y) under label(can|pet|paper) to known_items.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'label': {'type': 'string', 'enum': ['can', 'pet', 'paper']},
+                'x': {'type': 'number'},
+                'y': {'type': 'number'},
+            },
+            'required': ['label', 'x', 'y'],
+        },
+    },
+    {
         'name': 'approach_and_grasp',
-        'description': 'Nav to open standoff near map (x,y) and aim joint1 look_down for AI RGB pose measurement.',
+        'description': 'Nav to open standoff near map (x,y) and aim joint1 look_down for AI RGB/Depth pose measurement.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -186,6 +199,7 @@ TOOLS = [
                 'y': {'type': 'number'},
                 'yaw': {'type': 'number'},
                 'standoff_m': {'type': 'number'},
+                'label': {'type': 'string', 'enum': ['can', 'pet', 'paper']},
             },
             'required': ['x', 'y'],
         },
