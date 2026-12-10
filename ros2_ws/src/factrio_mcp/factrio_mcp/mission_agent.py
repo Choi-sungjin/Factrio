@@ -489,7 +489,7 @@ def main() -> int:
                     b64 = im.get('jpeg') or ''
                     if len(b64) > 50:
                         cam = im.get('camera', 'cam')
-                        det = 'auto' if 'panorama' in cam or fname == 'scan_panorama' else args.image_detail
+                        det = 'high' if 'panorama' in cam or fname == 'scan_panorama' else args.image_detail
                         pending_images.append((cam, b64, det))
 
             # 0ms in-memory compaction: full reset right after each successful bin drop, or sliding window every N turns

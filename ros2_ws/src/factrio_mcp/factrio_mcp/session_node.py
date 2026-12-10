@@ -3161,7 +3161,7 @@ class FreeRobot(Node):
             out = cv2.resize(out, (2048, max(200, int(round(out.shape[0] * scale)))), interpolation=cv2.INTER_AREA)
         return out
 
-    def scan_panorama(self, angles=None, stow_after: bool = True, sweep_speed_rad_s: float = 0.35):
+    def scan_panorama(self, angles=None, stow_after: bool = True, sweep_speed_rad_s: float = 0.45):
         if not angles:
             # 12 dense views (~28 deg step << 55.6 deg HFOV) so occasional Wi-Fi frame drops never leave black gaps!
             angles = [round(2.68 - i * (5.36 / 11.0), 3) for i in range(12)]
@@ -3322,26 +3322,32 @@ class FreeRobot(Node):
                         views.append({'tier': tier_name, 'joint1_rad': round(j1_g, 3), 'deg': round(math.degrees(j1_g), 1), 'tags': tags_g})
             return pass_frames, None
 
-        # High-tucked dual-tier 360 panorama:
-        # - UPPER (-0.85, +0.25, +0.65): z_wr=0.35m (zero deck occlusion), pitch=+3deg [0.75m..inf] + full AprilTag wall height, r_max=0.148m
-        # - LOWER (-0.9173, +0.5952, +0.9403): z_wr=0.31m, pitch=+35deg [0.19m..0.96m], r_max=0.133m (inside chassis) -> 0m blind ring!
-        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.85, 0.25, 0.65, 'upper_far')
+        # High-tucked 3-tier 360 panorama (all tucked inside chassis radius, zero deck occlusion, zero blind ring):
+        # - UPPER (-0.85, +0.25, +0.46): pitch=-8deg (far arena, partitions & AprilTag bins)
+        # - MID   (-0.85, +0.25, +0.77): pitch=+10deg (mid-range floor 0.55m..3.5m)
+        # - LOWER (-0.9173, +0.5952, +0.9403): pitch=+35deg (near floor 0.19m..0.96m)
+        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.85, 0.25, 0.46, 'upper_far')
         if err_u:
             return {'ok': False, 'message': err_u}
-        frames_lower, err_l = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.9173, 0.5952, 0.9403, 'lower_near')
+        frames_mid, err_m = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.85, 0.25, 0.77, 'mid_floor')
+        if err_m:
+            return {'ok': False, 'message': err_m}
+        frames_lower, err_l = _capture_continuous_pass(2.72, -2.72, angles, -0.9173, 0.5952, 0.9403, 'lower_near')
         if err_l:
             return {'ok': False, 'message': err_l}
         if stow_after:
             self._send_smooth_arm([0.0, -1.31, 1.05, 0.26], duration=0.90)
             time.sleep(0.10)
-        if not frames_upper and not frames_lower:
+        if not frames_upper and not frames_mid and not frames_lower:
             return {'ok': False, 'message': 'panorama failed: no wrist camera frames received', 'images': [], 'state': {}}
 
         rows = []
         for title, frs in (
-            (f'UPPER (FAR: arena & bins) | continuous {sweep_speed_rad_s:.2f} rad/s | j2=-0.50, j3=-0.10, j4=+0.42',
+            (f'UPPER (FAR: arena, partitions & bins) | {sweep_speed_rad_s:.2f} rad/s | pitch=-8deg',
              sorted(frames_upper, key=lambda x: x[0], reverse=True)),
-            (f'LOWER (NEAR: floor around robot) | continuous {sweep_speed_rad_s:.2f} rad/s | j2=-0.92, j3=+0.60, j4=+0.94',
+            (f'MID (MID FLOOR: 0.55m..3.5m) | {sweep_speed_rad_s:.2f} rad/s | pitch=+10deg',
+             sorted(frames_mid, key=lambda x: x[0], reverse=True)),
+            (f'LOWER (NEAR FLOOR: 0.19m..0.96m) | {sweep_speed_rad_s:.2f} rad/s | pitch=+35deg',
              sorted(frames_lower, key=lambda x: x[0], reverse=True)),
         ):
             if not frs:
@@ -3362,7 +3368,7 @@ class FreeRobot(Node):
         pano_b64 = encode_jpeg_b64(pano, quality=85)
         return {
             'ok': True,
-            'message': f'dual-tier continuous 360 panorama stitched at {sweep_speed_rad_s:.2f} rad/s (upper={len(frames_upper)}, lower={len(frames_lower)})',
+            'message': f'3-tier continuous 360 panorama stitched at {sweep_speed_rad_s:.2f} rad/s (upper={len(frames_upper)}, mid={len(frames_mid)}, lower={len(frames_lower)})',
             'images': [{'camera': 'wrist_panorama', 'jpeg': pano_b64}],
             'state': {
                 'pose_map': self.lookup_pose('map'),
