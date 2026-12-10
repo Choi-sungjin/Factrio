@@ -1758,35 +1758,48 @@ class FreeRobot(Node):
         ee_now = js_now.get('ee_base_footprint') or {}
         looking_down = float(ee_now.get('pitch', 0.0)) >= 0.40
         # Always scan raw 640x480 depth -> costmap + state.visible_objects when not holding,
-        # but omit redundant wrist_depth grayscale JPEG (saves ~25-30% vision tokens; AI has numeric visible_objects + measure_pixel)
+        # but omit redundant wrist_depth grayscale JPEG (AI has numeric visible_objects + measure_pixel).
         if not holding and snap['wrist']['depth'] is not None:
             self._auto_scan_depth_to_costmap(snap['wrist']['depth'], snap['wrist']['depth_info'] or snap['wrist']['rgb_info'])
-        rgb_cams = ('pi',) if (holding or pi_only) else ('wrist', 'pi')
+        # Always decode tags from pi (and wrist when not holding), but attach ONLY 1 needed RGB image:
+        # - holding or pi_only -> pi only
+        # - looking_down (not holding) -> wrist only (saves 50% images during grasp approach!)
+        # - otherwise (normal observe/stowed) -> pi only (unless wrist is explicitly needed)
+        decode_cams = ('pi',) if (holding or pi_only) else ('wrist', 'pi')
         if holding or pi_only:
             tags['wrist'] = []
-        for cam in rgb_cams:
+        attach_cam = 'pi' if (holding or pi_only or not looking_down) else 'wrist'
+        for cam in decode_cams:
             if snap[cam]['rgb'] is not None:
                 rgb = decode_rgb(snap[cam]['rgb'])
                 tags[cam] = self._get_tags(cam, rgb, snap[cam]['rgb_info'])
                 self._record_tags_to_bin_memory(cam, tags[cam], snap[cam]['depth'], snap[cam]['depth_info'] or snap[cam]['rgb_info'])
                 age = round(max(0.0, now_m - snap[cam]['rgb_rx']), 2)
                 st = round(now_w - age, 3)
-                if include_images:
-                    small = cv2.resize(rgb, (224, 168), interpolation=cv2.INTER_AREA)
-                    images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
+                if include_images and cam == attach_cam:
+                    small = cv2.resize(rgb, (192, 144), interpolation=cv2.INTER_AREA)
+                    images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=68), 'stamp': st, 'age_s': age})
             else:
                 tags[cam] = []
-        # Compact state JSON (-55% text tokens per turn: drop verbose pose_odom, image_timestamps, sync_quality, full costmap dict)
+        # Ultra-compact state JSON (drop empty lists/dicts to cut repeated text tokens)
         st_out = {
             'pose_map': self.lookup_pose('map'),
             'joints': self.joint_summary(),
             'scan_m': self.scan_sectors(),
-            'tags': tags,
-            'known_bins': self._known_bins_summary(),
-            'known_items': self._known_items_summary(),
-            'visible_objects': getattr(self, '_last_visible_objects', []),
             'bin_disposal_mode': self.bin_disposal_mode,
         }
+        non_empty_tags = {k: v for k, v in tags.items() if v}
+        if non_empty_tags:
+            st_out['tags'] = non_empty_tags
+        kb = self._known_bins_summary()
+        if kb:
+            st_out['known_bins'] = kb
+        ki = self._known_items_summary()
+        if ki:
+            st_out['known_items'] = ki
+        vo = getattr(self, '_last_visible_objects', [])
+        if vo:
+            st_out['visible_objects'] = vo
         return {
             'ok': True,
             'message': 'observed',
@@ -2459,6 +2472,8 @@ class FreeRobot(Node):
             if preset not in presets:
                 return {'ok': False, 'message': f'unknown preset {preset} (use stow, carry, or look_down)'}
             res = self.move_joints(presets[preset], duration=duration)
+            if preset in ('stow', 'carry'):
+                res['images'] = []
             res['message'] = f'move_arm preset={preset} -> ' + res['message']
             return res
         if joints is not None:
@@ -3472,9 +3487,9 @@ class FreeRobot(Node):
         if w_msg is not None:
             try:
                 w_rgb = decode_rgb(w_msg)
-                w_small = cv2.resize(w_rgb, (224, 168), interpolation=cv2.INTER_AREA)
+                w_small = cv2.resize(w_rgb, (192, 144), interpolation=cv2.INTER_AREA)
                 w_age = round(max(0.0, time.monotonic() - w_rx), 2)
-                wrist_verify_img = {'camera': 'wrist_drop_verify', 'jpeg': encode_jpeg_b64(w_small, quality=75), 'stamp': round(time.time() - w_age, 3), 'age_s': w_age}
+                wrist_verify_img = {'camera': 'wrist_drop_verify', 'jpeg': encode_jpeg_b64(w_small, quality=68), 'stamp': round(time.time() - w_age, 3), 'age_s': w_age}
             except Exception:
                 pass
         # Automatic look_back D435 floor-depth check so backup NEVER runs over low floor items behind the robot
