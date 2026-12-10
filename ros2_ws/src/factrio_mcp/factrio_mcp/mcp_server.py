@@ -178,7 +178,7 @@ TOOLS = [
     },
     {
         'name': 'approach_and_grasp',
-        'description': 'Nav to open standoff near map (x,y), detect & grasp (auto-nudges once if >68mm).',
+        'description': 'Nav to open standoff near map (x,y) and aim joint1 look_down for AI RGB pose measurement.',
         'inputSchema': {
             'type': 'object',
             'properties': {

@@ -1403,35 +1403,12 @@ class FreeRobot(Node):
                         continue
                     if any(math.hypot(mp[0] - b['map_xy'][0], mp[1] - b['map_xy'][1]) < 0.28 for b in self.bin_memory.values() if 'map_xy' in b):
                         continue
-                az = math.atan2(cy, cx - BASE_X)
-                ca, sa = math.cos(az), math.sin(az)
-                rel = cpts[:, :2] - np.array([cx, cy])
-                along = rel[:, 0] * ca + rel[:, 1] * sa
-                across = -rel[:, 0] * sa + rel[:, 1] * ca
-                waist_mm = round(float(np.percentile(across, 95) - np.percentile(across, 5)) * 1000.0, 1)
-                span_along_mm = round(float(np.percentile(along, 95) - np.percentile(along, 5)) * 1000.0, 1)
-                cov = np.cov(rel.T) if len(rel) >= 4 else np.eye(2)
-                eigvals, eigvecs = np.linalg.eigh(cov)
-                v_maj = eigvecs[:, int(np.argmax(eigvals))]
-                axis_ang = math.atan2(float(v_maj[1]), float(v_maj[0]))
-                off_deg = abs(math.degrees(math.atan2(math.sin(axis_ang - az), math.cos(axis_ang - az))))
-                if off_deg > 90.0:
-                    off_deg = 180.0 - off_deg
-                upright = dz >= 0.095
-                rec_z = round(min(max(dz * 0.52, 0.065), 0.110), 3) if upright else 0.032
-                rec_pitch = 0.30 if upright else 0.95
                 vis_objs.append({
                     'base_xy': [round(cx, 3), round(cy, 3)],
                     'map_xy': [round(mp[0], 3), round(mp[1], 3)] if mp is not None else None,
                     'r_arm_m': round(r_arm, 3),
                     'in_grasp_range': bool(r_arm <= 0.275),
                     'height_m': round(dz, 3),
-                    'pose_type': 'upright' if upright else 'lying',
-                    'waist_across_jaw_mm': waist_mm,
-                    'span_along_mm': span_along_mm,
-                    'axis_off_arm_deg': round(off_deg, 1),
-                    'jaw_fit_68mm': bool(waist_mm <= 68.0),
-                    'recommended_grasp': {'x': round(cx, 3), 'y': round(cy, 3), 'z': rec_z, 'pitch': rec_pitch},
                 })
         vis_objs.sort(key=lambda o: o['r_arm_m'])
         self._last_visible_objects = vis_objs[:5]
@@ -2257,9 +2234,12 @@ class FreeRobot(Node):
                 block_y = 0.0
                 for vo in vis_now:
                     try:
-                        bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
-                        ox = float(bpt.get('x', 9.9))
-                        oy = float(bpt.get('y', 9.9))
+                        bxy = vo.get('base_xy')
+                        if isinstance(bxy, (list, tuple)) and len(bxy) >= 2:
+                            ox, oy = float(bxy[0]), float(bxy[1])
+                        else:
+                            bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
+                            ox, oy = float(bpt.get('x', 9.9)), float(bpt.get('y', 9.9))
                         if 0.05 < ox < (distance + 0.175) and abs(oy) < 0.155:
                             if block_x is None or ox < block_x:
                                 block_x, block_y = ox, oy
@@ -2294,9 +2274,12 @@ class FreeRobot(Node):
                     vis_rear = self._auto_scan_depth_to_costmap() or []
                     nearest_rx = None
                     for vo in vis_rear:
-                        bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
-                        rx = float(bpt.get('x', 0.0))
-                        ry = float(bpt.get('y', 9.9))
+                        bxy = vo.get('base_xy')
+                        if isinstance(bxy, (list, tuple)) and len(bxy) >= 2:
+                            rx, ry = float(bxy[0]), float(bxy[1])
+                        else:
+                            bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
+                            rx, ry = float(bpt.get('x', 0.0)), float(bpt.get('y', 9.9))
                         if -0.65 < rx < -0.14 and abs(ry) < 0.165:
                             if nearest_rx is None or rx > nearest_rx:
                                 nearest_rx = rx
@@ -2876,17 +2859,18 @@ class FreeRobot(Node):
             elif want_back >= 0.02:
                 return {'ok': False, 'message': f'grasp_at TOO CLOSE to chassis (x={x:.3f}m < 0.148m) and rear blocked ({rear_d:.2f}m); back up or pivot away before grasping.'}
         # Auto micro-approach for targets slightly out of reach (0.275 < r <= 0.365m) roughly in front:
-        # eliminates extra move_base LLM turns!
-        if 0.275 < r_arm <= 0.365 and x > 0.14 and abs(y) <= 0.12:
-            want_step = min(0.15, max(0.04, r_arm - 0.215))
-            p0 = self.lookup_pose('odom')
-            ok_d, d_msg = self._wheel_drive(want_step, speed=0.08, stop_dist=0.15, ignore_lidar=False)
-            p1 = self.lookup_pose('odom')
-            moved = math.hypot(p1['x'] - p0['x'], p1['y'] - p0['y']) if (p0 and p1) else (want_step if ok_d else 0.0)
-            if moved > 0.005:
-                x -= moved
-                r_arm = math.hypot(x - BASE_X, y)
-                auto_note += f' [auto_step={moved:.3f}m]'
+        # Target r_arm=0.245m (x>=0.165m) so auto_step NEVER pushes target into chassis-close zone (x<0.148m)!
+        if 0.275 < r_arm <= 0.365 and x > 0.175 and abs(y) <= 0.12:
+            want_step = min(0.14, max(0.03, r_arm - 0.245), max(0.0, x - 0.165))
+            if want_step >= 0.02:
+                p0 = self.lookup_pose('odom')
+                ok_d, d_msg = self._wheel_drive(want_step, speed=0.08, stop_dist=0.15, ignore_lidar=False)
+                p1 = self.lookup_pose('odom')
+                moved = math.hypot(p1['x'] - p0['x'], p1['y'] - p0['y']) if (p0 and p1) else (want_step if ok_d else 0.0)
+                if moved > 0.005:
+                    x -= moved
+                    r_arm = math.hypot(x - BASE_X, y)
+                    auto_note += f' [auto_step={moved:.3f}m]'
         if r_arm > 0.275:
             dist = round(max(0.04, r_arm - 0.220), 3)
             return {
@@ -3731,27 +3715,12 @@ class FreeRobot(Node):
         self._send_smooth_arm([j1_aim, -0.50, -0.10, 1.15], duration=0.75)
         self._wait_fresh_wrist(timeout=2.0, settle_s=0.30, require_wrist=True)
         obs = self.observe(wait_sec=1.0)
-        vis = (obs.get('state') or {}).get('visible_objects') or []
-        cand = None
-        for o in vis:
-            if float(o.get('r_arm_m', 9.9)) <= 0.42:
-                cand = o
-                break
-        if cand is None:
-            obs['ok'] = False
-            obs['message'] = f'approach_and_grasp: reached ({tx:.2f},{ty:.2f}) in look_down, but no depth cluster in visible_objects (transparent PET?); use measure_pixel -> grasp_at.'
-            return obs
-        if not cand.get('jaw_fit_68mm', False):
-            obs['ok'] = False
-            obs['message'] = (
-                f'approach_and_grasp: reached ({tx:.2f},{ty:.2f}) in look_down, object waist={cand.get("waist_across_jaw_mm")}mm > 68mm '
-                f'(axis_off={cand.get("axis_off_arm_deg")}deg); decide whether to nudge_object(x,y), reposition to long axis, or measure_pixel -> grasp_at.'
-            )
-            return obs
-        rec = cand.get('recommended_grasp') or {}
-        gx, gy, gz = float(rec.get('x', 0.18)), float(rec.get('y', 0.0)), float(rec.get('z', 0.032))
-        gp = float(rec.get('pitch', 0.95))
-        return self.grasp_at(gx, gy, gz, pitch=gp)
+        obs['ok'] = True
+        obs['message'] = (
+            f'approach_and_grasp: staged near ({tx:.2f},{ty:.2f}) and aimed joint1={math.degrees(j1_aim):+.0f}deg in look_down. '
+            f'Inspect the wrist RGB image, estimate object pose/axis/grasp point via measure_pixel(u,v,points=[...]), then call grasp_at.'
+        )
+        return obs
 
     def nudge_object(self, x: float, y: float, side: str = 'right', sweep_m: float = 0.075):
         """One-shot closed-gripper sweep on one end of a wide (>68mm) object to rotate it into graspable orientation."""
