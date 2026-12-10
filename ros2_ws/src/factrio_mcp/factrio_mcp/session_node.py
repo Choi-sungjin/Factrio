@@ -3180,8 +3180,9 @@ class FreeRobot(Node):
         fx, fy, cx, cy = 610.0, 610.0, 320.0, 240.0
         views = []
 
-        def _capture_continuous_pass(j1_start, j1_end, milestones_rad, j2_p, j3_p, j4_p, tier_name):
+        def _capture_continuous_pass(j1_start, j1_end, milestones_rad, j2_p, j3_p, j4_p, tier_name, pass_speed=None):
             nonlocal fx, fy, cx, cy
+            eff_speed = float(pass_speed) if pass_speed is not None else sweep_speed_rad_s
             with self.lock:
                 rx_before_init = float(self.cams['wrist']['rgb_rx'])
             ok_init, det_init = self._send_smooth_arm([j1_start, j2_p, j3_p, j4_p], duration=1.60)
@@ -3201,7 +3202,7 @@ class FreeRobot(Node):
             with self.lock:
                 cur_j1_0 = float(self.joints.get('joint1', j1_start))
             dq = abs(j1_end - cur_j1_0)
-            total_t = max(0.8, dq / sweep_speed_rad_s)
+            total_t = max(0.8, dq / eff_speed)
             n_pts = 40
             v_sign = -1.0 if j1_end < cur_j1_0 else 1.0
             q_start = [cur_j1_0, j2_p, j3_p, j4_p]
@@ -3218,7 +3219,7 @@ class FreeRobot(Node):
                 frac = i / float(n_pts)
                 pt = JointTrajectoryPoint()
                 pt.positions = [q_start[k] + (q_end[k] - q_start[k]) * frac for k in range(4)]
-                pt.velocities = [v_sign * sweep_speed_rad_s if i < n_pts else 0.0, 0.0, 0.0, 0.0]
+                pt.velocities = [v_sign * eff_speed if i < n_pts else 0.0, 0.0, 0.0, 0.0]
                 t_pt = total_t * frac
                 pt.time_from_start = BuiltinDuration(sec=int(t_pt), nanosec=int((t_pt - int(t_pt)) * 1e9))
                 pts.append(pt)
@@ -3229,7 +3230,7 @@ class FreeRobot(Node):
 
             # Record EVERY unique incoming Wi-Fi frame during the continuous sweep, with timestamped joint1
             # compensated for ~0.25s Wi-Fi camera pipeline latency so no frame is ever duplicated or misaligned.
-            latency_comp_rad = (0.25 * sweep_speed_rad_s * v_sign) if not self.sim_time else 0.0
+            latency_comp_rad = (0.25 * eff_speed * v_sign) if not self.sim_time else 0.0
             raw_samples = []  # list of (j1_eff, rgb_msg, dep_msg, info_msg, dep_info, rx_now)
             last_rx = -1.0
             t_sweep = time.monotonic()
@@ -3323,10 +3324,10 @@ class FreeRobot(Node):
             return pass_frames, None
 
         # High-tucked 3-tier 360 panorama (ALL 3 tiers r_max=0.133m => rear=0.213m < 0.22m chassis, z_wr=0.347m zero deck occlusion):
-        # - UPPER (-0.95, +0.30, +0.51): pitch=-8deg (far arena, partitions & AprilTag bins)
-        # - MID   (-0.95, +0.30, +0.82): pitch=+10deg (mid-range floor 0.55m..3.5m)
-        # - LOWER (-0.9173, +0.5952, +0.9403): pitch=+35deg (near floor 0.19m..0.96m)
-        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.95, 0.30, 0.51, 'upper_far')
+        # - UPPER (-0.95, +0.30, +0.51): pitch=-8deg at slow 0.22 rad/s (minimal motion blur for far items & AprilTag bins)
+        # - MID   (-0.95, +0.30, +0.82): pitch=+10deg at 0.45 rad/s (mid-range floor 0.55m..3.5m)
+        # - LOWER (-0.9173, +0.5952, +0.9403): pitch=+35deg at 0.45 rad/s (near floor 0.19m..0.96m)
+        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.95, 0.30, 0.51, 'upper_far', pass_speed=0.22)
         if err_u:
             return {'ok': False, 'message': err_u}
         frames_mid, err_m = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.95, 0.30, 0.82, 'mid_floor')
