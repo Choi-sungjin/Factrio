@@ -3688,7 +3688,7 @@ class FreeRobot(Node):
         self._send_gripper(-0.0084, duration=0.45)
         moved = 0
         for px, py, pz, pp, dur in pts:
-            sol = self._solve_arm_auto_pitch(px, py, pz, pp)
+            sol = solve_arm_auto_pitch(px, py, pz, pp)
             if sol is None:
                 continue
             q, _ = sol
@@ -3723,7 +3723,7 @@ class FreeRobot(Node):
                 break
             args = st.get('args') if isinstance(st.get('args'), dict) else {k: v for k, v in st.items() if k != 'op'}
             req = {'op': op, **args}
-            last_res = self.handle(req)
+            last_res = self.dispatch(req)
             ok = bool(last_res.get('ok', False))
             msg = str(last_res.get('message', ''))[:120]
             batch_log.append(f'{idx}. {op}: {"OK" if ok else "FAIL"} ({msg})')
