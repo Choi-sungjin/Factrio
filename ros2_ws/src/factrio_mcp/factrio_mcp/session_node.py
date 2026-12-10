@@ -1757,17 +1757,10 @@ class FreeRobot(Node):
         js_now = self.joint_summary()
         ee_now = js_now.get('ee_base_footprint') or {}
         looking_down = float(ee_now.get('pitch', 0.0)) >= 0.40
-        # Always scan depth -> costmap + state.visible_objects when not holding,
-        # but only attach wrist_depth JPEG when looking down and not pi_only
+        # Always scan raw 640x480 depth -> costmap + state.visible_objects when not holding,
+        # but omit redundant wrist_depth grayscale JPEG (saves ~25-30% vision tokens; AI has numeric visible_objects + measure_pixel)
         if not holding and snap['wrist']['depth'] is not None:
-            dep = decode_depth_m(snap['wrist']['depth'])
             self._auto_scan_depth_to_costmap(snap['wrist']['depth'], snap['wrist']['depth_info'] or snap['wrist']['rgb_info'])
-            age = round(max(0.0, now_m - snap['wrist']['depth_rx']), 2)
-            # Use Laptop receive wall-clock (not raw Pi header.stamp) so Pi RTC-less clock drift never triggers false sync errors
-            st = round(now_w - age, 3)
-            img_ts['wrist_depth'] = {'stamp': st, 'age_s': age}
-            if include_images and looking_down and not pi_only:
-                images.append({'camera': 'wrist_depth', 'jpeg': encode_depth_gray_b64(dep, quality=75), 'stamp': st, 'age_s': age})
         rgb_cams = ('pi',) if (holding or pi_only) else ('wrist', 'pi')
         if holding or pi_only:
             tags['wrist'] = []
@@ -1778,43 +1771,27 @@ class FreeRobot(Node):
                 self._record_tags_to_bin_memory(cam, tags[cam], snap[cam]['depth'], snap[cam]['depth_info'] or snap[cam]['rgb_info'])
                 age = round(max(0.0, now_m - snap[cam]['rgb_rx']), 2)
                 st = round(now_w - age, 3)
-                img_ts[cam] = {'stamp': st, 'age_s': age}
                 if include_images:
                     small = cv2.resize(rgb, (224, 168), interpolation=cv2.INTER_AREA)
                     images.append({'camera': cam, 'jpeg': encode_jpeg_b64(small, quality=75), 'stamp': st, 'age_s': age})
             else:
                 tags[cam] = []
-        # Keep numeric state.costmap summary, skip redundant costmap JPEG image (-25% vision tokens across all turns)
-        _, cm_summary = self._render_costmap()
-        obstacles = [
-            {'id': t['id'], 'status': t['status'], 'map_xy': [round(t['x'], 3), round(t['y'], 3)], 'size_xy': [round(t['length_m'], 3), round(t['width_m'], 3)]}
-            for t in self.trash_registry
-            if t.get('status') in ('candidate', 'approaching', 'obstacle')
-        ]
+        # Compact state JSON (-55% text tokens per turn: drop verbose pose_odom, image_timestamps, sync_quality, full costmap dict)
+        st_out = {
+            'pose_map': self.lookup_pose('map'),
+            'joints': self.joint_summary(),
+            'scan_m': self.scan_sectors(),
+            'tags': tags,
+            'known_bins': self._known_bins_summary(),
+            'known_items': self._known_items_summary(),
+            'visible_objects': getattr(self, '_last_visible_objects', []),
+            'bin_disposal_mode': self.bin_disposal_mode,
+        }
         return {
             'ok': True,
             'message': 'observed',
             'images': images,
-            'state': {
-                'pose_map': self.lookup_pose('map'),
-                'pose_odom': self.lookup_pose('odom'),
-                'joints': self.joint_summary(),
-                'scan_m': self.scan_sectors(),
-                'tags': tags,
-                'known_bins': self._known_bins_summary(),
-                'known_items': self._known_items_summary(),
-                'visible_objects': getattr(self, '_last_visible_objects', []),
-                'known_obstacles': obstacles,
-                'costmap': cm_summary,
-                'bin_disposal_mode': self.bin_disposal_mode,
-                'image_timestamps': img_ts,
-                'sync_quality': {
-                    'stationary_s': round(max(0.0, time.monotonic() - self.last_motion_t), 2),
-                    'wifi_camera_synced': self._is_stationary(0.40),
-                    'holding_pi_lidar_only': holding,
-                    'bin_disposal_mode': self.bin_disposal_mode,
-                },
-            },
+            'state': st_out,
         }
 
     def _sample_depth_point(self, depth: np.ndarray, info_msg, tf_base, tf_map, u: float, v: float):
@@ -2756,14 +2733,27 @@ class FreeRobot(Node):
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
         r_arm = math.hypot(x - BASE_X, y)
+        # Auto micro-approach for targets slightly out of reach (0.275 < r <= 0.36m) roughly in front:
+        # eliminates extra move_base LLM turns!
+        auto_note = ''
+        if 0.275 < r_arm <= 0.365 and x > 0.14 and abs(y) <= 0.12:
+            want_step = min(0.14, max(0.03, r_arm - 0.230))
+            p0 = self.lookup_pose('odom')
+            ok_d, d_msg = self._wheel_drive(want_step, speed=0.08, stop_dist=0.185, ignore_lidar=False)
+            p1 = self.lookup_pose('odom')
+            moved = math.hypot(p1['x'] - p0['x'], p1['y'] - p0['y']) if (p0 and p1) else (want_step if ok_d else 0.0)
+            if moved > 0.005:
+                x -= moved
+                r_arm = math.hypot(x - BASE_X, y)
+                auto_note = f' [auto_step={moved:.3f}m]'
         if r_arm > 0.275:
             dist = round(max(0.04, r_arm - 0.230), 3)
             return {
                 'ok': False,
                 'message': (
-                    f'grasp_at target too far (r={r_arm:.3f}m > 0.275m, x={x:.3f}m, y={y:.3f}m) — '
-                    f'move ~{int(round(dist*1000))}mm closer so r<=0.275m (target r~0.23m, chassis clearance >=3cm). '
-                    'No need to rotate the robot front to face the object: grasping from ANY side/angle via joint1 (+-152 deg) is preferred!'
+                    f'grasp_at target too far (r={r_arm:.3f}m > 0.275m, x={x:.3f}m, y={y:.3f}m){auto_note} — '
+                    f'move ~{int(round(dist*1000))}mm closer so r<=0.275m (target r~0.23m). '
+                    'Grasping from ANY side/angle via joint1 (+-152 deg) is preferred!'
                 ),
             }
         q_target, p_sol = solve_arm_auto_pitch(x, y, z, pitch)

@@ -32,22 +32,21 @@ BACKEND_SCRIPT = '/astra/ros2_ws/src/factrio_mcp/factrio_mcp/session_node.py'
 TOOLS = [
     {
         'name': 'observe',
-        'description': 'Capture 3 fresh images in fixed order: wrist_depth (linear grayscale: bright=close, dark=far, black=invalid), wrist (wrist RGB), and pi (3rd-floor front RGB), plus map (AMCL) & odom pose, arm/gripper joints + end-effector FK, 8-sector LiDAR ranges, and decoded AprilTags.',
+        'description': 'Capture RGB images + pose_map, joints, scan_m, tags, known_bins, known_items, visible_objects.',
         'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
     },
     {
         'name': 'measure_pixel',
-        'description': 'Pure 3D depth ruler at normalized wrist pixel (u, v) using tight +-2px median window (no black-box clustering). Returns {u, v, depth_m, point_camera, point_base_footprint, point_map}. Pass optional points=[{u,v}, ...] (2-4 AI-selected boundary pixels like left/right/top/bottom ends) to also compute exact pure-geometry {midpoint_base_footprint, span_xy_mm, span_along_mm, span_across_jaw_mm, span_z_mm, axis_yaw_base_deg, jaw_fit_68mm} without mental-math errors. Pass optional label ("can"|"pet"|"paper") to save map_xy into state.known_items.',
+        'description': '3D depth ruler at wrist pixel (u,v); optional points=[{u,v},...] for span/axis geometry and label (can|pet|paper) to save to known_items.',
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'u': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
                 'v': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
-                'label': {'type': 'string', 'enum': ['can', 'pet', 'paper'], 'description': 'Optional recycling item class to save/update in state.known_items'},
+                'label': {'type': 'string', 'enum': ['can', 'pet', 'paper']},
                 'points': {
                     'type': 'array',
                     'maxItems': 6,
-                    'description': 'Optional extra AI-chosen pixels [{u, v}, ...] on the same object (e.g. left/right/top/bottom ends) to compute exact 3D span_across_jaw_mm, span_along_mm, span_z_mm, axis_yaw_base_deg, and jaw_fit_68mm.',
                     'items': {
                         'type': 'object',
                         'properties': {
@@ -65,7 +64,7 @@ TOOLS = [
     },
     {
         'name': 'navigate_to',
-        'description': 'Primary driving tool via Nav2 (/navigate_to_pose with AMCL, MPPI limited-reverse controller, TrashMarkLayer costmap, and collision_monitor). Navigate to (x, y) with optional yaw (rad) in "map" (default) or "base_footprint" (robot-relative) frame. Returns 3 post-nav images + state.',
+        'description': 'Nav2 goal to (x,y[,yaw]) in map (default) or base_footprint. Returns pi image + state.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -74,7 +73,7 @@ TOOLS = [
                 'yaw': {'type': 'number', 'minimum': -3.15, 'maximum': 3.15},
                 'frame': {'type': 'string', 'enum': ['map', 'base_footprint']},
                 'timeout': {'type': 'number', 'minimum': 5.0, 'maximum': 120.0},
-                'precise': {'type': 'boolean', 'description': 'Use precise_bin_goal_checker (5 cm xy tolerance) when staging at bins'},
+                'precise': {'type': 'boolean'},
             },
             'required': ['x', 'y'],
             'additionalProperties': False,
@@ -82,7 +81,7 @@ TOOLS = [
     },
     {
         'name': 'move_base',
-        'description': 'Short-range direct /cmd_vel micro-alignment or backup when visually docking close to an object/bin inside Nav2 costmap inflation (use navigate_to for all arena travel). Rotate by angle (rad, +left) and/or drive by distance (m, +forward). Default safe speeds: speed=0.14 m/s, rot_speed=0.55 rad/s. Returns 3 post-move images + state.',
+        'description': 'Short-range direct /cmd_vel rotate (angle rad, +CCW) and/or drive (distance m, +fwd).',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -98,7 +97,7 @@ TOOLS = [
     },
     {
         'name': 'move_arm',
-        'description': 'Move arm smoothly (minimum-jerk + self-collision guard) using ONE of: preset ("stow", "carry", "look_down" high top-down at z~0.39m pitch~31.5deg, or "look_back" rear view at joint1=-180 deg), direct joints [j1,j2,j3,j4] rad, or Cartesian (x, y, z) in base_footprint with optional pitch (rad, +down). Returns post-move images + state.',
+        'description': 'Move arm via preset (stow|carry|look_down|look_back), joints[4], or Cartesian (x,y,z[,pitch]).',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -115,7 +114,7 @@ TOOLS = [
     },
     {
         'name': 'grasp_at',
-        'description': 'One-shot grasp at your chosen target point (x, y, z) and pitch in base_footprint: opens gripper, moves to safe pre-grasp, enters along Cartesian line, closes gripper, verifies measured jaw width, and lifts into High Carry Tuck if grasped. Returns post-action images + state.',
+        'description': 'One-shot grasp at base_footprint (x,y,z[,pitch]); auto-steps closer if 0.275<r<=0.365m in front, lifts to carry.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -132,12 +131,12 @@ TOOLS = [
     },
     {
         'name': 'move_robot',
-        'description': 'Unified whole-body motion: move base (angle/distance), arm (arm_preset/arm_joints/arm_x,y,z), and gripper CONCURRENTLY in one call (e.g. back up 24 cm from a bin while stowing the arm, or approach a target while pre-aiming look_down).',
+        'description': 'Concurrent base (angle/distance) + arm (arm_preset/arm_joints/arm_x,y,z) + gripper motion in one call.',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'angle': {'type': 'number', 'minimum': -3.14, 'maximum': 3.14, 'description': 'Base rotation in rad (+CCW)'},
-                'distance': {'type': 'number', 'minimum': -1.0, 'maximum': 1.5, 'description': 'Base straight drive in m (+forward)'},
+                'angle': {'type': 'number', 'minimum': -3.14, 'maximum': 3.14},
+                'distance': {'type': 'number', 'minimum': -1.0, 'maximum': 1.5},
                 'speed': {'type': 'number', 'minimum': 0.04, 'maximum': 0.25},
                 'rot_speed': {'type': 'number', 'minimum': 0.15, 'maximum': 1.00},
                 'stop_dist': {'type': 'number', 'minimum': 0.0, 'maximum': 0.50},
@@ -157,7 +156,7 @@ TOOLS = [
     },
     {
         'name': 'set_gripper',
-        'description': 'Set gripper_left_joint position in meters (0.0192 = full open, -0.0084 = firm close, > -0.0065 = holding including squishable paper pack). Returns measured jaw width + 3 post-action images + state.',
+        'description': 'Set gripper position in m (0.0185=open, -0.0084=close).',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -170,7 +169,7 @@ TOOLS = [
     },
     {
         'name': 'scan_panorama',
-        'description': 'Dual-tier continuous 360-deg panorama (44.5-deg 8 shots at 0.40 rad/s: UPPER far arena/bins + LOWER near floor around robot) without moving the base.',
+        'description': 'Continuous 2-tier 360-deg panorama (UPPER far + LOWER near floor) without moving base.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -182,12 +181,12 @@ TOOLS = [
     },
     {
         'name': 'inspect_bearing',
-        'description': 'Aim motor 1 (joint1) directly at yaw_deg from the panorama and capture crisp stationary 640x480 FAR + NEAR (body-sweep) shots while updating Nav2 TrashMarkLayer costmap and AprilTag bin memory.',
+        'description': 'Aim joint1 at yaw_deg for crisp FAR + NEAR floor shots and costmap/bin update.',
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'yaw_deg': {'type': 'number', 'minimum': -158, 'maximum': 158},
-                'include_near': {'type': 'boolean', 'description': 'Default true: also tilt down to sweep close near-body floor so nearby items are never missed.'},
+                'include_near': {'type': 'boolean'},
                 'stow_after': {'type': 'boolean'},
             },
             'required': ['yaw_deg'],
@@ -195,26 +194,12 @@ TOOLS = [
         },
     },
     {
-        'name': 'align_to_bin',
-        'description': '2-stage recycling bin front alignment: (1) if tag not visible and known_bins has approach_map, stages at 0.55m with precise_bin_goal_checker (5cm tol); (2) runs AprilTag visual-servo centering & straight approach to standoff_m (default 0.28m) dead-ahead of the open bin front.',
-        'inputSchema': {
-            'type': 'object',
-            'properties': {
-                'tag_id': {'type': 'integer', 'enum': [30, 31, 32], 'description': '30=can, 31=pet, 32=paper'},
-                'standoff_m': {'type': 'number', 'minimum': 0.20, 'maximum': 0.50},
-                'auto_navigate': {'type': 'boolean'},
-            },
-            'required': ['tag_id'],
-            'additionalProperties': False,
-        },
-    },
-    {
         'name': 'drop_in_bin',
-        'description': 'One-shot place_first bin drop: aligns to tag_id (30=can, 31=pet, 32=paper) at standoff_m (default 0.39m), extends arm safely over bin center, opens gripper to release, then backs up safely (default 0.24m) while stowing arm concurrently. Replaces 5 separate tool turns.',
+        'description': 'One-shot bin drop for tag_id (30=can,31=pet,32=paper): drops directly from known_bins if <=0.48m, captures wrist_drop_verify, look_back floor check, backs up + stows.',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'tag_id': {'type': 'integer', 'enum': [30, 31, 32], 'description': '30=can, 31=pet, 32=paper'},
+                'tag_id': {'type': 'integer', 'enum': [30, 31, 32]},
                 'standoff_m': {'type': 'number', 'minimum': 0.30, 'maximum': 0.50},
                 'auto_navigate': {'type': 'boolean'},
                 'backup_dist': {'type': 'number', 'minimum': 0.0, 'maximum': 0.35},
@@ -225,49 +210,33 @@ TOOLS = [
     },
     {
         'name': 'toss_item',
-        'description': 'Parabolic overhead whip throw with real-DXL Jacobian vertical-zenith release (automatically computes [v_r, v_z] = J(q)*qd along the whip trajectory and releases where the arm is perpendicular 90 deg to the horizontal plane, v_z->0, v_r>0, with pre-open lead compensation). AI computes throw parameters from bin bearing/distance (q1_aim = atan2(y_bin, x_bin + 0.080)), weight, and pose.',
+        'description': 'Overhead whip throw at q1_aim = atan2(y_bin, x_bin + 0.080) (DXL 200/120, 89 deg zenith, grip_lead_s=+0.050s).',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'q1_aim': {'type': 'number', 'minimum': -3.142, 'maximum': 2.82, 'description': 'Joint1 turret aim yaw (rad): atan2(y_bin, x_bin + 0.080), supports down to -3.142 rad (-180 deg)'},
-                'q2_wind': {'type': 'number', 'minimum': -1.75, 'maximum': 0.0, 'description': 'Shoulder windup angle (rad, typical -1.55..-1.20)'},
-                'q3_wind': {'type': 'number', 'minimum': -0.92, 'maximum': 0.5, 'description': 'Elbow windup angle (rad, typical -0.80..-0.10)'},
-                'q4_wind': {'type': 'number', 'minimum': -1.75, 'maximum': 0.5, 'description': 'Wrist windup angle (rad, typical -1.05..-0.15)'},
-                'q2_end': {'type': 'number', 'minimum': -0.2, 'maximum': 1.50, 'description': 'Shoulder follow-through angle (rad, typical +0.25..+0.85)'},
-                'q3_end': {'type': 'number', 'minimum': -0.92, 'maximum': 0.8, 'description': 'Elbow follow-through angle (rad, typical -0.65..+0.10)'},
-                'q4_end': {'type': 'number', 'minimum': -0.5, 'maximum': 1.50, 'description': 'Wrist follow-through angle (rad, typical +0.10..+0.75)'},
-                't_swing': {'type': 'number', 'minimum': 0.16, 'maximum': 0.60, 'description': 'Total whip swing duration in seconds (faster=farther, typical 0.18..0.35s)'},
-                'q2_release_rad': {'type': 'number', 'minimum': -1.50, 'maximum': 0.80, 'description': 'Shoulder angle (rad) at which gripper snaps open (more negative=higher loft, typical -1.10..-0.75)'},
-                'whip_exp': {'type': 'number', 'minimum': 0.80, 'maximum': 2.20, 'description': 'Distal whip exponent (typical 1.05..1.55)'},
-                'whip_delay': {'type': 'number', 'minimum': 0.0, 'maximum': 0.45, 'description': 'Distal j3/j4 phase delay fraction (typical 0.02..0.25)'},
-                'release_ratio': {'type': 'number', 'minimum': 0.10, 'maximum': 0.95, 'description': 'Optional explicit release time fraction of t_swing (overrides q2_release_rad if set)'},
-                'grip_lead_s': {'type': 'number', 'minimum': -0.25, 'maximum': 0.15, 'description': 'Gripper open lead before real-DXL Jacobian 90 deg zenith (default -0.045s => opens ~319ms at 145/38, empirically bracketed between 309ms & 329ms; higher = earlier, lower = later)'},
-                'dxl_vel_unit': {'type': 'number', 'minimum': 50.0, 'maximum': 400.0, 'description': 'Optional DXL arm profile velocity unit for real-dynamics zenith sim (default 145)'},
-                'dxl_acc_unit': {'type': 'number', 'minimum': 15.0, 'maximum': 300.0, 'description': 'Optional DXL arm profile accel unit for real-dynamics zenith sim (default 38)'},
+                'q1_aim': {'type': 'number', 'minimum': -3.142, 'maximum': 2.82},
+                'q2_wind': {'type': 'number', 'minimum': -1.75, 'maximum': 0.0},
+                'q3_wind': {'type': 'number', 'minimum': -0.92, 'maximum': 0.5},
+                'q4_wind': {'type': 'number', 'minimum': -1.75, 'maximum': 0.5},
+                'q2_end': {'type': 'number', 'minimum': -0.2, 'maximum': 1.50},
+                'q3_end': {'type': 'number', 'minimum': -0.92, 'maximum': 0.8},
+                'q4_end': {'type': 'number', 'minimum': -0.5, 'maximum': 1.50},
+                't_swing': {'type': 'number', 'minimum': 0.16, 'maximum': 0.60},
+                'q2_release_rad': {'type': 'number', 'minimum': -1.50, 'maximum': 0.80},
+                'whip_exp': {'type': 'number', 'minimum': 0.80, 'maximum': 2.20},
+                'whip_delay': {'type': 'number', 'minimum': 0.0, 'maximum': 0.45},
+                'release_ratio': {'type': 'number', 'minimum': 0.10, 'maximum': 0.95},
+                'grip_lead_s': {'type': 'number', 'minimum': -0.25, 'maximum': 0.15},
+                'dxl_vel_unit': {'type': 'number', 'minimum': 50.0, 'maximum': 400.0},
+                'dxl_acc_unit': {'type': 'number', 'minimum': 15.0, 'maximum': 300.0},
             },
             'additionalProperties': False,
         },
     },
     {
         'name': 'stop',
-        'description': 'Cancel active Nav2 goal and wheel motion, publishing zero velocity immediately. Returns 3 images + state.',
+        'description': 'Stop Nav2 and wheels immediately.',
         'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
-    },
-    {
-        'name': 'search_knowledge',
-        'description': 'Search the Unified Hybrid RAG: (1) modular real-robot rules/specs (SQLite FTS5 + vector, filterable by category: hardware|navigation|bins|grasp|safety|all) AND (2) cuRobo 3D smooth-arc trajectory DB (1,101 URDF + hardware sag-compensated trajectories) when xyz=[x,y,z] or category="trajectory" is given.',
-        'inputSchema': {
-            'type': 'object',
-            'properties': {
-                'query': {'type': 'string'},
-                'category': {'type': 'string', 'enum': ['all', 'hardware', 'navigation', 'bins', 'grasp', 'safety', 'trajectory']},
-                'xyz': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3},
-                'target_class': {'type': 'string', 'enum': ['any', 'can', 'pet_bottle', 'paper_pack']},
-                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 6},
-            },
-            'required': ['query'],
-            'additionalProperties': False,
-        },
     },
 ]
 
