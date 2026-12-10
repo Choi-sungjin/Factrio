@@ -50,7 +50,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from rcl_interfaces.msg import Log as RosLog
 from sensor_msgs.msg import CameraInfo, Image, JointState, LaserScan
-from std_msgs.msg import String as RosString
+from std_msgs.msg import Bool as RosBool, String as RosString
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
 from visualization_msgs.msg import Marker, MarkerArray
@@ -484,6 +484,9 @@ class FreeRobot(Node):
         self.create_subscription(Odometry, '/odom', self._on_odom, rel_qos, callback_group=self.group)
         self.create_subscription(LaserScan, '/scan', self._on_scan, sensor_qos, callback_group=self.group)
         self.create_subscription(JointState, '/joint_states', self._on_joints, rel_qos, callback_group=self.group)
+        self._pi_estop_active = False
+        self._pi_estop_rx = 0.0
+        self.create_subscription(RosBool, '/pi_estop/active', self._on_pi_estop, rel_qos, callback_group=self.group)
         cm_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, '/local_costmap/costmap', self._on_local_costmap, rel_qos, callback_group=self.group)
         self.create_subscription(OccupancyGrid, '/global_costmap/costmap', self._on_global_costmap, cm_qos, callback_group=self.group)
@@ -1697,6 +1700,10 @@ class FreeRobot(Node):
             for name, pos in zip(msg.name, msg.position):
                 self.joints[name] = float(pos)
 
+    def _on_pi_estop(self, msg):
+        self._pi_estop_active = bool(msg.data)
+        self._pi_estop_rx = time.monotonic()
+
     def lookup_pose(self, parent: str, child: str = BASE_FRAME):
         try:
             tf = self.buf.lookup_transform(parent, child, Time(), timeout=Duration(seconds=0.5))
@@ -2390,12 +2397,14 @@ class FreeRobot(Node):
                         rear_note = f'rear_floor_obj@{abs(nearest_rx):.2f}m(cap={rear_floor_clear:.2f}m)'
                 except Exception:
                     pass
-                if did_look_back and q_prev is not None:
-                    self._send_smooth_arm(q_prev, duration=0.70)
-                rear_lidar = self.lidar_min_in_cone('back')
-                safe_back = want_back if rear_lidar is None else max(0.0, min(want_back, rear_lidar - 0.14))
+                rear_cones = [self.lidar_min_in_cone(c) for c in ('back', 'back_left', 'back_right')]
+                rear_vals = [v for v in rear_cones if v is not None]
+                rear_lidar = min(rear_vals) if rear_vals else None
+                safe_back = want_back if rear_lidar is None else max(0.0, min(want_back, rear_lidar - 0.26))
                 safe_back = min(safe_back, rear_floor_clear)
                 if safe_back < 0.015:
+                    if did_look_back and q_prev is not None:
+                        self._send_smooth_arm(q_prev, duration=0.70)
                     self._wait_fresh_wrist(timeout=1.8, settle_s=0.25)
                     res = self.observe(wait_sec=0.8)
                     res['ok'] = False
@@ -2406,9 +2415,16 @@ class FreeRobot(Node):
                     distance = -safe_back
                 else:
                     parts.append(rear_note)
-            d_ok, d_msg = self._wheel_drive(distance, speed=float(speed), stop_dist=float(stop_dist), ignore_lidar=ignore_lidar)
-            parts.append(d_msg)
-            ok = d_ok
+                d_ok, d_msg = self._wheel_drive(distance, speed=float(speed), stop_dist=max(0.26, float(stop_dist)), ignore_lidar=ignore_lidar)
+                if did_look_back and q_prev is not None:
+                    self._send_smooth_arm(q_prev, duration=0.70)
+                parts.append(d_msg)
+                ok = d_ok
+                distance = 0.0  # already driven above
+            if abs(distance) > 0.008:
+                d_ok, d_msg = self._wheel_drive(distance, speed=float(speed), stop_dist=float(stop_dist), ignore_lidar=ignore_lidar)
+                parts.append(d_msg)
+                ok = d_ok
         self._wait_fresh_wrist(timeout=2.6, settle_s=0.40)
         res = self.observe(wait_sec=1.0)
         res['ok'] = ok
@@ -2499,6 +2515,10 @@ class FreeRobot(Node):
         corner_cones = ('front_left', 'front_right') if direction > 0 else ('back_left', 'back_right')
         while time.monotonic() - t0 < timeout:
             if use_lidar:
+                if self._pi_estop_active and (time.monotonic() - self._pi_estop_rx) < 0.5:
+                    reason = 'lidar_stop'
+                    stop_detail = 'pi_lidar_estop active (Pi-local bumper guard)'
+                    break
                 near = self.lidar_min_in_cone(cone)
                 if near is not None and near < guard:
                     reason = 'lidar_stop'
@@ -3836,15 +3856,17 @@ class FreeRobot(Node):
                             rear_floor_note = f'rear_floor_obj_at_{abs(nearest_rear_x):.2f}m(cap={rear_floor_clear_m:.2f}m)'
                 except Exception:
                     pass
-        # Combine rear LiDAR (walls/bins) + rear D435 floor check (low items)
-        rear_d = self.lidar_min_in_cone('back')
-        safe_back = want_back if rear_d is None else max(0.0, min(want_back, rear_d - 0.14))
+        # Combine rear LiDAR (walls/bins across back + corners) + rear D435 floor check (low items)
+        rear_cones = [self.lidar_min_in_cone(c) for c in ('back', 'back_left', 'back_right')]
+        rear_vals = [v for v in rear_cones if v is not None]
+        rear_d = min(rear_vals) if rear_vals else None
+        safe_back = want_back if rear_d is None else max(0.0, min(want_back, rear_d - 0.26))
         if rear_floor_clear_m is not None:
             safe_back = min(safe_back, rear_floor_clear_m)
         if safe_back >= 0.05:
-            post = self.move_robot(distance=-safe_back, speed=0.10, arm_preset='stow', arm_duration=0.75)
-        else:
-            post = self.move_arm(preset='stow', duration=0.75)
+            # Keep arm in look_back DURING the entire backup, then fold to stow AFTER stopping
+            self._wheel_drive(-safe_back, speed=0.10, stop_dist=0.26, ignore_lidar=False)
+        self.move_arm(preset='stow', duration=0.75)
         res = self.observe(wait_sec=0.8, pi_only=True)
         if wrist_verify_img is not None:
             res['images'] = [wrist_verify_img] + list(res.get('images') or [])
