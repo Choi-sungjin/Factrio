@@ -64,6 +64,37 @@ def _build_responses_tools() -> list[dict[str, Any]]:
     return out
 
 
+def _round_compact(obj: Any) -> Any:
+    """Recursively round floats to 3 decimals and drop empty dict/list entries to cut JSON tokens."""
+    if isinstance(obj, float):
+        return round(obj, 3)
+    if isinstance(obj, list):
+        return [_round_compact(v) for v in obj]
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if v is None or v == [] or v == {}:
+                continue
+            out[k] = _round_compact(v)
+        return out
+    return obj
+
+
+def _trim_state(st: dict[str, Any], ok: bool) -> dict[str, Any]:
+    if not st:
+        return {}
+    trimmed = dict(st)
+    if ok:
+        # Routine ok=True turns do not need raw 4-joint angles or verbose metadata
+        for drop_k in ('arm_joints', 'joints', 'arm_joint_names'):
+            trimmed.pop(drop_k, None)
+    return _round_compact(trimmed)
+
+
+def _compact_json(obj: Any) -> str:
+    return json.dumps(_round_compact(obj), ensure_ascii=False, separators=(',', ':'))
+
+
 def _should_attach_images(fname: str, res: dict[str, Any]) -> bool:
     """Skip vision attachment on routine ok=True motion/grasp/drop turns where JSON state suffices."""
     if not res.get('ok', False):
@@ -210,7 +241,7 @@ def main() -> int:
             'role': 'user',
             'content': [{
                 'type': 'input_text',
-                'text': '[메모리 압축 요약 — 이전 턴 히스토리 생략]\n' + json.dumps(summary_obj, ensure_ascii=False),
+                'text': '[메모리 압축 요약 — 이전 턴 히스토리 생략]\n' + _compact_json(summary_obj),
             }],
         }
         history = [header_msg] + tail
@@ -232,12 +263,12 @@ def main() -> int:
             'start_pose': start_pose_memo or None,
             'panorama_ok': bool(pano.get('ok', False)),
             'panorama_msg': pano.get('message', ''),
-            'state': pano_st or obs_st,
+            'state': _trim_state(pano_st or obs_st, ok=bool(pano.get('ok', False))),
         }
         print(f'  <- bootstrap done: start_pose={start_pose_memo} pano_ok={boot_info["panorama_ok"]}', flush=True)
         content: list[dict[str, Any]] = [{
             'type': 'input_text',
-            'text': f'{prompt_text}\n\n[사전 observe+scan_panorama 완료]\n{json.dumps(boot_info, ensure_ascii=False)}',
+            'text': f'{prompt_text}\n\n[사전 observe+scan_panorama 완료]\n{_compact_json(boot_info)}',
         }]
         for im in (pano.get('images') or []):
             b64 = im.get('jpeg') or ''
@@ -378,25 +409,27 @@ def main() -> int:
                     last_state_seen = st_now
                     if not start_pose_memo and st_now.get('pose_map'):
                         start_pose_memo.update(st_now['pose_map'])
-                text_payload = {
-                    'ok': res.get('ok', False),
-                    'message': res.get('message', ''),
-                    'viewed_images': [im.get('camera', 'img') for im in imgs],
-                    'state': st_now,
+                ok_flag = bool(res.get('ok', False))
+                text_payload: dict[str, Any] = {
+                    'ok': ok_flag,
+                    'msg': res.get('message', ''),
+                    'state': _trim_state(st_now, ok=ok_flag),
                 }
-                print(f'  <- {fname} ({dt_tool:.1f}s) ok={text_payload["ok"]} imgs={len(imgs)}/{len(raw_imgs)} msg={str(text_payload["message"])[:140]}', flush=True)
+                if imgs:
+                    text_payload['imgs'] = [im.get('camera', 'img') for im in imgs]
+                print(f'  <- {fname} ({dt_tool:.1f}s) ok={ok_flag} imgs={len(imgs)}/{len(raw_imgs)} msg={str(text_payload["msg"])[:140]}', flush=True)
                 if fname in ('scan_panorama', 'grasp_at', 'approach_and_grasp', 'drop_in_bin', 'run_batch', 'finish_mission', 'stop'):
-                    completed_log.append(f'{fname}: {"OK" if text_payload["ok"] else "FAIL"} ({str(text_payload["message"])[:90]})')
-                if fname == 'drop_in_bin' and text_payload['ok']:
+                    completed_log.append(f'{fname}: {"OK" if ok_flag else "FAIL"} ({str(text_payload["msg"])[:90]})')
+                if fname == 'drop_in_bin' and ok_flag:
                     dropped_item_ok = True
-                elif fname == 'run_batch' and text_payload['ok']:
+                elif fname == 'run_batch' and ok_flag:
                     steps_arg = fargs.get('steps') or []
-                    if any(isinstance(s, dict) and s.get('tool') == 'drop_in_bin' for s in steps_arg):
+                    if any(isinstance(s, dict) and (s.get('op') == 'drop_in_bin' or s.get('tool') == 'drop_in_bin') for s in steps_arg):
                         dropped_item_ok = True
                 history.append({
                     'type': 'function_call_output',
                     'call_id': call_id,
-                    'output': json.dumps(text_payload, ensure_ascii=False),
+                    'output': _compact_json(text_payload),
                 })
                 for im in imgs:
                     b64 = im.get('jpeg') or ''
