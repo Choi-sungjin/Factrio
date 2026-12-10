@@ -2281,40 +2281,47 @@ class FreeRobot(Node):
                     distance = safe_d
             elif distance < -0.02 and not ignore_lidar and not self.sim_time:
                 # Rear backup evidence guard:
+                # - If holding an item: NEVER back up blindly (cannot look_back while holding); rotate and drive forward instead!
                 # - If empty-handed: verify rear floor via look_back D435 depth + rear LiDAR
-                # - If holding an item: NEVER swing held item down/back; keep High Carry Tuck and verify via rear LiDAR only
                 want_back = abs(distance)
                 holding_now = bool(getattr(self, '_holding_item', False)) or self._is_holding_item()
+                if holding_now:
+                    res = self.observe(wait_sec=0.6)
+                    res['ok'] = False
+                    res['message'] = (
+                        'move_base backup blocked while holding an item (cannot look_back to verify rear floor); '
+                        'rotate in place (move_base angle) toward open space and drive forward instead.'
+                    )
+                    return res
                 rear_floor_clear = want_back
-                rear_note = 'holding_item_rear_lidar_only' if holding_now else 'rear_floor=clear'
-                if not holding_now:
-                    with self.lock:
-                        q_prev = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
-                    did_look_back = False
-                    if q_prev is None or q_prev[0] > -2.0:
-                        self._send_smooth_arm([-2.80, -0.50, -0.10, 1.15], duration=0.75)
-                        self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
-                        did_look_back = True
-                    try:
-                        vis_rear = self._auto_scan_depth_to_costmap() or []
-                        nearest_rx = None
-                        for vo in vis_rear:
-                            bxy = vo.get('base_xy')
-                            if isinstance(bxy, (list, tuple)) and len(bxy) >= 2:
-                                rx, ry = float(bxy[0]), float(bxy[1])
-                            else:
-                                bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
-                                rx, ry = float(bpt.get('x', 0.0)), float(bpt.get('y', 9.9))
-                            if -0.65 < rx < -0.14 and abs(ry) < 0.165:
-                                if nearest_rx is None or rx > nearest_rx:
-                                    nearest_rx = rx
-                        if nearest_rx is not None:
-                            rear_floor_clear = max(0.0, (-0.20 - nearest_rx) - 0.05)
-                            rear_note = f'rear_floor_obj@{abs(nearest_rx):.2f}m(cap={rear_floor_clear:.2f}m)'
-                    except Exception:
-                        pass
-                    if did_look_back and q_prev is not None:
-                        self._send_smooth_arm(q_prev, duration=0.70)
+                rear_note = 'rear_floor=clear'
+                with self.lock:
+                    q_prev = [self.joints[n] for n in ARM_JOINTS] if all(n in self.joints for n in ARM_JOINTS) else None
+                did_look_back = False
+                if q_prev is None or q_prev[0] > -2.0:
+                    self._send_smooth_arm([-2.80, -0.50, -0.10, 1.15], duration=0.75)
+                    self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
+                    did_look_back = True
+                try:
+                    vis_rear = self._auto_scan_depth_to_costmap() or []
+                    nearest_rx = None
+                    for vo in vis_rear:
+                        bxy = vo.get('base_xy')
+                        if isinstance(bxy, (list, tuple)) and len(bxy) >= 2:
+                            rx, ry = float(bxy[0]), float(bxy[1])
+                        else:
+                            bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
+                            rx, ry = float(bpt.get('x', 0.0)), float(bpt.get('y', 9.9))
+                        if -0.65 < rx < -0.14 and abs(ry) < 0.165:
+                            if nearest_rx is None or rx > nearest_rx:
+                                nearest_rx = rx
+                    if nearest_rx is not None:
+                        rear_floor_clear = max(0.0, (-0.20 - nearest_rx) - 0.05)
+                        rear_note = f'rear_floor_obj@{abs(nearest_rx):.2f}m(cap={rear_floor_clear:.2f}m)'
+                except Exception:
+                    pass
+                if did_look_back and q_prev is not None:
+                    self._send_smooth_arm(q_prev, duration=0.70)
                 rear_lidar = self.lidar_min_in_cone('back')
                 safe_back = want_back if rear_lidar is None else max(0.0, min(want_back, rear_lidar - 0.14))
                 safe_back = min(safe_back, rear_floor_clear)
