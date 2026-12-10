@@ -3322,14 +3322,14 @@ class FreeRobot(Node):
                         views.append({'tier': tier_name, 'joint1_rad': round(j1_g, 3), 'deg': round(math.degrees(j1_g), 1), 'tags': tags_g})
             return pass_frames, None
 
-        # High-tucked 3-tier 360 panorama (all tucked inside chassis radius, zero deck occlusion, zero blind ring):
-        # - UPPER (-0.85, +0.25, +0.46): pitch=-8deg (far arena, partitions & AprilTag bins)
-        # - MID   (-0.85, +0.25, +0.77): pitch=+10deg (mid-range floor 0.55m..3.5m)
+        # High-tucked 3-tier 360 panorama (ALL 3 tiers r_max=0.133m => rear=0.213m < 0.22m chassis, z_wr=0.347m zero deck occlusion):
+        # - UPPER (-0.95, +0.30, +0.51): pitch=-8deg (far arena, partitions & AprilTag bins)
+        # - MID   (-0.95, +0.30, +0.82): pitch=+10deg (mid-range floor 0.55m..3.5m)
         # - LOWER (-0.9173, +0.5952, +0.9403): pitch=+35deg (near floor 0.19m..0.96m)
-        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.85, 0.25, 0.46, 'upper_far')
+        frames_upper, err_u = _capture_continuous_pass(2.72, -2.72, angles, -0.95, 0.30, 0.51, 'upper_far')
         if err_u:
             return {'ok': False, 'message': err_u}
-        frames_mid, err_m = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.85, 0.25, 0.77, 'mid_floor')
+        frames_mid, err_m = _capture_continuous_pass(-2.72, 2.72, list(reversed(angles)), -0.95, 0.30, 0.82, 'mid_floor')
         if err_m:
             return {'ok': False, 'message': err_m}
         frames_lower, err_l = _capture_continuous_pass(2.72, -2.72, angles, -0.9173, 0.5952, 0.9403, 'lower_near')
@@ -3390,7 +3390,7 @@ class FreeRobot(Node):
         if (not self._holding_item) and (cur_grip is None or cur_grip < 0.015):
             self._send_gripper(0.0185, duration=0.40)
 
-        poses = [('wrist_focus_far', (-0.85, 0.25, 0.65))]
+        poses = [('wrist_focus_far', (-0.95, 0.30, 0.65))]
         if include_near:
             # High-tucked near sweep (z_wr=0.31m clear of deck/LiDAR, r_max=0.133m inside chassis)
             poses.append(('wrist_focus_near', (-0.9173, 0.5952, 0.9403)))
