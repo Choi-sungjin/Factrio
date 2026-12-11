@@ -3,18 +3,18 @@
 <package format="3">
   <name>factrio_estop</name>
   <version>0.1.0</version>
-  <description>Pi-local 50Hz LiDAR emergency stop guard for Factrio.</description>
+  <description>Pi-local 50Hz C++ LiDAR emergency stop guard for Factrio.</description>
   <maintainer email="hsmint@frontier.local">Seok Min Hong</maintainer>
   <license>Apache-2.0</license>
 
-  <buildtool_depend>ament_python</buildtool_depend>
+  <buildtool_depend>ament_cmake</buildtool_depend>
 
-  <exec_depend>rclpy</exec_depend>
-  <exec_depend>sensor_msgs</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>std_msgs</exec_depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
 
   <export>
-    <build_type>ament_python</build_type>
+    <build_type>ament_cmake</build_type>
   </export>
 </package>
