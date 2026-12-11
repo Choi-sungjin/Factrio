@@ -2,6 +2,18 @@
 
 ROBOTIS `turtlebot3_ros2` OpenCR 펌웨어(보드 패키지 OpenCR 1.5.3)를 바탕으로 pa18에 맞게 고친 것.
 
+## 빌드된 펌웨어 다운로드
+
+[opencr_update.tar.bz2](./opencr_update.tar.bz2)에 pa18용 펌웨어 바이너리, 빌드 소스, Linux aarch64·x86_64용 `opencr_ld`가 들어 있다. 압축을 풀고 파일을 확인한다.
+
+```bash
+tar -xjf opencr_update.tar.bz2
+cd opencr_update
+sha256sum -c SHA256SUMS
+```
+
+설치할 때는 아래 ‘굽기’ 절처럼 브링업을 종료한 뒤, OpenCR가 연결된 호스트에서 `./update.sh /dev/ttyACM0`을 실행한다.
+
 ## 바꾼 점
 
 | 항목 | 내용 |
