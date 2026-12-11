@@ -11,7 +11,7 @@ CMD="${1:-start}"
 shift || true
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WS_DIR="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+WS_DIR="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 PGID_FILE="/tmp/factrio_pi_bringup.pgid"
 LOG_FILE="${HOME}/robot_bringup.log"
 

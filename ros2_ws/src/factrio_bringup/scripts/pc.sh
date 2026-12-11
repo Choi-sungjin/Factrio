@@ -24,9 +24,11 @@ LAPTOP_IP="${LAPTOP_IP:-$(hostname -I | awk '{print $1}')}"
 
 echo "[pc.sh] DOMAIN_ID=${DOMAIN_ID} LAPTOP_IP=${LAPTOP_IP} PI_IP=${PI_IP}" >&2
 
+WS_SETUP_CMD='source /opt/ros/lyrical/setup.bash; if [[ -f /astra/install-exp/setup.bash ]]; then source /astra/install-exp/setup.bash; elif [[ -f /astra/ros2_ws/install/setup.bash ]]; then source /astra/ros2_ws/install/setup.bash; fi'
+
 # 1. Generate FastDDS unicast peer XML via ROS 2 package
 docker exec "${CONTAINER}" bash -lc \
-  "source /opt/ros/lyrical/setup.bash; source /astra/install-exp/setup.bash; ros2 run factrio_bringup write_fastdds_peers --local ${LAPTOP_IP} --peers ${LAPTOP_IP} ${PI_IP}"
+  "${WS_SETUP_CMD}; ros2 run factrio_bringup write_fastdds_peers --local ${LAPTOP_IP} --peers ${LAPTOP_IP} ${PI_IP}"
 
 # 2. Launch unified PC ROS 2 stack if not already running
 if ! docker exec "${CONTAINER}" pgrep -f "factrio_bringup.*pc\.launch\.py" >/dev/null 2>&1; then
@@ -37,5 +39,5 @@ if ! docker exec "${CONTAINER}" pgrep -f "factrio_bringup.*pc\.launch\.py" >/dev
     -e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET \
     -e FASTDDS_DEFAULT_PROFILES_FILE=/tmp/astra_fastdds_peers.xml \
     "${CONTAINER}" bash -lc \
-    "source /opt/ros/lyrical/setup.bash; source /astra/install-exp/setup.bash; exec ros2 launch factrio_bringup pc.launch.py pi_ip:=${PI_IP} enable_nav2:=${FACTRIO_ENABLE_NAV2:-true} enable_apriltag:=${FACTRIO_ENABLE_APRILTAG:-true} enable_foxglove:=${FACTRIO_ENABLE_FOXGLOVE:-true} >/tmp/factrio_pc.log 2>&1"
+    "${WS_SETUP_CMD}; exec ros2 launch factrio_bringup pc.launch.py pi_ip:=${PI_IP} enable_nav2:=${FACTRIO_ENABLE_NAV2:-true} enable_apriltag:=${FACTRIO_ENABLE_APRILTAG:-true} enable_foxglove:=${FACTRIO_ENABLE_FOXGLOVE:-true} >/tmp/factrio_pc.log 2>&1"
 fi

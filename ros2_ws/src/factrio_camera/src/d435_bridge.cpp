@@ -294,12 +294,9 @@ int main(int argc, char **argv) {
           const uint8_t *c_src = static_cast<const uint8_t *>(color.get_data());
           if (encode_rgb_jpeg(c_src, color.get_stride_in_bytes(), 640, 480, 50, rgb_out.data)) {
             pub_rgb->publish(rgb_out);
-          }
-          if ((frame_idx % 6) == 0 || frame_idx <= 6) {
             auto info_msg = info_template;
             info_msg.header.stamp = stamp;
             pub_rgb_info->publish(info_msg);
-            pub_depth_info->publish(info_msg);
           }
         }
 
@@ -325,6 +322,9 @@ int main(int argc, char **argv) {
           if (compress2(dep_out.data.data(), &dst_len, zlib_src, src_len, Z_BEST_SPEED) == Z_OK) {
             dep_out.data.resize(dst_len);
             pub_depth->publish(dep_out);
+            auto info_msg = info_template;
+            info_msg.header.stamp = stamp;
+            pub_depth_info->publish(info_msg);
           }
         }
       } catch (const std::exception &e) {
