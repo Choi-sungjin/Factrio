@@ -15,3 +15,15 @@ __pycache__/
 *.ckpt
 *.safetensors
 checkpoints/
+
+# local environment & caches
+.pixi/
+.DS_Store
+astra_console/rag/knowledge.sqlite
+astra_console/rag/knowledge.sqlite.tmp
+
+# local heavy services, results, backups & external bundles
+astra_console/depth_pro2_service/
+results/
+backups/
+factrio_curobo_rag_full_bundle_v3/

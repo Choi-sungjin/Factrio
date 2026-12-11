@@ -1,0 +1,480 @@
+# Factrio Nav2 params (ROS 2 Lyrical). Based on nav2_bringup/params/nav2_params.yaml, tuned for the
+# Project 3 arena (1 set = 1.862 x 2.202 m, 394 mm dividers) and the calibrated base cap
+# (velocity_smoother_tuning.yaml: 0.21 m/s, 1.10 rad/s). Footprint = Waffle Pi + stowed OpenMANIPULATOR-X.
+# Map comes from Cartographer (cartographer.launch.xml) -> save_map.sh -> AMCL here.
+# Loaded by navigation.launch.xml (own launch, not nav2_bringup): only the servers Factrio runs are
+# configured here, and nav2_bringup RewrittenYaml placeholders (KEEPOUT_ZONE_ENABLED ...) do not work.
+
+amcl:
+  ros__parameters:
+    alpha1: 0.2
+    alpha2: 0.2
+    alpha3: 0.2
+    alpha4: 0.2
+    alpha5: 0.2
+    base_frame_id: "base_footprint"
+    beam_skip_distance: 0.5
+    beam_skip_error_threshold: 0.9
+    beam_skip_threshold: 0.3
+    do_beamskip: false
+    global_frame_id: "map"
+    lambda_short: 0.1
+    laser_likelihood_max_dist: 1.0   # 2.0 -> 1.0: 1.86 x 2.2 m arena, walls are always close
+    laser_max_range: 8.0
+    # -1 (= driver range_min 0.05) fed the robot's own body to AMCL: bags full_1759/1807/1813 show returns at
+    # 0.05-0.08 m, 162-186 deg (right behind the LiDAR) in up to 87% of scans. Same cut as costmap obstacle_min_range.
+    laser_min_range: 0.12
+    laser_model_type: "likelihood_field"
+    max_beams: 120                   # 60 -> 120 of the 399 beams (PC side, cheap)
+    max_particles: 2000
+    min_particles: 500
+    odom_frame_id: "odom"
+    pf_err: 0.05
+    pf_z: 0.99
+    recovery_alpha_fast: 0.0
+    recovery_alpha_slow: 0.0
+    random_seed: -1
+    resample_interval: 1
+    robot_model_type: "nav2_amcl::DifferentialMotionModel"
+    save_pose_rate: 0.5
+    sigma_hit: 0.1                   # 0.2 -> 0.1: tighter scan match on a 0.025 m map
+    tf_broadcast: true
+    transform_tolerance: 1.0
+    introspection_mode: "disabled"
+    update_min_a: 0.05
+    update_min_d: 0.05
+    z_hit: 0.85
+    z_max: 0.05
+    z_rand: 0.15
+    z_short: 0.05
+    scan_topic: /scan_cm
+    # Cartographer map origin = pose where mapping started. Start each run from the same
+    # taped start mark, or re-seed with RViz "2D Pose Estimate" (/initialpose).
+    # This seeds zero covariance; amcl_settle_node (navigation.launch.xml init_x/init_y/init_yaw_deg =
+    # this pose) re-sends it with +-5 cm / +-3 deg spread and runs nomotion updates while standing.
+    set_initial_pose: true
+    initial_pose: {x: 0.0, y: 0.0, z: 0.0, yaw: 0.0}
+
+bt_navigator:
+  ros__parameters:
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: odom
+    bt_loop_duration: 10
+    filter_duration: 0.3
+    default_server_timeout: 100  # 20 ms timed out clear_entirely_local_costmap during recovery
+    default_cancel_timeout: 50
+    wait_for_service_timeout: 1000
+    introspection_mode: "disabled"
+    # no BackUp recovery: nothing senses low objects behind the robot (default BT minus BackUp)
+    default_nav_to_pose_bt_xml: $(find-pkg-share factrio_navigation)/config/navigate_to_pose_no_backup.xml
+    # navigate_to_pose only (all factrio_mission uses). navigate_through_poses' default BT calls BackUp, which
+    # behavior_server no longer provides (forward only): bt_navigator would fail to activate.
+    navigators: ["navigate_to_pose"]
+    navigate_to_pose:
+      plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
+      enable_groot_monitoring: false
+      groot_server_port: 1667
+      search_window: 2.0
+    bt_search_directories:
+      - $(find-pkg-share nav2_bt_navigator)/behavior_trees
+    # 'default_nav_through_poses_bt_xml' and 'default_nav_to_pose_bt_xml' are use defaults:
+    # nav2_bt_navigator/navigate_to_pose_w_replanning_and_recovery.xml
+    # nav2_bt_navigator/navigate_through_poses_w_replanning_and_recovery.xml
+    # They can be set here or via a RewrittenYaml remap from a parent launch file to Nav2.
+
+    # plugin_lib_names is used to add custom BT plugins to the executor (vector of strings).
+    # Built-in plugins are added automatically
+    # plugin_lib_names: []
+
+    error_code_name_prefixes:
+      - assisted_teleop
+      - backup
+      - compute_path
+      - dock_robot
+      - drive_on_heading
+      - follow_object
+      - follow_path
+      - nav_thru_poses
+      - nav_to_pose
+      - route
+      - spin
+      - smoother
+      - undock_robot
+      - wait
+
+controller_server:
+  ros__parameters:
+    controller_frequency: 20.0
+    costmap_update_timeout: 0.60
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 1.2
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["general_goal_checker", "precise_bin_goal_checker"]   # mission selects per goal (/goal_checker_selector)
+    controller_plugins: ["FollowPath"]
+    path_handler_plugins: ["PathHandler"]
+    use_realtime_priority: false
+    speed_limit_topic: "speed_limit"
+
+    # Progress checker parameters
+    progress_checker:
+      # Simple -> Pose (2026-12-05): Simple counts only translation, so turning in place to the goal yaw (a few
+      # cm from the goal) aborted with "Failed to make progress" after 10 s (Isaac run_1796442102 bin_look_0).
+      plugin: "nav2_controller::PoseProgressChecker"
+      required_movement_radius: 0.15
+      required_movement_angle: 0.3    # rad: turning this far also counts as progress
+      movement_time_allowance: 5.0
+    # Goal checker parameters
+    #precise_goal_checker:
+    #  plugin: "nav2_controller::SimpleGoalChecker"
+    #  xy_goal_tolerance: 0.25
+    #  yaw_goal_tolerance: 0.25
+    #  stateful: true
+    general_goal_checker:
+      stateful: true
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.12  # diff drive cannot strafe: 0.06 stalled 14-19 cm beside goals; approach_controller does the fine approach
+      yaw_goal_tolerance: 0.45  # 0.12 -> 0.45 (~25 deg): avoid stalling in place on carpet trying to spin to exact yaw
+      path_length_tolerance: 0.5
+    precise_bin_goal_checker:
+      # bin look / bin staging goals only (mission_node publishes the name on /goal_checker_selector): a robot that
+      # drifted 8 cm toward the bins while turning must not count as arrived (GPT review 2026-12-07)
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.06
+      yaw_goal_tolerance: 0.25  # 0.12 -> 0.25 (~14 deg): avoid in-place spin stall; fine heading done by move_base/align_to_bin
+      stateful: false
+    PathHandler:
+      plugin: "nav2_controller::FeasiblePathHandler"
+      prune_distance: 1.0
+      enforce_path_inversion: false
+      enforce_path_rotation: false
+      inversion_xy_tolerance: 0.05
+      inversion_yaw_tolerance: 0.20
+      minimum_rotation_angle: 0.785
+      reject_unit_path: false
+    FollowPath:
+      # MPPI + Lattice -> RegulatedPurePursuit + NavfnPlanner (2026-12-08):
+      # Deterministic, direct diff-drive motion (rotate to heading -> smooth straight/arc drive -> arrive)
+      # without 0.5m car-like S-curves or MPPI stochastic oscillation ("Failed to make progress").
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      desired_linear_vel: 0.22
+      lookahead_dist: 0.35
+      min_lookahead_dist: 0.20
+      max_lookahead_dist: 0.50
+      lookahead_time: 1.2
+      rotate_to_heading_angular_vel: 0.90
+      transform_tolerance: 0.3
+      use_velocity_scaled_lookahead_dist: true
+      min_approach_linear_velocity: 0.07
+      approach_velocity_scaling_dist: 0.35
+      # collision_monitor + Pi-local 50Hz pi_lidar_estop already guard real collisions;
+      # disabling RPP's overly strict inflated-footprint collision check prevents 0mm freezes beside bins/walls.
+      use_collision_detection: false
+      max_allowed_time_to_collision_up_to_carrot: 0.15
+      use_regulated_linear_velocity_scaling: true
+      use_fixed_curvature_lookahead: false
+      curvature_lookahead_dist: 0.35
+      use_cost_regulated_linear_velocity_scaling: true
+      regulated_linear_scaling_min_radius: 0.45
+      regulated_linear_scaling_min_speed: 0.08
+      cost_scaling_dist: 0.35
+      cost_scaling_gain: 0.8
+      inflation_cost_scaling_factor: 12.0
+      use_rotate_to_heading: true
+      allow_reversing: false
+      rotate_to_heading_min_angle: 0.55
+      max_angular_accel: 1.8
+      max_robot_pose_search_dist: 1.0
+      use_interpolation: true
+      use_cancel_deceleration: true
+      cancel_deceleration: 1.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      global_frame: odom
+      robot_base_frame: base_link
+      rolling_window: true
+      width: 2
+      height: 2
+      resolution: 0.025
+      footprint: "[[-0.210,-0.165],[0.095,-0.165],[0.095,0.165],[-0.210,0.165]]"   # 305 x 330 mm (+1.0 cm safety padding over 285 x 310 mm URDF)
+      plugins: ["voxel_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
+      trash_layer:
+        # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
+        # Listed AFTER inflation_layer: NavfnPlanner is a center-point planner so it needs an INSCRIBED clearance ring (~0.14m)
+        # to keep the 305x330mm chassis/wheels from clipping floor items while still allowing 0.19m approach_and_grasp staging.
+        plugin: "factrio_navigation::TrashMarkLayer"
+        enabled: true
+        targets_topic: /trash_search_node/targets
+        padding_m: 0.005
+        min_radius_m: 0.025
+        clearance_m: 0.14
+        gradient_m: 0.14
+        cost_scaling_factor: 8.0
+        skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
+      bin_layer:
+        # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
+        # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
+        # 16 cm side walls, not the 25 mm front lip: plans ran between the side walls into the bin row and the
+        # robot jammed on a bin corner (Isaac run 23, 2026-12-06).
+        plugin: "factrio_navigation::TrashMarkLayer"
+        enabled: true
+        targets_topic: /mission/bin_marks
+        box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
+                                    # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
+        padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
+        min_radius_m: 0.10
+        clearance_m: 0.14
+        gradient_m: 0.14
+        cost_scaling_factor: 6.0
+        skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 12.0
+        # 2026-12-04: 0.27 -> 0.20 -> 0.15 (paths may run closer to walls). Below the footprint's circumscribed radius
+        # (0.26 m) MPPI checks the full footprint on every trajectory point instead of its shortcut: still
+        # collision-safe, a bit more CPU (it logs an "inflation ... not set sufficiently" warning once).
+        inflation_radius: 0.08   # 0.12 -> 0.08: allow Nav2 to depart cleanly when standing near walls or adjacent floor items
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: true
+        publish_voxel_map: true
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 16
+        max_obstacle_height: 2.0
+        mark_threshold: 0
+        observation_sources: scan
+        scan:
+          # A relative topic will be appended to the parent of the local_costmap namespace.
+          # For example:
+          #   * User chosen namespace is `tb4`.
+          #   * User chosen topic is `scan`.
+          #   * Topic will be remapped to `/tb4/scan` without `local_costmap`.
+          #   * Use global topic `/scan` if you do not wish the node namespace to apply
+          topic: /scan_cm
+          max_obstacle_height: 2.0
+          clearing: true
+          marking: true
+          data_type: "LaserScan"
+          inf_is_valid: true          # no-return beams (+inf) also clear: a removed box is cleared even with nothing behind it
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 3.0
+          obstacle_min_range: 0.12
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+      always_send_full_costmap: true
+      introspection_mode: "disabled"
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_link
+      footprint: "[[-0.210,-0.165],[0.095,-0.165],[0.095,0.165],[-0.210,0.165]]"   # 305 x 330 mm (+1.0 cm safety padding over 285 x 310 mm URDF)
+      resolution: 0.05            # 0.025 -> 0.05 (2026-12-04): SmacPlannerLattice needs the primitives' grid (5 cm)
+      track_unknown_space: true
+      # wall_inflation_layer sees only static_layer (map walls) -> 0.17 m; inflation_layer after obstacle_layer
+      # inflates LiDAR obstacles 0.15 m (InflationLayer keeps max(old, new), so walls stay at 0.17 m).
+      plugins: ["static_layer", "wall_inflation_layer", "obstacle_layer", "inflation_layer", "trash_layer", "bin_layer"]   # trash after inflation: not inflated
+      trash_layer:
+        # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
+        # Listed AFTER inflation_layer: NavfnPlanner is a center-point planner so it needs an INSCRIBED clearance ring (~0.14m)
+        # to keep the 305x330mm chassis/wheels from clipping floor items while still allowing 0.19m approach_and_grasp staging.
+        plugin: "factrio_navigation::TrashMarkLayer"
+        enabled: true
+        targets_topic: /trash_search_node/targets
+        padding_m: 0.005
+        min_radius_m: 0.025
+        clearance_m: 0.14
+        gradient_m: 0.14
+        cost_scaling_factor: 8.0
+        skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
+      bin_layer:
+        # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
+        # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
+        # 16 cm side walls, not the 25 mm front lip: plans ran between the side walls into the bin row and the
+        # robot jammed on a bin corner (Isaac run 23, 2026-12-06).
+        plugin: "factrio_navigation::TrashMarkLayer"
+        enabled: true
+        targets_topic: /mission/bin_marks
+        box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
+                                    # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
+        padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
+        min_radius_m: 0.10
+        clearance_m: 0.14
+        gradient_m: 0.14
+        cost_scaling_factor: 6.0
+        skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan
+        scan:
+          # A relative topic will be appended to the parent of the global_costmap namespace.
+          # For example:
+          #   * User chosen namespace is `tb4`.
+          #   * User chosen topic is `scan`.
+          #   * Topic will be remapped to `/tb4/scan` without `global_costmap`.
+          #   * Use global topic `/scan` if you do not wish the node namespace to apply
+          topic: /scan_cm
+          max_obstacle_height: 2.0
+          clearing: true
+          marking: true
+          data_type: "LaserScan"
+          inf_is_valid: true          # no-return beams (+inf) also clear: a removed box is cleared even with nothing behind it
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 3.0
+          obstacle_min_range: 0.12
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 12.0
+        inflation_radius: 0.07        # LiDAR obstacles: 0.10 -> 0.07 for tighter obstacle footprints
+      wall_inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 10.0
+        inflation_radius: 0.08        # map walls only: 0.10 -> 0.08
+      always_send_full_costmap: true
+      introspection_mode: "disabled"
+
+# The yaml_filename does not need to be specified since it going to be set by defaults in launch.
+# If you'd rather set it in the yaml, remove the default "map" value in the launch file(s).
+# file & provide full path to map below. If CLI map configuration or launch default is provided, that will be used.
+map_server:
+  ros__parameters:
+    # yaml_filename: ""
+    introspection_mode: "disabled"
+
+map_saver:
+  ros__parameters:
+    save_map_timeout: 5.0
+    free_thresh_default: 0.25
+    occupied_thresh_default: 0.65
+    map_subscribe_transient_local: true
+    introspection_mode: "disabled"
+
+planner_server:
+  ros__parameters:
+    allow_partial_planning: false
+    # 20 -> 1.0: the BT replans at 1 Hz and the global costmap updates at 1 Hz, so a plan that waits for
+    # the costmap (costmap_update_timeout 1.0) only spammed "missed its desired rate" (Turtle Ninja, same setup)
+    expected_planner_frequency: 1.0
+    planner_plugins: ["GridBased"]
+    costmap_update_timeout: 1.0
+    introspection_mode: "disabled"
+    # Direct A* NavfnPlanner (2026-12-08): fast (<2 ms), direct obstacle-avoiding paths without
+    # 0.5m car-like Lattice S-curves; paired with RegulatedPurePursuit (use_rotate_to_heading: true).
+    GridBased:
+      plugin: "nav2_navfn_planner::NavfnPlanner"
+      tolerance: 0.15
+      use_astar: true
+      allow_unknown: false
+
+behavior_server:
+  ros__parameters:
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
+    cycle_frequency: 10.0
+    # no backup (forward only, no rear sensing) / assisted_teleop (no teleop while Nav2 runs)
+    behavior_plugins: ["spin", "drive_on_heading", "wait"]
+    spin:
+      plugin: "nav2_behaviors::Spin"
+    drive_on_heading:
+      plugin: "nav2_behaviors::DriveOnHeading"
+      acceleration_limit: 0.26
+      deceleration_limit: -0.30
+      minimum_speed: 0.05
+    wait:
+      plugin: "nav2_behaviors::Wait"
+    local_frame: odom
+    global_frame: map
+    robot_base_frame: base_link
+    transform_tolerance: 0.1
+    simulate_ahead_time: 1.0
+    max_rotational_vel: 0.95
+    min_rotational_vel: 0.45
+    rotational_acc_lim: 1.40
+
+velocity_smoother:
+  ros__parameters:
+    smoothing_frequency: 20.0
+    scale_velocities: false
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.22, 0.0, 0.95]
+    min_velocity: [-0.14, 0.0, -0.95]    # allow controlled reverse (-0.14 m/s) for tight spaces & bin escape
+    max_accel: [0.35, 0.0, 1.30]
+    max_decel: [-0.45, 0.0, -1.50]
+    odom_topic: "odom"
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 0.5
+
+collision_monitor:
+  ros__parameters:
+    enabled: true
+    base_frame_id: "base_footprint"
+    odom_frame_id: "odom"
+    cmd_vel_in_topic: "cmd_vel_smoothed"
+    cmd_vel_out_topic: "cmd_vel_safe"   # -> cmd_vel_hold_node (/mission/hold gate) -> /cmd_vel
+    state_topic: "collision_monitor_state"
+    transform_tolerance: 1.0   # Wi-Fi TF lag tolerance
+    source_timeout: 0.0        # 0.0 disables wall-clock age rejection (Pi has no RTC battery -> clock can drift across reboots)
+    base_shift_correction: false
+    stop_pub_timeout: 2.0
+    # Polygons represent zone around the robot for "stop", "slowdown" and "limit" action types,
+    # and robot footprint for "approach" action type.
+    polygons: ["FootprintApproach", "PolygonStop"]
+    FootprintApproach:
+      type: "polygon"
+      action_type: "approach"
+      # Fixed points = the costmap footprint, instead of footprint_topic: with footprint_topic the collision
+      # monitor cannot be configured a second time ("parameter 'FootprintApproach.points' is not initialized"),
+      # so a lifecycle RESET + STARTUP (nav_startup_watchdog_node) always failed on it.
+      points: "[[0.095, 0.165], [0.095, -0.165], [-0.210, -0.165], [-0.210, 0.165]]"
+      time_before_collision: 1.5
+      simulation_time_step: 0.1
+      min_points: 6
+      max_points: 6
+      visualize: false
+      enabled: true
+    # Immediate stop when scan points enter the footprint grown by 1 cm (FootprintApproach only slows by
+    # prediction; a person stepping in beside the robot or a late Wi-Fi scan needs a hard stop).
+    # Footprint = [-0.200, 0.085] x [-0.155, 0.155]. Only +1 cm: walls are inflated 0.10 m from the robot centre,
+    # and a stop also blocks turning in place. Replay of bags full_1807/1813 with scan min_range 0.12:
+    # +3 cm in front stopped 0.4% of full_1813 scans (nose 1-3 cm from an obstacle, then it had to turn
+    # away: stuck); +1 cm 0%. The remaining 5% in full_1807 = something next to the standing robot.
+    PolygonStop:
+      type: "polygon"
+      action_type: "stop"
+      points: "[[0.135, 0.175], [0.135, -0.175], [-0.220, -0.175], [-0.220, 0.175]]"
+      min_points: 4
+      max_points: 4
+      visualize: true
+      polygon_pub_topic: "polygon_stop"
+      enabled: true
+    observation_sources: ["scan"]
+    scan:
+      type: "scan"
+      # scan_range_filter_node output: /scan with returns < 0.12 m cut. Own body shows up 0.05-0.08 m right
+      # behind the LiDAR (4-6 points in most scans, bags full_1807/1813); the scan source here has no range
+      # cut (min_range is not a scan parameter in this Nav2), and those points inside the footprint stopped
+      # FootprintApproach in 9% of moving scans and would stop PolygonStop almost always.
+      topic: "/scan_cm"
+      min_height: 0.05
+      max_height: 2.0
+      enabled: true

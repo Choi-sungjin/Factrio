@@ -1,0 +1,437 @@
+{
+  "configById": {
+    "3D!astra_nav2_3d": {
+      "cameraState": {
+        "perspective": true,
+        "distance": 2.45,
+        "phi": 48,
+        "thetaOffset": -36,
+        "targetOffset": [0.65, 0.25, 0.06],
+        "target": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "fovy": 42,
+        "near": 0.01,
+        "far": 500
+      },
+      "followMode": "follow-none",
+      "followTf": "map",
+      "scene": {
+        "backgroundColor": "#060a14",
+        "enableStats": false,
+        "labelScaleFactor": 0.85,
+        "meshUpAxis": "z_up",
+        "transforms": {
+          "editable": false,
+          "enablePreloading": true,
+          "showLabel": false,
+          "axisScale": 0.08,
+          "lineWidth": 0
+        }
+      },
+      "transforms": {
+        "frame:map": { "visible": true },
+        "frame:odom": { "visible": false },
+        "frame:base_footprint": { "visible": true },
+        "frame:end_effector_link": { "visible": true },
+        "frame:camera_color_optical_frame": { "visible": false },
+        "frame:pi_camera_optical_frame": { "visible": false }
+      },
+      "topics": {
+        "/map": {
+          "visible": true,
+          "frameLocked": true,
+          "colorMode": "custom",
+          "minColor": "#0c1629cc",
+          "maxColor": "#67e8f9ff",
+          "unknownColor": "#00000000",
+          "invalidColor": "#00000000"
+        },
+        "/global_costmap/costmap": {
+          "visible": true,
+          "frameLocked": true,
+          "colorMode": "custom",
+          "minColor": "#00000000",
+          "maxColor": "#6366f152",
+          "unknownColor": "#00000000",
+          "invalidColor": "#00000000"
+        },
+        "/local_costmap/costmap": {
+          "visible": true,
+          "frameLocked": true,
+          "colorMode": "custom",
+          "minColor": "#00000000",
+          "maxColor": "#ff2a6d8c",
+          "unknownColor": "#00000000",
+          "invalidColor": "#00000000"
+        },
+        "/plan": {
+          "visible": true,
+          "gradient": ["#00f5d4ff", "#38bdf8ff"],
+          "lineWidth": 0.024
+        },
+        "/local_plan": {
+          "visible": true,
+          "gradient": ["#fde047ff", "#fb923cff"],
+          "lineWidth": 0.032
+        },
+        "/goal_pose": {
+          "visible": true,
+          "type": "arrow",
+          "color": "#00f5d4ee",
+          "arrowScale": [0.3, 0.065, 0.065]
+        },
+        "/scan_cm": {
+          "visible": true,
+          "colorMode": "gradient",
+          "colorField": "range",
+          "gradient": ["#ff2a6dff", "#00f5d4ff"],
+          "minValue": 0.15,
+          "maxValue": 2.2,
+          "pointSize": 7,
+          "pointShape": "circle",
+          "decayTime": 0.35
+        },
+        "/scan": {
+          "visible": false,
+          "colorMode": "gradient",
+          "colorField": "range",
+          "gradient": ["#ff2a6dff", "#00f5d4ff"],
+          "minValue": 0.15,
+          "maxValue": 2.2,
+          "pointSize": 5,
+          "pointShape": "circle",
+          "decayTime": 0.25
+        },
+        "/astra/mission_markers": {
+          "visible": true
+        },
+        "/polygon_stop": {
+          "visible": true,
+          "color": "#ff2a6dff",
+          "lineWidth": 0.018
+        },
+        "/local_costmap/published_footprint": {
+          "visible": true,
+          "color": "#38bdf8dd",
+          "lineWidth": 0.014
+        },
+        "/amcl_pose": {
+          "visible": true,
+          "type": "arrow",
+          "color": "#fbbf24ee",
+          "arrowScale": [0.3, 0.055, 0.055],
+          "showCovariance": true,
+          "covarianceColor": "#fbbf242e"
+        },
+        "/particle_cloud": {
+          "visible": true,
+          "color": "#38bdf84d",
+          "arrowScale": [0.08, 0.018, 0.018]
+        },
+        "/odom": {
+          "visible": false
+        }
+      },
+      "layers": {
+        "grid!astra_grid_minor": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Arena Grid (0.25m)",
+          "instanceId": "grid!astra_grid_minor",
+          "layerId": "foxglove.Grid",
+          "size": 6,
+          "divisions": 24,
+          "lineWidth": 1,
+          "color": "#1b294466",
+          "position": [0.65, 0.25, -0.004],
+          "rotation": [0, 0, 0],
+          "order": 1
+        },
+        "grid!astra_grid_major": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Arena Grid (1.0m)",
+          "instanceId": "grid!astra_grid_major",
+          "layerId": "foxglove.Grid",
+          "size": 6,
+          "divisions": 6,
+          "lineWidth": 1.5,
+          "color": "#38bdf844",
+          "position": [0.65, 0.25, -0.003],
+          "rotation": [0, 0, 0],
+          "order": 2
+        },
+        "urdf!astra_robot": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Waffle + OpenManipulator-X",
+          "instanceId": "urdf!astra_robot",
+          "layerId": "foxglove.Urdf",
+          "sourceType": "topic",
+          "topic": "/robot_description",
+          "displayMode": "visual",
+          "fallbackColor": "#38bdf8ff",
+          "order": 3
+        }
+      },
+      "publish": {
+        "type": "pose",
+        "poseTopic": "/goal_pose",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.2,
+        "poseEstimateYDeviation": 0.2,
+        "poseEstimateThetaDeviation": 0.2
+      },
+      "imageMode": {},
+      "foxglovePanelTitle": "ASTRA 3D ARENA ◈ Holo-Map · Nav2 · Range LiDAR · Mission 3D · URDF"
+    },
+    "Image!wrist_rgb": {
+      "cameraState": {
+        "distance": 20,
+        "perspective": true,
+        "phi": 60,
+        "target": [0, 0, 0],
+        "targetOffset": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "thetaOffset": 45,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "imageMode": {
+        "imageTopic": "/camera/color/image_raw/compressed",
+        "calibrationTopic": "/camera/color/camera_info",
+        "synchronize": false,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "rotation": 0
+      },
+      "foxglovePanelTitle": "CAM 1 · D435 Wrist RGB"
+    },
+    "Image!wrist_depth": {
+      "cameraState": {
+        "distance": 20,
+        "perspective": true,
+        "phi": 60,
+        "target": [0, 0, 0],
+        "targetOffset": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "thetaOffset": 45,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "imageMode": {
+        "imageTopic": "/camera/aligned_depth_to_color/colorized/compressed",
+        "calibrationTopic": "/camera/aligned_depth_to_color/camera_info",
+        "synchronize": false,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "rotation": 0
+      },
+      "foxglovePanelTitle": "CAM 2 · D435 Grayscale Depth (0.15-1.25m)"
+    },
+    "Image!pi_cam": {
+      "cameraState": {
+        "distance": 20,
+        "perspective": true,
+        "phi": 60,
+        "target": [0, 0, 0],
+        "targetOffset": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "thetaOffset": 45,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "imageMode": {
+        "imageTopic": "/pi_camera/image_raw/compressed",
+        "calibrationTopic": "/pi_camera/camera_info",
+        "synchronize": false,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "rotation": 0
+      },
+      "foxglovePanelTitle": "CAM 3 · Pi 3rd-Floor Wide-FOV"
+    },
+    "Plot!arm_joints": {
+      "title": "Manipulator Joints (rad) · Gripper (m) · Whip ω",
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[0]",
+          "enabled": true,
+          "color": "#58a6ff",
+          "label": "j1 yaw"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[1]",
+          "enabled": true,
+          "color": "#3fb950",
+          "label": "j2 shoulder"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[2]",
+          "enabled": true,
+          "color": "#ffd166",
+          "label": "j3 elbow"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[3]",
+          "enabled": true,
+          "color": "#f778ba",
+          "label": "j4 wrist"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.position[4]",
+          "enabled": true,
+          "color": "#ff4d6d",
+          "label": "gripper (m)"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/joint_states.velocity[1]",
+          "enabled": true,
+          "color": "#00f5d4",
+          "label": "j2 vel (rad/s)"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 25
+    },
+    "Plot!base_vel": {
+      "title": "Base Motion — /cmd_vel vs /odom",
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/cmd_vel.twist.linear.x",
+          "enabled": true,
+          "color": "#00f5d4",
+          "label": "cmd vx"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/odom.twist.twist.linear.x",
+          "enabled": true,
+          "color": "#58a6ff",
+          "label": "odom vx"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/cmd_vel.twist.angular.z",
+          "enabled": true,
+          "color": "#ffa657",
+          "label": "cmd wz"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/odom.twist.twist.angular.z",
+          "enabled": true,
+          "color": "#f778ba",
+          "label": "odom wz"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 25
+    },
+    "Markdown!astra_hud": {
+      "markdown": "### ASTRA AUTONOMOUS COMMAND CENTER\n- **Bridge:** `ws://10.2.170.77:8765` · **Domain:** `42`\n- **Bins (3D):** `CAN #30` (Cyan) · `PET #31` (Blue) · `PAPER #32` (Amber)\n- **Items (3D):** Pink Sphere = `TODO` · Green = `PICKED` · Yellow = `measure_pixel`\n- **Direct API Agent:** Sliding-Window Images (`keep=2`, `detail=low`) · Live Token & Cost Monitor",
+      "foxglovePanelTitle": "ASTRA MISSION HUD"
+    },
+    "RosOut!codex_log": {
+      "searchTerms": [],
+      "minLogLevel": 1,
+      "nameFilter": {},
+      "topicToRender": "/astra/codex_log",
+      "foxglovePanelTitle": "ASTRA AI LIVE LOG — Reasoning · Tools · Tokens"
+    },
+    "RawMessages!codex_state": {
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "topicPath": "/astra/codex_latest",
+      "fontSize": 12,
+      "expansion": "all",
+      "foxglovePanelTitle": "ASTRA STATE & TOKEN MONITOR (/astra/codex_latest)"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "row",
+    "splitPercentage": 45,
+    "first": {
+      "direction": "column",
+      "splitPercentage": 68,
+      "first": "3D!astra_nav2_3d",
+      "second": {
+        "direction": "row",
+        "splitPercentage": 54,
+        "first": "Plot!arm_joints",
+        "second": "Plot!base_vel"
+      }
+    },
+    "second": {
+      "direction": "row",
+      "splitPercentage": 49,
+      "first": {
+        "direction": "column",
+        "splitPercentage": 34,
+        "first": "Image!wrist_rgb",
+        "second": {
+          "direction": "column",
+          "splitPercentage": 50,
+          "first": "Image!wrist_depth",
+          "second": "Image!pi_cam"
+        }
+      },
+      "second": {
+        "direction": "column",
+        "splitPercentage": 16,
+        "first": "Markdown!astra_hud",
+        "second": {
+          "direction": "column",
+          "splitPercentage": 68,
+          "first": "RosOut!codex_log",
+          "second": "RawMessages!codex_state"
+        }
+      }
+    }
+  }
+}

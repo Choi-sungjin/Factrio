@@ -1,0 +1,16 @@
+# Drive the base until the camera is `standoff_m` away from `target` (closed loop on odometry, on the robot).
+geometry_msgs/PointStamped target   # target surface point, in the odom frame
+float64 standoff_m                  # stop when camera -> target distance reaches this
+float64 camera_offset_m             # camera position ahead of base_link along x
+float64 reverse_max_m               # target behind the robot and closer than this: back up instead of turning round (0 = never)
+bool align_final_yaw                # after reaching the standoff, turn in place to final_yaw
+float64 final_yaw                   # odom-frame heading [rad], used when align_final_yaw
+---
+bool success
+string message
+float64 final_distance_m            # camera -> target estimated from odometry
+float64 elapsed_s
+float64 final_yaw_error_rad         # final_yaw - heading at the end (0 when align_final_yaw is false)
+---
+float64 distance_m                  # remaining camera -> target distance
+float64 heading_error_deg
