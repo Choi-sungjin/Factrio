@@ -1,0 +1,309 @@
+#usda 1.0
+(
+    defaultPrim = "AprilTag60mm"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "AprilTag60mm" (
+    doc = "tag36h11, 48 mm black square, 60 mm with white border. Face = +X."
+    kind = "component"
+    variants = {
+        string tagId = "id21"
+    }
+    prepend variantSets = "tagId"
+)
+{
+    variantSet "tagId" = {
+        "id21" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </AprilTag60mm/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0, -0.03, -0.03), (0, 0.03, -0.03), (0, 0.03, 0.03), (0, -0.03, 0.03)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </AprilTag60mm/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00021.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </AprilTag60mm/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </AprilTag60mm/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+        "id22" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </AprilTag60mm/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0, -0.03, -0.03), (0, 0.03, -0.03), (0, 0.03, 0.03), (0, -0.03, 0.03)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </AprilTag60mm/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00022.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </AprilTag60mm/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </AprilTag60mm/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+        "id23" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </AprilTag60mm/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0, -0.03, -0.03), (0, 0.03, -0.03), (0, 0.03, 0.03), (0, -0.03, 0.03)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </AprilTag60mm/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00023.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </AprilTag60mm/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </AprilTag60mm/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+        "id30" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </AprilTag60mm/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0, -0.03, -0.03), (0, 0.03, -0.03), (0, 0.03, 0.03), (0, -0.03, 0.03)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </AprilTag60mm/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00030.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </AprilTag60mm/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </AprilTag60mm/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+        "id31" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </AprilTag60mm/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0, -0.03, -0.03), (0, 0.03, -0.03), (0, 0.03, 0.03), (0, -0.03, 0.03)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </AprilTag60mm/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00031.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </AprilTag60mm/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </AprilTag60mm/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+        "id32" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </AprilTag60mm/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0, -0.03, -0.03), (0, 0.03, -0.03), (0, 0.03, 0.03), (0, -0.03, 0.03)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </AprilTag60mm/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00032.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </AprilTag60mm/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </AprilTag60mm/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+    }
+}
+

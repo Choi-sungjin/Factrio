@@ -30,45 +30,22 @@ def _start(context):
     def arg(name: str) -> str:
         return LaunchConfiguration(name).perform(context)
 
-    pi_ip = arg('pi_ip')
-    rtsp_port = arg('rtsp_port')
     use_sim_time = arg('use_sim_time')
     use_sim_bool = use_sim_time.lower() == 'true'
     actions = [
-        LogInfo(msg=f'[factrio_pc.launch] pi_ip={pi_ip}:{rtsp_port} nav2={arg("enable_nav2")} apriltag={arg("enable_apriltag")} foxglove={arg("enable_foxglove")}'),
+        LogInfo(msg=f'[pc.launch] nav2={arg("enable_nav2")} apriltag={arg("enable_apriltag")} foxglove={arg("enable_foxglove")}'),
     ]
 
-    # 1. RTSP camera client (D435 RGB + Depth + 3rd-floor Pi RGB)
-    if arg('enable_rtsp').lower() == 'true':
-        actions.append(
-            Node(
-                package='factrio_camera',
-                executable='rtsp_client',
-                name='rtsp_client',
-                output='screen',
-                parameters=[{
-                    'use_sim_time': use_sim_bool,
-                    'd435_rgb_url': f'rtsp://{pi_ip}:{rtsp_port}/d435/rgb',
-                    'd435_depth_url': f'rtsp://{pi_ip}:{rtsp_port}/d435/depth',
-                    'pi_rgb_url': f'rtsp://{pi_ip}:{rtsp_port}/pi/rgb',
-                    'pi_depth_url': '',
-                    'transport': 'tcp',
-                    'latency_ms': 20,
-                    'fps': 30,
-                }],
-            )
+    # 1. Zero-RTSP direct ROS 2 CompressedImage (JPEG + lossless zlib depth) -> local raw Image (< 1 ms decode)
+    actions.append(
+        Node(
+            package='factrio_mcp',
+            executable='ros2_cam_decompress',
+            name='ros2_cam_decompress',
+            output='screen',
+            parameters=[{'use_sim_time': use_sim_bool}],
         )
-    else:
-        # Zero-RTSP direct ROS 2 CompressedImage (JPEG + lossless zlib depth) -> local raw Image (< 1 ms decode)
-        actions.append(
-            Node(
-                package='factrio_mcp',
-                executable='ros2_cam_decompress',
-                name='ros2_cam_decompress',
-                output='screen',
-                parameters=[{'use_sim_time': use_sim_bool}],
-            )
-        )
+    )
 
     # 2. Isaac ROS GPU AprilTag detector (wrist + Pi)
     if arg('enable_apriltag').lower() == 'true':

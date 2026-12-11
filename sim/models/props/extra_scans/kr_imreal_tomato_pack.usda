@@ -1,0 +1,117 @@
+#usda 1.0
+(
+    defaultPrim = "KrImrealTomatoPack"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "KrImrealTomatoPack" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    doc = "External 3D scan 'kr_imreal_tomato_pack' (paper_pack, source=AIHub_71924_KR_Scan): height=142.0 mm, minor_width=55.0 mm. Variants: deform = clean | crushed."
+    kind = "component"
+    variants = {
+        string deform = "clean"
+    }
+    prepend variantSets = "deform"
+)
+{
+    custom string factrio:trashClass = "paper_pack"
+    point3f physics:centerOfMass = (0, 0, 0.071)
+    float physics:mass = 0.025
+    custom float physxRigidBody:angularDamping = 1.5
+    custom bool physxRigidBody:enableCCD = 1
+    custom float physxRigidBody:linearDamping = 0.4
+    custom float physxRigidBody:maxDepenetrationVelocity = 0.5
+    custom int physxRigidBody:solverPositionIterationCount = 16
+    custom int physxRigidBody:solverVelocityIterationCount = 4
+
+    def "Looks"
+    {
+        def Material "PhysicsMat" (
+            prepend apiSchemas = ["PhysicsMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.85
+            float physics:restitution = 0
+            float physics:staticFriction = 1
+        }
+
+        def Material "SurfaceMat"
+        {
+            token outputs:surface.connect = </KrImrealTomatoPack/Looks/SurfaceMat/Surface.outputs:surface>
+
+            def Shader "St"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+
+            def Shader "Tex"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/kr_imreal_tomato_pack.jpg@
+                token inputs:sourceColorSpace = "sRGB"
+                float2 inputs:st.connect = </KrImrealTomatoPack/Looks/SurfaceMat/St.outputs:result>
+                token inputs:wrapS = "repeat"
+                token inputs:wrapT = "clamp"
+                float3 outputs:rgb
+            }
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </KrImrealTomatoPack/Looks/SurfaceMat/Tex.outputs:rgb>
+                float inputs:metallic = 0
+                float inputs:roughness = 0.835
+                token outputs:surface
+            }
+        }
+    }
+    variantSet "deform" = {
+        "clean" {
+            def Mesh "Body" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./meshes/kr_imreal_tomato_pack_geom.usdc@</Geom/clean/Visual>
+            )
+            {
+                rel material:binding = </KrImrealTomatoPack/Looks/SurfaceMat>
+            }
+
+            def Cube "Collider" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+                prepend references = @./meshes/kr_imreal_tomato_pack_geom.usdc@</Geom/clean/Collider>
+            )
+            {
+                rel material:binding:physics = </KrImrealTomatoPack/Looks/PhysicsMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+            }
+
+        }
+        "crushed" {
+            def Mesh "Body" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @./meshes/kr_imreal_tomato_pack_geom.usdc@</Geom/crushed/Visual>
+            )
+            {
+                rel material:binding = </KrImrealTomatoPack/Looks/SurfaceMat>
+            }
+
+            def Cube "Collider" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+                prepend references = @./meshes/kr_imreal_tomato_pack_geom.usdc@</Geom/crushed/Collider>
+            )
+            {
+                rel material:binding:physics = </KrImrealTomatoPack/Looks/PhysicsMat> (
+                    bindMaterialAs = "weakerThanDescendants"
+                )
+                uniform token purpose = "guide"
+            }
+
+        }
+    }
+}
+

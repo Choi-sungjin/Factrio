@@ -1,0 +1,29 @@
+# OpenAI API 단가 (USD / 100만 토큰). 비용은 응답의 usage 값 × 이 단가로 계산한 추정치다.
+# 키: 모델 ID, 서비스 등급을 쓰면 "모델ID@등급".
+# 추론 토큰은 출력 토큰 단가로 과금된다(출력 토큰에 포함되어 있어 따로 더하지 않는다).
+models:
+  gpt-6.2-astra:
+    input: 8.00
+    cached_input: 0.40
+    output: 40.00
+    source: https://developers.openai.com/api/docs/pricing
+    checked_on: 2026-11-30
+  gpt-6.2-sol:
+    input: 2.00
+    cached_input: 0.10
+    output: 10.00
+    source: https://developers.openai.com/api/docs/pricing
+    checked_on: 2026-11-30
+  gpt-6.2-sol@ultrafast:
+    # Standard의 3배(2027-02-28까지). 2027-03-01부터 6배(입력 12.00 / 캐시 0.60 / 출력 60.00)
+    input: 6.00
+    cached_input: 0.30
+    output: 30.00
+    source: https://developers.openai.com/api/docs/pricing , https://developers.openai.com/api/docs/guides/ultrafast-mode
+    checked_on: 2026-11-30
+  gpt-6.2-astra@ultrafast:
+    input: 24.00
+    cached_input: 1.20
+    output: 120.00
+    source: https://developers.openai.com/api/docs/pricing
+    checked_on: 2026-11-30

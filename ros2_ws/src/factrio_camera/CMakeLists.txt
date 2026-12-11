@@ -13,25 +13,12 @@ find_package(tf2_msgs REQUIRED)
 find_package(Threads REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(ZLIB REQUIRED)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0)
-pkg_check_modules(GST_APP REQUIRED IMPORTED_TARGET gstreamer-app-1.0)
-pkg_check_modules(GST_VIDEO REQUIRED IMPORTED_TARGET gstreamer-video-1.0)
-pkg_check_modules(GST_RTSP_SERVER REQUIRED IMPORTED_TARGET gstreamer-rtsp-server-1.0)
 find_package(realsense2 QUIET)
-
-add_executable(rtsp_server src/server.cpp)
-target_link_libraries(rtsp_server PRIVATE rclcpp::rclcpp ${sensor_msgs_TARGETS} Threads::Threads PkgConfig::GST
-  PkgConfig::GST_APP PkgConfig::GST_VIDEO PkgConfig::GST_RTSP_SERVER)
-
-add_executable(rtsp_client src/client.cpp)
-target_link_libraries(rtsp_client PRIVATE rclcpp::rclcpp ${sensor_msgs_TARGETS} Threads::Threads PkgConfig::GST
-  PkgConfig::GST_APP PkgConfig::GST_VIDEO)
 
 add_executable(pi_cam_bridge src/pi_cam_bridge.cpp)
 target_link_libraries(pi_cam_bridge PRIVATE rclcpp::rclcpp ${sensor_msgs_TARGETS} Threads::Threads)
 
-set(CAMERA_TARGETS rtsp_server rtsp_client pi_cam_bridge)
+set(CAMERA_TARGETS pi_cam_bridge)
 
 if(realsense2_FOUND)
   add_executable(d435_bridge src/d435_bridge.cpp)
