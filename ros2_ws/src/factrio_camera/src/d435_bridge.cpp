@@ -3,17 +3,67 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <thread>
+#include <vector>
+
+#include <jpeglib.h>
+#include <zlib.h>
+
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <librealsense2/rs.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
-#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
-#include <thread>
 
 namespace {
+
+double monotonic_sec() {
+  using clock = std::chrono::steady_clock;
+  return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+}
+
+bool encode_rgb_jpeg(const uint8_t *rgb_data, int stride, uint32_t width,
+                     uint32_t height, int quality, std::vector<uint8_t> &out) {
+  jpeg_compress_struct cinfo{};
+  jpeg_error_mgr jerr{};
+  cinfo.err = jpeg_std_error(&jerr);
+  jpeg_create_compress(&cinfo);
+
+  unsigned char *mem_buf = nullptr;
+  unsigned long mem_size = 0;
+  jpeg_mem_dest(&cinfo, &mem_buf, &mem_size);
+
+  cinfo.image_width = width;
+  cinfo.image_height = height;
+  cinfo.input_components = 3;
+  cinfo.in_color_space = JCS_RGB;
+  jpeg_set_defaults(&cinfo);
+  jpeg_set_quality(&cinfo, quality, TRUE);
+
+  jpeg_start_compress(&cinfo, TRUE);
+  while (cinfo.next_scanline < cinfo.image_height) {
+    JSAMPROW row_ptr = const_cast<JSAMPROW>(rgb_data + cinfo.next_scanline * stride);
+    jpeg_write_scanlines(&cinfo, &row_ptr, 1);
+  }
+  jpeg_finish_compress(&cinfo);
+  jpeg_destroy_compress(&cinfo);
+
+  if (mem_buf && mem_size > 0) {
+    out.assign(mem_buf, mem_buf + mem_size);
+    std::free(mem_buf);
+    return true;
+  }
+  if (mem_buf) {
+    std::free(mem_buf);
+  }
+  return false;
+}
+
 std::array<double, 4> mat_to_quat(const double m[3][3]) {
   const double tr = m[0][0] + m[1][1] + m[2][2];
   double x, y, z, w;
@@ -93,24 +143,28 @@ void configure_depth_sensor(const rs2::pipeline_profile &profile, const rclcpp::
     RCLCPP_WARN(logger, "D435 sensor option tuning skipped: %s", e.what());
   }
 }
-} // namespace
+
+}  // namespace
 
 int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
   auto node = std::make_shared<rclcpp::Node>("factrio_d435_bridge");
-  auto sensor_qos = rclcpp::SensorDataQoS().keep_last(1);
-  auto info_qos = rclcpp::QoS(1).reliable();
+  auto pub_qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().durability_volatile();
   auto clock_qos = rclcpp::QoS(1).best_effort();
   auto static_qos = rclcpp::QoS(1).transient_local().reliable();
 
   auto pub_clock = node->create_publisher<rosgraph_msgs::msg::Clock>("/clock", clock_qos);
   auto pub_tf_static = node->create_publisher<tf2_msgs::msg::TFMessage>("/tf_static", static_qos);
 
-  // Feed full 640x480 RGB + aligned Depth locally to astra_camera rtsp_server on Pi.
-  auto pub_rgb = node->create_publisher<sensor_msgs::msg::Image>("/astra/source/d435/rgb/image_raw", sensor_qos);
-  auto pub_rgb_info = node->create_publisher<sensor_msgs::msg::CameraInfo>("/astra/source/d435/rgb/camera_info", info_qos);
-  auto pub_depth = node->create_publisher<sensor_msgs::msg::Image>("/astra/source/d435/depth/image_raw", sensor_qos);
-  auto pub_depth_info = node->create_publisher<sensor_msgs::msg::CameraInfo>("/astra/source/d435/depth/camera_info", info_qos);
+  // Direct compressed D435 publishing (zero raw-image intra-Pi DDS hop)
+  auto pub_rgb = node->create_publisher<sensor_msgs::msg::CompressedImage>(
+      "/camera/color/image_raw/compressed", pub_qos);
+  auto pub_rgb_info = node->create_publisher<sensor_msgs::msg::CameraInfo>(
+      "/camera/color/camera_info", pub_qos);
+  auto pub_depth = node->create_publisher<sensor_msgs::msg::CompressedImage>(
+      "/camera/aligned_depth_to_color/image_raw/compressed", pub_qos);
+  auto pub_depth_info = node->create_publisher<sensor_msgs::msg::CameraInfo>(
+      "/camera/aligned_depth_to_color/camera_info", pub_qos);
 
   tf2_msgs::msg::TFMessage tf_msg;
   {
@@ -165,10 +219,9 @@ int main(int argc, char **argv) {
       pub_tf_static->publish(tf_msg);
   });
 
-  // Stream 640x480@15 RGB + Depth, align to color at ~7.5Hz for low Pi CPU & crisp RTSP H264 + PNG.
   rs2::pipeline pipe;
   rs2::config cfg;
-  cfg.enable_stream(RS2_STREAM_COLOR, 640, 480, RS2_FORMAT_BGR8, 15);
+  cfg.enable_stream(RS2_STREAM_COLOR, 640, 480, RS2_FORMAT_RGB8, 15);
   cfg.enable_stream(RS2_STREAM_DEPTH, 640, 480, RS2_FORMAT_Z16, 15);
   rs2::pipeline_profile profile = pipe.start(cfg);
   configure_depth_sensor(profile, node->get_logger());
@@ -203,6 +256,10 @@ int main(int argc, char **argv) {
   std::thread cam_thread([&]() {
     uint64_t frame_idx = 0;
     int consecutive_errors = 0;
+    double last_rgb_t = 0.0;
+    double last_dep_t = 0.0;
+    std::vector<uint8_t> depth_packed(640 * 480 * 2);
+
     while (running.load() && rclcpp::ok()) {
       try {
         rs2::frameset fs = pipe.wait_for_frames(1500);
@@ -225,57 +282,55 @@ int main(int argc, char **argv) {
         }
         consecutive_errors = 0;
 
+        const double now = monotonic_sec();
         const auto stamp = sys_clock.now();
-        sensor_msgs::msg::Image rgb_msg;
-        rgb_msg.header.stamp = stamp;
-        rgb_msg.header.frame_id = "camera_color_optical_frame";
-        rgb_msg.width = 640;
-        rgb_msg.height = 480;
-        rgb_msg.encoding = "bgr8";
-        rgb_msg.is_bigendian = 0;
-        rgb_msg.step = 640 * 3;
-        rgb_msg.data.resize(640 * 480 * 3);
-        const uint8_t *c_src = static_cast<const uint8_t *>(color.get_data());
-        const int c_stride = color.get_stride_in_bytes();
-        if (c_stride == 640 * 3) {
-          std::memcpy(rgb_msg.data.data(), c_src, 640 * 480 * 3);
-        } else {
-          for (int r = 0; r < 480; ++r)
-            std::memcpy(rgb_msg.data.data() + r * 640 * 3, c_src + r * c_stride, 640 * 3);
+
+        if (now - last_rgb_t >= 0.16) {
+          last_rgb_t = now;
+          sensor_msgs::msg::CompressedImage rgb_out;
+          rgb_out.header.stamp = stamp;
+          rgb_out.header.frame_id = "camera_color_optical_frame";
+          rgb_out.format = "jpeg";
+          const uint8_t *c_src = static_cast<const uint8_t *>(color.get_data());
+          if (encode_rgb_jpeg(c_src, color.get_stride_in_bytes(), 640, 480, 50, rgb_out.data)) {
+            pub_rgb->publish(rgb_out);
+          }
+          if ((frame_idx % 6) == 0 || frame_idx <= 6) {
+            auto info_msg = info_template;
+            info_msg.header.stamp = stamp;
+            pub_rgb_info->publish(info_msg);
+            pub_depth_info->publish(info_msg);
+          }
         }
 
-        auto info_msg = info_template;
-        info_msg.header.stamp = stamp;
-        pub_rgb->publish(rgb_msg);
-        if ((frame_idx % 6) == 0 || frame_idx <= 6) {
-          pub_rgb_info->publish(info_msg);
-          pub_depth_info->publish(info_msg);
-        }
-
-        if (depth) {
-          sensor_msgs::msg::Image depth_msg;
-          depth_msg.header.stamp = stamp;
-          depth_msg.header.frame_id = "camera_color_optical_frame";
-          depth_msg.width = 640;
-          depth_msg.height = 480;
-          depth_msg.encoding = "16UC1";
-          depth_msg.is_bigendian = 0;
-          depth_msg.step = 640 * 2;
-          depth_msg.data.resize(640 * 480 * 2);
+        if (depth && (now - last_dep_t >= 0.25)) {
+          last_dep_t = now;
           const uint8_t *d_src = static_cast<const uint8_t *>(depth.get_data());
           const int d_stride = depth.get_stride_in_bytes();
-          if (d_stride == 640 * 2) {
-            std::memcpy(depth_msg.data.data(), d_src, 640 * 480 * 2);
-          } else {
-            for (int r = 0; r < 480; ++r)
-              std::memcpy(depth_msg.data.data() + r * 640 * 2, d_src + r * d_stride, 640 * 2);
+          const uint8_t *zlib_src = d_src;
+          if (d_stride != 640 * 2) {
+            for (int r = 0; r < 480; ++r) {
+              std::memcpy(depth_packed.data() + r * 640 * 2, d_src + r * d_stride, 640 * 2);
+            }
+            zlib_src = depth_packed.data();
           }
-          pub_depth->publish(depth_msg);
+
+          constexpr uLong src_len = 640 * 480 * 2;
+          uLong dst_len = compressBound(src_len);
+          sensor_msgs::msg::CompressedImage dep_out;
+          dep_out.header.stamp = stamp;
+          dep_out.header.frame_id = "camera_color_optical_frame";
+          dep_out.format = "16UC1; zlib";
+          dep_out.data.resize(dst_len);
+          if (compress2(dep_out.data.data(), &dst_len, zlib_src, src_len, Z_BEST_SPEED) == Z_OK) {
+            dep_out.data.resize(dst_len);
+            pub_depth->publish(dep_out);
+          }
         }
       } catch (const std::exception &e) {
         ++consecutive_errors;
-        RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 2000, "D435 RTSP source error (%d): %s",
-                             consecutive_errors, e.what());
+        RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 2000,
+                             "D435 capture error (%d): %s", consecutive_errors, e.what());
         if (consecutive_errors >= 2) {
           RCLCPP_WARN(node->get_logger(), "Restarting RealSense pipeline after capture stall...");
           try {
@@ -287,14 +342,16 @@ int main(int argc, char **argv) {
             profile = pipe.start(cfg);
             consecutive_errors = 0;
           } catch (const std::exception &restart_err) {
-            RCLCPP_ERROR(node->get_logger(), "RealSense pipeline restart failed: %s", restart_err.what());
+            RCLCPP_ERROR(node->get_logger(), "RealSense pipeline restart failed: %s",
+                         restart_err.what());
           }
         }
       }
     }
   });
 
-  RCLCPP_INFO(node->get_logger(), "factrio_d435_bridge running (640x480@7.5Hz RGB-D -> /astra/source/d435/* for RTSP + /clock + /tf_static)");
+  RCLCPP_INFO(node->get_logger(),
+              "factrio_d435_bridge running (direct JPEG + lossless zlib -> /camera/* + /clock + /tf_static)");
   rclcpp::spin(node);
   running = false;
   if (cam_thread.joinable())

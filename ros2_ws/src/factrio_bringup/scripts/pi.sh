@@ -43,7 +43,7 @@ case "${CMD}" in
       topic_based_ros2_control \
       factrio_camera \
       factrio_estop \
-      turtlebot3_manipulation_description \
+      factrio_description \
       turtlebot3_manipulation_hardware \
       factrio_interfaces \
       factrio_bringup
@@ -89,7 +89,6 @@ EOF
     pkill -f "[p]i_lidar_estop" 2>/dev/null || true
     pkill -f "[d]435_bridge" 2>/dev/null || true
     pkill -f "[p]i_d435_bridge_node" 2>/dev/null || true
-    pkill -f "[r]os2_cam_compress" 2>/dev/null || true
     pkill -f "[p]i_cam_bridge" 2>/dev/null || true
     echo "[pi.sh] Bringup stopped safely."
     ;;

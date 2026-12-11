@@ -321,7 +321,7 @@ def main():
     ap.add_argument('--trial-timeout', type=int, default=360)
     ap.add_argument('--model', default='gpt-6.1-terra')
     ap.add_argument('--effort', default='medium')
-    ap.add_argument('--container', default='astrav2-experiment')
+    ap.add_argument('--container', default='factrio')
     args = ap.parse_args()
 
     batch_id = time.strftime('batch-%Y%m%d-%H%M%S')

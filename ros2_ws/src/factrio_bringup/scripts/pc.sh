@@ -5,7 +5,7 @@ set -eo pipefail
 # Usage: pc.sh
 
 DOMAIN_ID="${ASTRA_REAL_ROS_DOMAIN_ID:-42}"
-CONTAINER="${ASTRA_SIM_CONTAINER:-astrav2-experiment}"
+CONTAINER="${ASTRA_SIM_CONTAINER:-factrio}"
 PI_HOST="${ASTRA_PI_HOST:-pa03.local}"
 PI_IP="${ASTRA_PI_IP:-}"
 

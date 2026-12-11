@@ -31,16 +31,15 @@ target_link_libraries(rtsp_client PRIVATE rclcpp::rclcpp ${sensor_msgs_TARGETS} 
 add_executable(pi_cam_bridge src/pi_cam_bridge.cpp)
 target_link_libraries(pi_cam_bridge PRIVATE rclcpp::rclcpp ${sensor_msgs_TARGETS} Threads::Threads)
 
-add_executable(ros2_cam_compress src/ros2_cam_compress.cpp)
-target_link_libraries(ros2_cam_compress PRIVATE rclcpp::rclcpp ${sensor_msgs_TARGETS} JPEG::JPEG ZLIB::ZLIB)
-
-set(CAMERA_TARGETS rtsp_server rtsp_client pi_cam_bridge ros2_cam_compress)
+set(CAMERA_TARGETS rtsp_server rtsp_client pi_cam_bridge)
 
 if(realsense2_FOUND)
   add_executable(d435_bridge src/d435_bridge.cpp)
   target_link_libraries(d435_bridge PRIVATE
     realsense2::realsense2
     rclcpp::rclcpp
+    JPEG::JPEG
+    ZLIB::ZLIB
     ${sensor_msgs_TARGETS}
     ${geometry_msgs_TARGETS}
     ${rosgraph_msgs_TARGETS}

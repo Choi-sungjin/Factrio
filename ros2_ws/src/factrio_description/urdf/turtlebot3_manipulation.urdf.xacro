@@ -8,10 +8,10 @@
   <xacro:arg name="fake_sensor_commands" default="false" />
 
   <xacro:arg name="opencr_port" default="/dev/ttyACM0"/>
-  <xacro:arg name="camera_mount_xyz" default="0.1061547 0 0.065"/>
-  <xacro:arg name="camera_mount_rpy" default="0 0 0"/>
+  <xacro:arg name="camera_mount_xyz" default="0.03254423 0 0.05809733"/>
+  <xacro:arg name="camera_mount_rpy" default="0 0.523598776 0"/>
   <xacro:include filename="d435.urdf.xacro"/>
-  <xacro:sensor_d435 parent="$(arg prefix)base_link" name="$(arg prefix)camera"
+  <xacro:sensor_d435 parent="$(arg prefix)link5" name="$(arg prefix)camera"
       use_nominal_extrinsics="${'$(arg use_sim)' == 'true' or '$(arg use_fake_hardware)' == 'true'}">
     <origin xyz="$(arg camera_mount_xyz)" rpy="$(arg camera_mount_rpy)"/>
   </xacro:sensor_d435>

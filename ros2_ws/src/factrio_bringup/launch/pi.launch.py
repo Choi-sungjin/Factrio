@@ -14,7 +14,7 @@ def start(context):
     def arg(name):
         return LaunchConfiguration(name).perform(context)
 
-    description = Path(share('turtlebot3_manipulation_description'))
+    description = Path(share('factrio_description'))
     model = xacro.process_file(str(description / 'urdf/turtlebot3_manipulation.urdf.xacro'), mappings={
         'use_sim': 'false',
         'use_fake_hardware': 'false',
@@ -40,7 +40,6 @@ def start(context):
                          {'port': arg('lidar_port'), 'frame_id': 'base_scan'}]),
         Node(package='factrio_camera', executable='d435_bridge', output='screen'),
         Node(package='factrio_camera', executable='pi_cam_bridge', output='screen'),
-        Node(package='factrio_camera', executable='ros2_cam_compress', output='screen'),
         Node(package='controller_manager', executable='spawner',
              arguments=[*controllers, '--param-file', config, '--activate-as-group',
                         '--service-call-timeout', '30', '--switch-timeout', '120',

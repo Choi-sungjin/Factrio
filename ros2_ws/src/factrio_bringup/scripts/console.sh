@@ -11,7 +11,7 @@ SRC_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 MCP_DIR="${SRC_DIR}/factrio_mcp"
 
 DOMAIN_ID="${ASTRA_REAL_ROS_DOMAIN_ID:-42}"
-CONTAINER="${ASTRA_SIM_CONTAINER:-astrav2-experiment}"
+CONTAINER="${ASTRA_SIM_CONTAINER:-factrio}"
 BIN_MODE="${ASTRA_BIN_MODE:-place_first}"
 
 MODE="agent"
