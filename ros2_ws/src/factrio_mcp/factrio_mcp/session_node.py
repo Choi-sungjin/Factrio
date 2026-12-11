@@ -3033,6 +3033,10 @@ class FreeRobot(Node):
 
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
+        if self.sim_time and z <= 0.040:
+            # Real XM430 gravity compliance droops ~11mm below nominal IK z;
+            # Isaac Sim has stiff drives, so compensate low floor grasps for flat items (18.5mm paper).
+            z = max(0.018, z - 0.011)
         r_arm = math.hypot(x - BASE_X, y)
         # Auto micro-backup if target is TOO CLOSE to front bumper (0.08 < x < 0.148, |y| < 0.165)
         auto_note = ''
