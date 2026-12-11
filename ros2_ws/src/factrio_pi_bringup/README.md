@@ -4,7 +4,7 @@ Raspberry Pi hardware bringup, 50 Hz LiDAR e-stop guard, camera bridges, arm par
 
 ## Included Components
 
-- **Launch:** `launch/real_pi_bringup.launch.py` (OpenCR `ros2_control`, LDS-03 `coin_d4_driver`, `pi_d435_bridge`, `pi_cam_bridge`, `ros2_cam_compress`)
+- **Launch:** `launch/real_pi_bringup.launch.py` (OpenCR `ros2_control`, LDS-03 `coin_d4_driver`, `factrio_d435_bridge`, `pi_cam_bridge`, `ros2_cam_compress`)
 - **Nodes / Entry Points (`factrio_pi_bringup`):**
   - `pi_lidar_estop` — Pi-local 50 Hz LiDAR safety e-stop (`<1 ms` zero-override, `±0.195 m` rear corridor)
   - `pi_cam_bridge` — 3rd-floor Pi IMX219 RGB camera bridge
@@ -17,10 +17,10 @@ Raspberry Pi hardware bringup, 50 Hz LiDAR e-stop guard, camera bridges, arm par
   - `setup_pi_chrony.sh` — Configure `chrony` NTP sync (`time.apple.com` + Laptop fallback)
 - **Firmware (`firmware/`):**
   - `turtlebot3_manipulation_custom.opencr` — Custom OpenCR firmware binary
-- **Hardware ROS 2 Packages (`ros2_ws/src/pi_hardware/`):**
+- **Companion Pi Hardware Packages (`ros2_ws/src/`):**
+  - `factrio_d435_bridge` (RealSense D435 C++ bridge)
   - `turtlebot3_manipulation_hardware`, `turtlebot3_manipulation_bringup`, `turtlebot3_manipulation_description`
-  - `pi_d435_bridge`, `coin_d4_driver`, `dynamixel_sdk`, `topic_based_ros2_control`
-  - (`pi_hardware/COLCON_IGNORE` keeps plain laptop `colcon build` clean; `build_pi_ws.sh` explicitly builds them on the Pi.)
+  - `vendor/coin_d4_driver`, `vendor/dynamixel_sdk`, `vendor/topic_based_ros2_control`
 
 ## Quick Start on a Fresh Raspberry Pi
 

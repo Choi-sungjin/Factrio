@@ -48,6 +48,7 @@ for pid in $(pgrep -f "real_pi_bringup\.launch\.py" || true); do
   kill -INT "${pid}" 2>/dev/null || true
 done
 pkill -f "[p]i_lidar_estop" || true
+pkill -f "[f]actrio_d435_bridge_node" || true
 pkill -f "[p]i_d435_bridge_node" || true
 pkill -f "[r]os2_cam_compress" || true
 pkill -f "[p]i_cam_bridge" || true

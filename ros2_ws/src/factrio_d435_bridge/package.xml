@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>pi_d435_bridge</name>
+  <name>factrio_d435_bridge</name>
   <version>0.1.0</version>
   <description>Lightweight C++ RealSense D435 + ROS clock + optical TF publisher for Raspberry Pi.</description>
   <maintainer email="pi@pa03.local">Astra</maintainer>

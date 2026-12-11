@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(pi_d435_bridge LANGUAGES CXX)
+project(factrio_d435_bridge LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,8 +12,8 @@ find_package(rosgraph_msgs REQUIRED)
 find_package(tf2_msgs REQUIRED)
 find_package(realsense2 REQUIRED)
 
-add_executable(pi_d435_bridge_node src/main.cpp)
-target_link_libraries(pi_d435_bridge_node PRIVATE
+add_executable(factrio_d435_bridge_node src/main.cpp)
+target_link_libraries(factrio_d435_bridge_node PRIVATE
   realsense2::realsense2
   rclcpp::rclcpp
   ${sensor_msgs_TARGETS}
@@ -22,5 +22,5 @@ target_link_libraries(pi_d435_bridge_node PRIVATE
   ${tf2_msgs_TARGETS}
 )
 
-install(TARGETS pi_d435_bridge_node DESTINATION lib/${PROJECT_NAME})
+install(TARGETS factrio_d435_bridge_node DESTINATION lib/${PROJECT_NAME})
 ament_package()

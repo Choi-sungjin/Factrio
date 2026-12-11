@@ -97,7 +97,7 @@ void configure_depth_sensor(const rs2::pipeline_profile &profile, const rclcpp::
 
 int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
-  auto node = std::make_shared<rclcpp::Node>("pi_d435_bridge");
+  auto node = std::make_shared<rclcpp::Node>("factrio_d435_bridge");
   auto sensor_qos = rclcpp::SensorDataQoS().keep_last(1);
   auto info_qos = rclcpp::QoS(1).reliable();
   auto clock_qos = rclcpp::QoS(1).best_effort();
@@ -294,7 +294,7 @@ int main(int argc, char **argv) {
     }
   });
 
-  RCLCPP_INFO(node->get_logger(), "pi_d435_bridge running (640x480@7.5Hz RGB-D -> /astra/source/d435/* for RTSP + /clock + /tf_static)");
+  RCLCPP_INFO(node->get_logger(), "factrio_d435_bridge running (640x480@7.5Hz RGB-D -> /astra/source/d435/* for RTSP + /clock + /tf_static)");
   rclcpp::spin(node);
   running = false;
   if (cam_thread.joinable())
