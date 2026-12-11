@@ -549,6 +549,8 @@ class FreeRobot(Node):
         self._publish_mission_markers()
         # 1 Hz republish so late-subscribing/reconnecting Foxglove 3D panels always receive bin & item labels
         self._marker_timer = self.create_timer(1.0, self._publish_mission_markers, callback_group=self.group)
+        # ~3 Hz live D435 floor-obstacle scanner so Nav2 dynamically avoids low floor items even while driving!
+        self._live_depth_timer = self.create_timer(0.35, self._live_d435_floor_scan, callback_group=self.group)
         self._publish_codex_log('session', 'Astra MCP session started — live Codex & mission telemetry ready')
 
     def _publish_codex_log(self, source: str, message: str, level: int = 20):
@@ -1340,11 +1342,30 @@ class FreeRobot(Node):
         if changed:
             self._publish_trash_targets()
 
-    def _auto_scan_depth_to_costmap(self, dep_msg, info_msg):
-        """Automatically detect floor trash/obstacles in D435 depth during observe()/scan_panorama() and mark them in Nav2 TrashMarkLayer."""
+    def _live_d435_floor_scan(self):
+        """3 Hz background D435 depth scan while empty-handed so Nav2 TrashMarkLayer sees low floor obstacles in real time."""
+        try:
+            if getattr(self, '_holding_item', False):
+                return
+            with self.lock:
+                d_msg = self.cams['wrist']['depth']
+                d_rx = self.cams['wrist']['depth_rx']
+                d_info = self.cams['wrist']['depth_info'] or self.cams['wrist']['rgb_info']
+            if d_msg is None or d_info is None or (time.monotonic() - d_rx) > 0.6:
+                return
+            self._auto_scan_depth_to_costmap(d_msg, d_info, allow_moving=True)
+        except Exception:
+            pass
+
+    def _auto_scan_depth_to_costmap(self, dep_msg=None, info_msg=None, allow_moving: bool = False):
+        """Automatically detect floor trash/obstacles in D435 depth during observe()/scan_panorama()/driving and mark them in Nav2 TrashMarkLayer."""
+        if dep_msg is None or info_msg is None:
+            with self.lock:
+                dep_msg = self.cams['wrist']['depth']
+                info_msg = self.cams['wrist']['depth_info'] or self.cams['wrist']['rgb_info']
         if dep_msg is None or info_msg is None or len(info_msg.k) < 9:
             return 0
-        if not self.sim_time and not self._is_stationary(settle_s=0.40):
+        if not self.sim_time and not allow_moving and not self._is_stationary(settle_s=0.40):
             return 0
         try:
             tf = self.buf.lookup_transform(BASE_FRAME, dep_msg.header.frame_id, Time(), timeout=Duration(seconds=0.10))
@@ -1447,7 +1468,8 @@ class FreeRobot(Node):
         )
         obj = pts_b[keep]
         if len(obj) < 20:
-            self._reconcile_visible_trash_with_depth(pts_b, set())
+            if not allow_moving:
+                self._reconcile_visible_trash_with_depth(pts_b, set())
             return 0
 
         # 2D 4cm occupancy grid in base_footprint (360-deg front/side/rear) for fast connected-component clustering
@@ -1498,7 +1520,8 @@ class FreeRobot(Node):
                             tr['status'] = 'obstacle'
                     self._publish_trash_targets()
                 added += 1
-        self._reconcile_visible_trash_with_depth(pts_b, seen_ids)
+        if not allow_moving:
+            self._reconcile_visible_trash_with_depth(pts_b, seen_ids)
         return added
 
     def _publish_trash_targets(self):
@@ -2296,7 +2319,8 @@ class FreeRobot(Node):
             if distance > 0.008 and not ignore_lidar:
                 vis_now = []
                 try:
-                    vis_now = self._auto_scan_depth_to_costmap() or []
+                    self._auto_scan_depth_to_costmap(allow_moving=True)
+                    vis_now = list(getattr(self, '_last_visible_objects', None) or [])
                 except Exception:
                     vis_now = []
                 standoff_m = 0.145  # 5cm clear of +0.095m front bumper, keeps object center (~0.175m, r_arm=0.255m) inside 0.27m reach
@@ -2380,7 +2404,8 @@ class FreeRobot(Node):
                     self._wait_fresh_wrist(timeout=1.6, settle_s=0.25, require_wrist=True)
                     did_look_back = True
                 try:
-                    vis_rear = self._auto_scan_depth_to_costmap() or []
+                    self._auto_scan_depth_to_costmap(allow_moving=True)
+                    vis_rear = list(getattr(self, '_last_visible_objects', None) or [])
                     nearest_rx = None
                     for vo in vis_rear:
                         bxy = vo.get('base_xy')
@@ -2668,7 +2693,7 @@ class FreeRobot(Node):
 
     def move_arm(self, x=None, y=None, z=None, pitch=None, joints=None, preset=None, duration: float = 0.85):
         presets = {
-            'stow': [0.0, -1.31, 1.05, 0.26],
+            'stow': [0.0, -0.95, 0.30, 0.95],
             'carry': [0.0, -0.747, 0.648, 0.099],
             'look_down': [0.0, -0.50, -0.10, 1.15],
             'look_back': [-2.80, -0.9173, 0.5952, 0.9403],
@@ -2772,7 +2797,7 @@ class FreeRobot(Node):
         arm_tag = ''
         if has_arm:
             presets = {
-                'stow': [0.0, -1.31, 1.05, 0.26],
+                'stow': [0.0, -0.95, 0.30, 0.95],
                 'carry': [0.0, -0.747, 0.648, 0.099],
                 'look_down': [0.0, -0.50, -0.10, 1.15],
                 'look_back': [-2.80, -0.9173, 0.5952, 0.9403],
@@ -3445,7 +3470,7 @@ class FreeRobot(Node):
         if err_l:
             return {'ok': False, 'message': err_l}
         if stow_after:
-            self._send_smooth_arm([0.0, -1.31, 1.05, 0.26], duration=0.90)
+            self._send_smooth_arm([0.0, -0.95, 0.30, 0.95], duration=0.90)
             time.sleep(0.10)
         if not frames_upper and not frames_mid and not frames_lower:
             return {'ok': False, 'message': 'panorama failed: no wrist camera frames received', 'images': [], 'state': {}}
@@ -3555,7 +3580,7 @@ class FreeRobot(Node):
                     pass
 
         if stow_after:
-            self._send_smooth_arm([0.0, -1.31, 1.05, 0.26], duration=0.90)
+            self._send_smooth_arm([0.0, -0.95, 0.30, 0.95], duration=0.90)
             time.sleep(0.10)
         return {
             'ok': True,
