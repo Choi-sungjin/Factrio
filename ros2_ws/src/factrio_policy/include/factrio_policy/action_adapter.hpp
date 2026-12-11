@@ -24,11 +24,14 @@ struct AdapterConfig
   double max_linear_vel_mps{0.15};
   double max_angular_vel_rps{0.80};
 
-  // Measured real hardware joint limits (rad) with Wrist-D435 + Pi Camera V2 (2026-12-02 `alimit`)
+  // Measured real hardware joint limits (rad) with Wrist-D435 + Pi Camera V2 (2026-12-02 `alimit`), intersected with
+  // the ros2_control / URDF limits (factrio_description arm_positions.xacro: joint2 <= 1.5, joint3 >= -1.5): a pose
+  // inside the measured range but outside the URDF one is clamped by controller_manager, and an actual position
+  // past it deactivates arm_controller (real 20261209-101240, joint2 1.511 > 1.5)
   std::array<std::array<double, 2>, 4> joint_limits{{
     {-3.1032, 3.0986},   // joint1
-    {-2.0985, 1.5064},   // joint2
-    {-1.5324, 1.5064},   // joint3 (unlocked -1.5324 for flat reach, capped +1.5064 for cable clearance)
+    {-2.0985, 1.5000},   // joint2 (measured 1.5064, URDF 1.5)
+    {-1.5000, 1.5064},   // joint3 (measured -1.5324, URDF -1.5; capped +1.5064 for cable clearance)
     {-1.1965, 1.9313}    // joint4 (Wrist-D435 bracket clearance)
   }};
   double joint_margin_rad{0.03};

@@ -73,8 +73,27 @@ void OpenAiWebSocket::close()
 
 double OpenAiWebSocket::ensure_connected()
 {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return connect_locked(false);
+}
+
+double OpenAiWebSocket::refresh_if_idle(double idle_s)
+{
+  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {return -1.0;}
+  const bool open = impl_->ws && impl_->ws->is_open();
+  if (open && since(connected_at_) < std::chrono::duration<double>(kMaxAge).count() - 60.0 &&
+    since(last_used_) < idle_s)
+  {
+    return 0.0;
+  }
+  return connect_locked(true);
+}
+
+double OpenAiWebSocket::connect_locked(bool force)
+{
   const auto now = std::chrono::steady_clock::now();
-  if (impl_->ws && impl_->ws->is_open() && now - connected_at_ < kMaxAge &&
+  if (!force && impl_->ws && impl_->ws->is_open() && now - connected_at_ < kMaxAge &&
     (last_used_.time_since_epoch().count() == 0 || now - last_used_ < kMaxIdle))
   {
     return 0.0;
@@ -113,11 +132,12 @@ double OpenAiWebSocket::ensure_connected()
 
 OpenAiWebSocket::Reply OpenAiWebSocket::request(const std::string & event)
 {
+  std::lock_guard<std::mutex> lock(mutex_);
   for (int attempt = 0; attempt < 2; ++attempt) {
     Reply r;
     bool first = true;
     try {
-      r.connect_s = ensure_connected();
+      r.connect_s = connect_locked(false);
       r.reused = (r.connect_s == 0.0);
       const auto t0 = std::chrono::steady_clock::now();
       // Watchdog: Asio's blocking read polls forever and ignores SO_RCVTIMEO, so shut the socket down on a missed

@@ -1,0 +1,25 @@
+# Factrio VLA Learning & Inference Dependencies (Python 3.12 + LeRobot 0.7+ / SmolVLA)
+# Recommended environment on workstation:
+#   /home/jje5976/Desktop/physical_ai/.venvs/smolvla  (editable install of ../lerobot[smolvla])
+#
+# Fresh install:
+#   python3 -m venv .venv && source .venv/bin/activate
+#   pip install -r learning/requirements.txt
+#   pip install "lerobot[smolvla]>=0.7.0"   # or: pip install -e "../lerobot[smolvla]"
+
+torch>=2.4.0
+torchvision>=0.19.0
+accelerate>=1.0.0
+safetensors>=0.4.5
+transformers>=4.48.0
+huggingface-hub>=0.27.0
+draccus>=0.10.0
+av>=12.0.0
+pyarrow>=17.0.0
+pandas>=2.2.0
+numpy>=1.26.0
+opencv-python>=4.8.0
+pillow>=10.0.0
+pyyaml>=6.0
+onnx>=1.16.0
+onnxruntime>=1.18.0

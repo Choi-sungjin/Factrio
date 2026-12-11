@@ -1,0 +1,24 @@
+<launch>
+  <arg name="dry_run" default="true"/>
+  <arg name="env" default="real"/>
+  <arg name="run_id" default="run_001"/>
+  <arg name="use_sim_time" default="false"/>
+  <arg name="expected_dim" default="8"/>
+  <arg name="move_time_s" default="0.15"/>
+  <arg name="cmd_vel_stamped" default="true"/>
+  <arg name="enable_base" default="true"/>
+  <arg name="onnx_path" default=""/>
+
+  <node pkg="factrio_policy" exec="vla_policy_node" name="vla_policy_node" output="screen">
+    <param from="$(find-pkg-share factrio_policy)/config/vla_policy.yaml"/>
+    <param name="dry_run" value="$(var dry_run)"/>
+    <param name="env" value="$(var env)" type="str"/>
+    <param name="run_id" value="$(var run_id)" type="str"/>
+    <param name="use_sim_time" value="$(var use_sim_time)"/>
+    <param name="expected_dim" value="$(var expected_dim)"/>
+    <param name="move_time_s" value="$(var move_time_s)"/>
+    <param name="cmd_vel_stamped" value="$(var cmd_vel_stamped)"/>
+    <param name="enable_base" value="$(var enable_base)"/>
+    <param name="onnx_path" value="$(var onnx_path)" type="str"/>
+  </node>
+</launch>

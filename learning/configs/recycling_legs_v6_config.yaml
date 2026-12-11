@@ -1,0 +1,216 @@
+# Factrio — V6 Real-5 Optimal-Docking 360-Deg + Multi-Angle Fast-Place VLA Dataset Config
+# Grounded in exact hardware URDF (`turtlebot3_manipulation.urdf.xacro`), calibrated limits,
+# and real 5 target items (`coke_can_250ml`, `pokemon_soda_labeled/clear`, `choco/matcha_emong`).
+
+mission:
+  version: "v6.0"
+  target_trash_count: 3
+  num_bins: 3
+  max_retries: 2
+  return_to_start_always: true
+  retreat_distance_m: 0.08
+  retreat_speed_mps: 0.08
+  holding_threshold_m: -0.0034
+
+arena_poses:
+  start_xyyaw: [0.439, -0.639, 1.5708]
+  search_waypoints_xyyaw:
+    - [0.250, -0.640, 0.0]
+    - [0.120, -0.040, 1.5708]
+    - [-0.440, 0.160, 2.20]
+  bin_zone_xyyaw: [0.002, 0.650, 1.5708]
+
+apriltag_bins:
+  family: "36h11"
+  tag_size_m: 0.060
+  class_to_tag_id:
+    can: 30
+    pet_bottle: 31
+    paper_pack: 32
+  standoff_from_back_tag_m: 0.34
+
+robot:
+  arm_geometry:
+    joint1_x_m: -0.080
+    joint1_y_m: 0.000
+    shoulder_z_m: 0.1675
+    upper_fwd_m: 0.024
+    upper_up_m: 0.128
+    forearm_m: 0.124
+    tool_m: 0.126
+    floor_z_m: -0.010
+    joint_limits_rad:
+      - [-3.1032, 3.0986]
+      - [-2.0985, 1.5064]
+      - [-1.5324, 1.5064]
+      - [-1.1965, 1.9313]
+  poses:
+    home_joints_rad: [0.0, -1.05, 1.05, 0.0]
+    standby_joints_rad: [0.0, -1.95, 1.45, 0.55]
+    ready_joints_rad: [0.0169, -0.9173, 0.5952, 0.9403]
+    flat_joints_rad: [0.0, 1.3854, -1.3854, 0.0]
+  motion_limits:
+    preset_max_vel_rad_s: 3.25        # Brisk Sport swing cap (< Dynamixel 3.48 rad/s & adapter 3.50 rad/s @ 10Hz)
+    approach_vel_rad_s: 1.95          # Faster touch-down cap (~30% faster than v5, 500Hz verified no scatter)
+    lift_vel_rad_s: 2.50              # Brisk anti-slip initial liftoff speed (+43% faster than v5)
+    stow_vel_rad_s: 2.85              # Crisp 2-stage inward fold -> center turret stow speed
+    place_peak_vel_rad_s: 3.30        # High-speed place descent peak
+    place_bin_end_vel_rad_s: 2.25     # Crisp landing inside 160mm-walled bin
+    place_floor_end_vel_rad_s: 1.75   # Controlled floor set-down landing speed
+    place_retract_vel_rad_s: 3.30     # Full-speed empty-gripper retract after release
+    place_release_s: 0.24             # 2-3 frames @ 10Hz crisp jaw release (down from 0.55s)
+    pick_close_frames: 2              # 2 frames (0.20s @ 10Hz) snappy jaw clamp (down from 4 frames / 0.40s)
+    accel_margin_s: 0.08              # Brisk cubic S-curve factor (1.50x vs legacy 1.875x quintic)
+    max_acc_rad_s2: 16.00
+    max_jerk_rad_s3: 85.00
+    k_sag_rad_per_nm: [0.0, 0.0280, 0.0478, 0.0330]
+  gripper:
+    open_m: 0.0192
+    closed_m: -0.0084
+    max_graspable_width_m: 0.062
+  adapter:
+    expected_dim: 8
+    raw_is_normalized: false
+    max_linear_vel_mps: 0.20
+    max_angular_vel_rps: 0.90
+    joint_margin_rad: 0.03
+    gripper_min_m: -0.015
+    gripper_max_m: 0.020
+    max_step_delta_rad: 0.35
+    ws_x_min_m: -0.460
+    ws_x_max_m: 0.380
+    ws_y_abs_max_m: 0.385
+    ws_z_min_m: 0.001
+    ws_z_max_m: 0.415
+
+camera:
+  renderer_backend: "pbr"
+  mount_frame: "link5"
+  mount_xyz_m: [0.04797, 0.0325, 0.06362]
+  mount_rpy_deg: [0.0, 30.0, 0.0]
+  width: 640
+  height: 480
+  fx: 457.6
+  fy: 457.6
+  cx: 320.0
+  cy: 240.0
+  extrinsic_jitter_m: 0.004
+  extrinsic_jitter_deg: 1.2
+  carpet_texture_jpg: "sim/models/maze_parts/textures/carpet_tile.jpg"
+  classroom_pano_jpg: "sim/models/maze_parts/textures/classroom_pano.jpg"
+  real_colors_json: "sim/models/maze_parts/textures/real_colors.json"
+  color_calibration_json: ""
+  background_rgbd_dir: ""
+  gsplat_ply_path: ""
+
+trash_catalog:
+  can:
+    usda_path: "sim/models/props/can_slim.usda"
+    shape: "cylinder"
+    height_m: 0.133
+    diameter_m: 0.0525
+    alpha: 1.0
+    shininess: 0.92
+    prompts:
+      - "pick up the can"
+      - "pick nearest trash"
+    bin_place_prompts:
+      - "place the can into the can recycling bin"
+      - "put held trash gently into the sorting bin"
+    floor_place_prompts:
+      - "gently place the can down"
+      - "set the held item neatly on the floor"
+  pet_bottle:
+    usda_path: "sim/models/props/pet_bottle.usda"
+    shape: "bottle"
+    height_m: 0.170
+    diameter_m: 0.0528
+    neck_diameter_m: 0.023
+    alpha: 0.85
+    shininess: 0.86
+    prompts:
+      - "pick up the pet bottle"
+      - "pick nearest trash"
+    bin_place_prompts:
+      - "place the pet bottle into the pet recycling bin"
+      - "put held trash gently into the sorting bin"
+    floor_place_prompts:
+      - "gently place the pet bottle down"
+      - "set the held item neatly on the floor"
+  paper_pack:
+    usda_path: "sim/models/props/paper_pack.usda"
+    shape: "box"
+    height_m: 0.118
+    width_m: 0.050
+    depth_m: 0.037
+    alpha: 1.0
+    shininess: 0.22
+    prompts:
+      - "pick up the paper pack"
+      - "pick nearest trash"
+    bin_place_prompts:
+      - "place the paper pack into the paper recycling bin"
+      - "put held trash gently into the sorting bin"
+    floor_place_prompts:
+      - "gently place the paper pack down"
+      - "set the held item neatly on the floor"
+
+dataset_generation:
+  version: "v6"
+  num_episodes: 4000
+  fps: 10.0
+  image_size: [480, 640]
+  opensource_manifest_json: "logs/opensource_trash_assets/manifest_v6_real5.json"
+  class_order: ["can", "pet_bottle", "paper_pack"]
+  total_scene_trash_range: [1, 3]
+  # V6 exact scenario mix (4,000 episodes total):
+  #   S1 omni_standard_pick       : 30% (1,200 ep) - Far-to-near optimal gaze-tracking dock (60%) + near dock (40%)
+  #   S2 omni_retry_recovery      : 14% (  560 ep) - Miss & roll -> re-solve optimal dock -> 2nd grasp
+  #   S3 wall_constrained_pick    : 12% (  480 ep) - Wall/divider/corner open-ray optimal dock + steep top-down arc
+  #   S4 clutter_obstacle_pick    : 10% (  400 ep) - Multi-trash neighbor clearance (<= 18mm neighbor disp)
+  #   S5 multi_angle_bin_place    : 22% (  880 ep) - In-reach skewed/far stretch (55%) + out-of-reach trim+place (45%), incl. South pocket lateral
+  #   S6 gentle_floor_place       :  4% (  160 ep) - Emergency floor set-down
+  #   S7 empty_or_entangled_hold  :  8% (  320 ep) - Empty / absent class / same-class ambiguous / entangled HOLD (gate=-1)
+  episode_types:
+    standard_pick: 0.30
+    retry_recovery: 0.14
+    wall_constrained_pick: 0.12
+    clutter_obstacle_pick: 0.10
+    bin_approach_and_place: 0.22
+    gentle_floor_place: 0.04
+    empty_or_entangled_hold: 0.08
+  deformation_probs:
+    clean: 0.32
+    dented_squeeze: 0.17
+    crushed_axial: 0.17
+    crushed_kink: 0.17
+    crushed_side: 0.17
+  # Physical upright constraints: ONLY `clean` can stand upright (45%); ALL 4 deformed modes are 0% upright (100% lying)!
+  upright_prob_when_clean: 0.45
+  upright_prob_when_dented: 0.00
+  upright_prob_when_axial: 0.00
+  strict_crushed_lying: true
+  # V6 runtime realism & physical robustness features:
+  servo_lag_tau_range_s: [0.075, 0.125]      # ~0.8..1.25 frame Dynamixel 1st-order servo lag -> eliminates chunk bounce
+  pet_lying_body_shift_m: 0.018              # Shifts lying PET grasp TCP +18mm away from red cap toward thick body cylinder
+  pet_lying_extra_depth_m: 0.004             # Seats TCP -4mm deeper around lying PET cylinder waist
+  verify_two_stage_stow: true                # Appends 2-stage inward fold -> center turret stow & verifies 0 drops at 500 Hz!
+  far_to_near_dock_prob: 0.60                # 60% start 0.38..0.72m away & drive optimal minimum-rotation gaze-tracking approach
+
+training:
+  base_model: "lerobot/smolvla_base"
+  chunk_size: 16
+  n_action_steps: 5
+  batch_size: 16
+  grad_accum_steps: 4
+  learning_rate: 5.0e-5
+  decay_lr: 2.0e-6
+  warmup_steps: 600
+  steps: 30000
+  eval_split: 0.05
+  eval_steps: 2500
+  save_freq: 5000
+  freeze_vision_encoder: true
+  train_expert_only: true
+  train_state_proj: true
+  use_bf16: true

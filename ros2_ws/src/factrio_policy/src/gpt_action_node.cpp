@@ -8,10 +8,13 @@
 // Every step is printed to the terminal and appended to a CSV. dry_run=true never sends commands.
 
 #include <array>
+#include <cstdint>
+#include <deque>
 #include <optional>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -47,6 +50,7 @@
 #include "factrio_interfaces/msg/rgbd_frame.hpp"
 #include "factrio_policy/curobo_rag_db.hpp"
 #include "factrio_policy/grasp_orientation.hpp"
+#include "factrio_policy/wall_grasp.hpp"
 #include "factrio_policy/openai_client.hpp"
 
 using namespace std::chrono_literals;
@@ -154,7 +158,11 @@ public:
     rag_top_k_ = declare_parameter<int>("rag_top_k", 3);
     pick_mode_ = declare_parameter<std::string>("pick_mode", "curobo_rag_arc");
     use_hw_sag_comp_ = declare_parameter<bool>("use_hw_sag_comp", true);
-    holding_threshold_m_ = declare_parameter<double>("holding_threshold_m", -0.0034);
+    holding_threshold_m_ = declare_parameter<double>("holding_threshold_m", -0.0063);
+    // upright carton jaw-span gate (measured cross-section vs the fixed jaw direction): off since 2026-12-11 -- the
+    // jaws square a standing carton up anyway, and the gate only blocked real grasps (115859: 64 vs 63 mm from a
+    // clamped 54x42 guess, then 6x pick_unmeasured with the carton against a wall). The measurement is still logged.
+    upright_carton_orient_gate_ = declare_parameter<bool>("upright_carton_orient_gate", false);
     // After a lift that the gripper position calls "picked": one fresh wrist RGB frame -> GPT "is an object held
     // between the fingers?" on its own thread -> /gpt_action/grasp_check. Depth cannot see the fingers (too close
     // for the D435), so the image decides. mission_node backs out meanwhile and then reads the answer.
@@ -196,8 +204,25 @@ public:
     grip_gap_zero_m_ = declare_parameter<double>("grip_gap_zero_m", 0.0306);
     grip_clear_m_ = declare_parameter<double>("grip_clear_m", 0.006);
     lying_min_grasp_pitch_deg_ = declare_parameter<double>("lying_min_grasp_pitch_deg", 35.0);   // 0 = off
+    // every pick arc (approach, grasp, lift) stays this far inside the joint limits: the nearest record ran within
+    // 6 deg of one (real 20261209-103502 grid_arc_0066, 20261208-170709 grid_arc_0541 9 deg) and the real arm
+    // overshoots its command by a few degrees under sag / tracking lag. Closer -> next record, none -> rejected.
+    pick_min_joint_margin_deg_ = declare_parameter<double>("pick_min_joint_margin_deg", 10.0);
     lying_sag_scale_ = declare_parameter<double>("lying_sag_scale", 0.4);   // x sag lift for lying items (1 = full)
     lying_grasp_footprint_mid_ = declare_parameter<bool>("lying_grasp_footprint_mid", true);   // lying: grasp footprint middle
+    // lying item pointing at a nearby wall: grasp its free end this far off the wall (wall_grasp.hpp, 2026-12-10)
+    // off by default: the RAG wall arcs already grasp items pointing at a wall (Isaac 12-10 wall_arc_0010)
+    near_wall_free_end_ = declare_parameter<bool>("near_wall_free_end", false);
+    // depth measurement drops points on a fitted wall face (an item touching a wall grew into it)
+    wall_face_exclude_ = declare_parameter<bool>("wall_face_exclude", true);
+    wall_free_end_min_dist_m_ = declare_parameter<double>("wall_free_end_min_dist_m", 0.065);
+    // lying item running off the top of the wrist image (far end unseen: height / axis / centre are partial): answer
+    // pick_cut_off instead of grasping when the request allows a re-approach (real 20261210-084716: a fallen can at
+    // v 0.08..0.12 -> 10 deg arcs with fk_err 47 mm closed on air twice, then jaw span rejects twice)
+    cut_off_reapproach_ = declare_parameter<bool>("cut_off_reapproach", true);
+    // lying item: while the mission can still re-approach, a missing >= lying_min_grasp_pitch_deg arc means "move the
+    // base" (pick_out_of_reach), not a shallower fallback arc (GPT review 2026-12-10 of real 20261210-084716)
+    lying_reapproach_before_low_pitch_ = declare_parameter<bool>("lying_reapproach_before_low_pitch", true);
     joint1_x_m_ = declare_parameter<double>("joint1_x_m", -0.080);   // arm yaw axis in base_link (curobo_rag_db)
     // pick arrival = the RAG arc plan succeeds from the current base pose (arm first); false = the reach-ring estimate
     ik_first_ = declare_parameter<bool>("ik_first", true);
@@ -213,6 +238,10 @@ public:
     grid_cols_ = declare_parameter<int>("grid_cols", 6);
     grid_rows_ = declare_parameter<int>("grid_rows", 4);
     settle_s_ = declare_parameter<double>("settle_s", 0.4);
+    // {"id", "text", "hold": true}: answer GPT step 1 now, then wait for {"go": id} on the instruction topic (or the
+    // cancel topic) before anything moves. factrio_mission sends the pick this way while its depth re-check of the
+    // same look view runs, so the GPT round trip overlaps the re-check. No go within this (ROS s) -> "cancelled".
+    hold_timeout_s_ = declare_parameter<double>("hold_timeout_s", 20.0);
     camera_height_m_ = declare_parameter<double>("camera_height_m", 0.087);
     floor_margin_m_ = declare_parameter<double>("floor_margin_m", 0.03);
     corridor_fraction_ = declare_parameter<double>("corridor_fraction", 0.45);
@@ -226,6 +255,10 @@ public:
     gripper_open_ = declare_parameter<double>("gripper_open", 0.0192);
     gripper_close_ = declare_parameter<double>("gripper_close", -0.0084);
     gripper_move_time_s_ = declare_parameter<double>("gripper_move_time_s", 0.70);
+    // pick close: the trajectory end (full squeeze target) is reached after this, then wait_gripper_settled() ends the
+    // wait as soon as the fingers stop. The 0.70 s open/close time + 0.12 s + settle took 0.98 s on the real robot
+    // while the fingers had stopped on the item long before (20261209-115209: settled 0.16 s into the settle wait).
+    gripper_close_time_s_ = declare_parameter<double>("gripper_close_time_s", 0.35);
 
     save_dir_ = declare_parameter<std::string>("save_dir", "");
     timing_log_ = declare_parameter<std::string>("timing_log", "");
@@ -254,9 +287,28 @@ public:
     client_ = std::make_unique<OpenAiClient>(key, model, timeout_s, tier, transport);
     if (transport == "websocket") {
       try {
-        RCLCPP_INFO(get_logger(), " websocket    : connected in %.3f s (kept open)", client_->warmup());
+        RCLCPP_DEBUG(get_logger(), " websocket    : connected in %.3f s (kept open)", client_->warmup());
       } catch (const std::exception & e) {
-        RCLCPP_WARN(get_logger(), " websocket    : warmup failed (%s), will retry on request", e.what());
+        RCLCPP_WARN(get_logger(), " 웹소켓 준비 실패 (%s) | 요청 시 다시 연결합니다", e.what());
+      }
+      // The client renews a connection idle > 60 s, so the pick after a long search paid a new TLS + WebSocket
+      // handshake (real run 20261209-115209: 1.25 s of a 4.19 s request). Reconnect in the background while idle.
+      const double idle_s = declare_parameter<double>("ws_keepalive_idle_s", 45.0);
+      if (idle_s > 0.0) {
+        keepalive_ = std::thread([this, idle_s]() {
+            std::unique_lock<std::mutex> lk(keepalive_mutex_);
+            while (!keepalive_cv_.wait_for(lk, std::chrono::seconds(5), [this]() {return keepalive_stop_;})) {
+              if (busy_) {continue;}
+              lk.unlock();
+              try {
+                const double s = client_->keep_warm(idle_s);
+                if (s > 0.0) {RCLCPP_DEBUG(get_logger(), "websocket keep-warm reconnect %.3f s", s);}
+              } catch (const std::exception & e) {
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 60000, "웹소켓 연결 유지 실패: %s", e.what());
+              }
+              lk.lock();
+            }
+          });
       }
     }
 
@@ -281,17 +333,42 @@ public:
     joint_sub_ = create_subscription<sensor_msgs::msg::JointState>(
       joint_states_topic_, rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::JointState::ConstSharedPtr msg) {
+        const auto rx_now = std::chrono::steady_clock::now();
+        const int64_t hdr_ns = static_cast<int64_t>(msg->header.stamp.sec) * 1000000000LL +
+          static_cast<int64_t>(msg->header.stamp.nanosec);
+        const double hdr_s = static_cast<double>(hdr_ns) * 1e-9;
         std::lock_guard<std::mutex> lock(js_mutex_);
         for (size_t i = 0; i < msg->name.size() && i < msg->position.size(); ++i) {
+          const double pos = msg->position[i];
+          if (!std::isfinite(pos)) {continue;}
           for (size_t j = 0; j < 4 && j < arm_joint_names_.size(); ++j) {
             if (msg->name[i] == arm_joint_names_[j]) {
-              arm_q_[j] = msg->position[i];
-              arm_seen_mask_ |= (1u << j);
+              if (hdr_ns > arm_stamp_ns_[j]) {
+                arm_stamp_ns_[j] = hdr_ns;
+                arm_q_[j] = pos;
+                arm_seen_mask_ |= (1u << j);
+                ++arm_seq_[j];
+                arm_rx_steady_[j] = rx_now;
+              }
             }
           }
           if (msg->name[i] == gripper_joint_) {
-            gripper_pos_m_ = msg->position[i];
-            gripper_seen_ = true;
+            if (hdr_ns > gripper_stamp_ns_) {
+              gripper_stamp_ns_ = hdr_ns;
+              gripper_pos_m_ = pos;
+              gripper_seen_ = true;
+              ++gripper_seq_;
+              gripper_rx_steady_ = rx_now;
+              gripper_stamp_s_ = hdr_s;
+              gripper_hist_.push_back({gripper_seq_, hdr_s, rx_now, pos});
+              while (gripper_hist_.size() > 120) {gripper_hist_.pop_front();}
+              if (lift_watch_active_) {
+                lift_watch_min_m_ = std::min(lift_watch_min_m_, pos);
+                lift_watch_max_m_ = std::max(lift_watch_max_m_, pos);
+                if (pos <= holding_threshold_m_) {lift_watch_dropped_ = true;}
+                if (pos >= gripper_open_ - 0.0015) {lift_watch_opened_ = true;}
+              }
+            }
           }
         }
       });
@@ -311,7 +388,7 @@ public:
     cancel_sub_ = create_subscription<std_msgs::msg::Empty>(
       cancel_topic_, 10, [this](std_msgs::msg::Empty::ConstSharedPtr) {
         cancel_ = true;
-        RCLCPP_WARN(get_logger(), "[CANCEL] requested");
+        RCLCPP_WARN(get_logger(), "[취소] 중단 요청 수신");
       });
 
     raw_pub_ = create_publisher<std_msgs::msg::String>("/gpt_action/raw", 10);
@@ -328,39 +405,51 @@ public:
     pick_client_ = rclcpp_action::create_client<PickObject>(this, pick_action_);
     nav_client_ = rclcpp_action::create_client<NavigateToPose>(this, "/navigate_to_pose");
 
-    RCLCPP_INFO(get_logger(), "==================== gpt_action_node ====================");
+    RCLCPP_DEBUG(get_logger(), "==================== gpt_action_node ====================");
     std::string api = client_->transport() == "websocket" ? "Responses API over WebSocket" :
       client_->service_tier().empty() ? "Chat Completions" : "Responses API over HTTP";
     if (!client_->service_tier().empty()) {api += ", service_tier=" + client_->service_tier();}
-    RCLCPP_INFO(get_logger(), " model        : %s (%s)", client_->model().c_str(), api.c_str());
-    RCLCPP_INFO(get_logger(), " frame        : %s (RGB-D)", frame_topic_.c_str());
-    RCLCPP_INFO(get_logger(), " instruction  : %s (std_msgs/String)", instruction_topic_.c_str());
-    RCLCPP_INFO(get_logger(), " cancel       : %s (std_msgs/Empty)", cancel_topic_.c_str());
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(get_logger(), " model        : %s (%s)", client_->model().c_str(), api.c_str());
+    RCLCPP_DEBUG(get_logger(), " frame        : %s (RGB-D)", frame_topic_.c_str());
+    RCLCPP_DEBUG(get_logger(), " instruction  : %s (std_msgs/String)", instruction_topic_.c_str());
+    RCLCPP_DEBUG(get_logger(), " cancel       : %s (std_msgs/Empty)", cancel_topic_.c_str());
+    RCLCPP_DEBUG(
       get_logger(), " dry_run=%s  base=%s arm=%s gripper=%s",
       dry_run_ ? "true" : "false", enable_base_ ? "on" : "off",
       enable_arm_ ? "on" : "off", enable_gripper_ ? "on" : "off");
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(), " go-to: standoff %.2f m, max %d steps, robot-side approach %s, GPT confirm %s",
       standoff_m_, max_steps_, approach_action_.c_str(), confirm_with_gpt_ ? "on" : "off");
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(), " camera_mode=%s | pick_mode=%s | hw_sag_comp=%s",
       wrist_camera_mode_ ? "wrist_d435_urdf" : "front_fixed",
       pick_mode_.c_str(), use_hw_sag_comp_ ? "on" : "off");
     if (rag_db_) {
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(), " cuRobo RAG DB: %s (%d records, URDF %s)",
         rag_db_->dbPath().c_str(), rag_db_->totalRecords(), rag_db_->urdfGitHead().c_str());
     }
     if (!timing_log_.empty()) {
-      RCLCPP_INFO(get_logger(), " step log     : %s", timing_log_.c_str());
+      RCLCPP_DEBUG(get_logger(), " step log     : %s", timing_log_.c_str());
     }
-    RCLCPP_INFO(get_logger(), "==========================================================");
+    RCLCPP_DEBUG(get_logger(), "==========================================================");
+    RCLCPP_INFO(
+      get_logger(), "[준비 완료] GPT 조작 노드 | 모델=%s | 베이스=%s, 팔=%s, 그리퍼=%s",
+      client_->model().c_str(), enable_base_ ? "사용" : "끔", enable_arm_ ? "사용" : "끔",
+      enable_gripper_ ? "사용" : "끔");
   }
 
   ~GptActionNode() override
   {
     cancel_ = true;
+    {
+      std::lock_guard<std::mutex> lk(keepalive_mutex_);
+      keepalive_stop_ = true;
+    }
+    keepalive_cv_.notify_all();
+    if (keepalive_.joinable()) {
+      keepalive_.join();
+    }
     if (worker_.joinable()) {
       worker_.join();
     }
@@ -457,13 +546,27 @@ private:
     std::string instruction = data;
     int64_t req_id = -1;
     bool straight_trim_only = false;
+    bool reposition_ok = false;
     std::optional<std::array<double, 2>> place_xy;
+    bool hold = false;
     if (!data.empty() && data.front() == '{') {
       try {
         const auto j = json::parse(data);
+        if (j.contains("go")) {   // release of a held request (no new request)
+          const int64_t go_id = j["go"].get<int64_t>();
+          if (busy_ && go_id == run_req_id_) {
+            go_ = true;
+          } else {
+            RCLCPP_WARN(get_logger(), "다른 회차 실행 중인 신호 무시 | 요청=%ld, 실행=%ld", static_cast<long>(go_id),
+              static_cast<long>(run_req_id_.load()));
+          }
+          return;
+        }
+        hold = j.value("hold", false);
         instruction = j.value("text", "");
         req_id = j.value("id", int64_t{-1});
         straight_trim_only = j.value("straight_trim_only", false);
+        reposition_ok = j.value("reposition_ok", false);
         // floor place spot in base_link [m] (factrio_mission sets an item aside beside the robot, base not turned)
         if (j.contains("place_base_xy") && j["place_base_xy"].is_array() && j["place_base_xy"].size() == 2) {
           place_xy = std::array<double, 2>{j["place_base_xy"][0].get<double>(), j["place_base_xy"][1].get<double>()};
@@ -471,7 +574,7 @@ private:
       } catch (const std::exception &) {}
     }
     if (busy_.exchange(true)) {
-      RCLCPP_WARN(get_logger(), "busy with previous instruction, refused: \"%s\"", instruction.c_str());
+      RCLCPP_WARN(get_logger(), "이전 지시 실행 중 | 새 지시 거부: \"%s\"", instruction.c_str());
       std_msgs::msg::String r;
       json out{{"instruction", instruction}, {"result", "busy"}, {"target_name", ""}};
       if (req_id >= 0) {out["id"] = req_id;}
@@ -483,8 +586,12 @@ private:
       worker_.join();
     }
     cancel_ = false;
-    worker_ = std::thread([this, instruction, req_id, straight_trim_only, place_xy]() {
+    go_ = false;
+    hold_for_go_ = hold;
+    run_req_id_ = req_id;
+    worker_ = std::thread([this, instruction, req_id, straight_trim_only, reposition_ok, place_xy]() {
         run_straight_trim_only_ = straight_trim_only;
+        run_reposition_ok_ = reposition_ok;
         place_base_xy_ = place_xy;
         std::string result;
         if (sensors_on_demand_) {
@@ -499,7 +606,7 @@ private:
           // for bin placement commands, run(instruction) uses place_base_xy_ inside do_place(true) + verification
           result = (place_xy && !is_bin_place_cmd(instruction)) ? do_place(false) : run(instruction);
         } catch (const std::exception & e) {
-          RCLCPP_ERROR(get_logger(), "[ERROR] %s", e.what());
+          RCLCPP_ERROR(get_logger(), "[오류] %s", e.what());
           result = std::string("error: ") + e.what();
         }
         stop_base();
@@ -528,6 +635,8 @@ private:
     pick_requested_ = false;
     place_requested_ = false;
     bin_place_requested_ = false;
+    pick_intent_ = is_pick_cmd(instruction);
+    place_intent_ = is_place_cmd(instruction);
     obj_radius_ = default_radius_m_;
     obj_top_base_ = -1.0;
     obj_x_base_ = -1.0;
@@ -544,9 +653,10 @@ private:
     place_check_ = json::object();
     pick_reject_reason_.clear();
     run_target_name_.clear();
-    RCLCPP_INFO(get_logger(), " ");
-    RCLCPP_INFO(get_logger(), "################ run %s ################", run_id.c_str());
-    RCLCPP_INFO(get_logger(), "instruction: \"%s\"", instruction.c_str());
+    RCLCPP_DEBUG(get_logger(), " ");
+    RCLCPP_DEBUG(get_logger(), "################ run %s ################", run_id.c_str());
+    RCLCPP_DEBUG(get_logger(), "instruction: \"%s\"", instruction.c_str());
+    RCLCPP_INFO(get_logger(), "[시작] 회차=%s | 지시=%s", run_id.c_str(), instruction.c_str());
 
     pick_tm_ = PickTiming{};
     std::vector<StepRecord> step_logs;
@@ -564,10 +674,14 @@ private:
     if (use_pi_cam_for_bins_ && is_bin_place_cmd(instruction)) {
       result = run_bin_place_with_pi_cam(run_id, instruction);
       const double total_cycle_s = secs_since(t0);
-      RCLCPP_INFO(get_logger(), "================ run %s summary ================", run_id.c_str());
-      RCLCPP_INFO(get_logger(), " result        : %s (pi_cam_bin_pipeline)", result.c_str());
-      RCLCPP_INFO(get_logger(), " TOTAL CYCLE   : %.3f s", total_cycle_s);
-      RCLCPP_INFO(get_logger(), "==============================================================");
+      const char * result_label = result == "placed_in_bin_verified" ? "수거함 배치 확인 완료" :
+        result == "placed_in_bin_unverified" ? "배치 미확인" : "배치 작업 종료";
+      RCLCPP_INFO(get_logger(), "[완료] 회차=%s | 결과=%s | 소요=%.2f초",
+        run_id.c_str(), result_label, total_cycle_s);
+      RCLCPP_DEBUG(get_logger(), "================ run %s summary ================", run_id.c_str());
+      RCLCPP_DEBUG(get_logger(), " result        : %s (pi_cam_bin_pipeline)", result.c_str());
+      RCLCPP_DEBUG(get_logger(), " TOTAL CYCLE   : %.3f s", total_cycle_s);
+      RCLCPP_DEBUG(get_logger(), "==============================================================");
       return result;
     }
 
@@ -637,6 +751,14 @@ private:
       }
     }
     const double total_cycle_s = secs_since(t0);
+    const char * result_label = result == "picked" ? "집기 완료" :
+      result == "placed_in_bin" || result == "placed_in_bin_verified" ? "수거함 배치 완료" :
+      result == "placed_in_bin_unverified" ? "배치 미확인" :
+      result == "arrived" ? "목표 도착" : result == "cancelled" ? "중단" :
+      result == "dry_run_single_step" ? "시험 1단계 완료" :
+      result == "pick_missed" ? "집기 실패" : result == "pick_unmeasured" ? "집기 위치 미확인" : "작업 종료";
+    RCLCPP_INFO(get_logger(), "[완료] 회차=%s | 결과=%s | 단계=%zu | 소요=%.2f초",
+      run_id.c_str(), result_label, step_logs.size(), total_cycle_s);
     double sum_wait = 0.0, sum_prep = 0.0, sum_rag_q = 0.0, sum_gpt = 0.0;
     double sum_infer = 0.0, sum_net = 0.0, sum_meas = 0.0, sum_base = 0.0, last_age = 0.0;
     for (const auto & s : step_logs) {
@@ -651,31 +773,31 @@ private:
       sum_base += s.execute_s;
     }
 
-    RCLCPP_INFO(get_logger(), "================ run %s summary ================", run_id.c_str());
-    RCLCPP_INFO(get_logger(), " result        : %s (steps=%d)", result.c_str(), static_cast<int>(step_logs.size()));
+    RCLCPP_DEBUG(get_logger(), "================ run %s summary ================", run_id.c_str());
+    RCLCPP_DEBUG(get_logger(), " result        : %s (steps=%d)", result.c_str(), static_cast<int>(step_logs.size()));
     if (last_range >= 0) {
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(), " last range    : %.3f m (standoff %.3f m, %s)", last_range, run_standoff_,
         standoff_from_instruction_ ? "from instruction" : "default");
     }
-    RCLCPP_INFO(get_logger(), " ---------------- latency & timing breakdown ----------------");
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(get_logger(), " ---------------- latency & timing breakdown ----------------");
+    RCLCPP_DEBUG(
       get_logger(), " [1] 센서/전처리 : frame_wait %.3f s | img_age(Wi-Fi) %.3f s | depth+grid %.3f s | 3D측정 %.3f s",
       sum_wait, last_age, sum_prep, sum_meas);
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(), " [2] RAG / VLM   : rag_search %.4f s (%.2f ms) | GPT왕복 %.3f s (추론 %.3f s + 통신/TTFB %.3f s)",
       sum_rag_q, sum_rag_q * 1000.0, sum_gpt, sum_infer, sum_net);
     if (pick_tm_.attempted) {
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(),
         " [3] 파지/조작   : rag_arc계획 %.4f s (%.2f ms) | 그리퍼열기 %.2f s | 20Hz호접근 %.2f s | 그리퍼닫기 %.2f s | 20Hz인양 %.2f s (파지합계 %.2f s)",
         pick_tm_.rag_plan_s, pick_tm_.rag_plan_s * 1000.0, pick_tm_.gripper_open_s,
         pick_tm_.arm_approach_s, pick_tm_.gripper_close_s, pick_tm_.arm_lift_s, pick_tm_.total_s);
     }
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(), " [4] 베이스/총계 : base_exec %.3f s | TOTAL CYCLE TIME = %.3f s",
       sum_base, total_cycle_s);
-    RCLCPP_INFO(get_logger(), "==============================================================");
+    RCLCPP_DEBUG(get_logger(), "==============================================================");
     return result;
   }
 
@@ -685,7 +807,8 @@ private:
     std::chrono::steady_clock::time_point ready_after)
   {
     const auto t_step = std::chrono::steady_clock::now();
-    RCLCPP_INFO(get_logger(), "---------------- step %d/%d ----------------", rec.step, max_steps_);
+    RCLCPP_DEBUG(get_logger(), "---------------- step %d/%d ----------------", rec.step, max_steps_);
+    RCLCPP_INFO(get_logger(), "[진행] 판단 단계 %d/%d | 새 RGB-D 영상 확인", rec.step, max_steps_);
 
     // 1. input: wait for a frame captured after the last motion
     const auto t_wait0 = std::chrono::steady_clock::now();
@@ -700,21 +823,21 @@ private:
     const cv::Mat depth = decode_depth(*frame);
     const std::string grid = depth_grid_text(depth, frame->camera_info);
     rec.vision_prep_s = secs_since(t_prep0);
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(), "[1/5 INPUT] color %zu B, depth %dx%d (%zu B), wait %.3f s, age %.3f s, prep %.3f s",
       frame->color.data.size(), depth.cols, depth.rows, frame->depth.data.size(),
       rec.frame_wait_s, rec.image_age_s, rec.vision_prep_s);
-    RCLCPP_INFO(get_logger(), "[1/5 INPUT] obstacle depth grid (m, floor removed):\n%s", grid.c_str());
+    RCLCPP_DEBUG(get_logger(), "[1/5 INPUT] obstacle depth grid (m, floor removed):\n%s", grid.c_str());
 
-    // Verify a previously fixed target without GPT (depth, or odometry when too close for depth).
+    // Verify a previously fixed target without GPT (plain go-to only; manipulation intent or active pick/place must run decide_and_execute).
     std::string verify_note;
-    if (has_target_) {
+    if (has_target_ && !pick_intent_ && !place_intent_ && !pick_requested_ && !place_requested_) {
       const TargetMeasure v = project_target(frame->camera_info, depth);
       rec.m = v;
       const double expected = expected_distance();
       const bool close = v.depth_valid ? v.range_m <= run_standoff_ + arrive_tolerance() :
         (v.pixel_valid && expected <= run_standoff_ + arrive_tolerance());
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(), "[VERIFY] stored target -> pixel (%d, %d) %s, depth %s %.3f m, odom %.3f m -> %s",
         v.u_px, v.v_px, v.pixel_valid ? "in view" : "OUT OF VIEW", v.depth_valid ? "ok" : "n/a",
         v.range_m, expected, close ? "AT STANDOFF" : "not there yet");
@@ -764,19 +887,34 @@ private:
       user << "\n" << CuRoboRagDb::formatPromptContext(rag_recs, use_hw_sag_comp_);
       rec.rag_query_s = secs_since(t_rag0);
     }
-    RCLCPP_INFO(get_logger(), "[2/5 GPT REQUEST] model=%s, waiting...", client_->model().c_str());
+    RCLCPP_DEBUG(get_logger(), "[2/5 GPT REQUEST] model=%s, waiting...", client_->model().c_str());
     const auto t_req = std::chrono::steady_clock::now();
     const ChatResult res = chat(system_prompt(), user.str(), jpeg, schema());
     rec.request_s = secs_since(t_req);
     rec.tm = res.timing;
-    RCLCPP_INFO(get_logger(), "[3/5 GPT RESPONSE] request %.3f s", rec.request_s);
+    RCLCPP_DEBUG(get_logger(), "[3/5 GPT RESPONSE] request %.3f s", rec.request_s);
     log_timing(rec.tm);
     const json out = json::parse(res.content);
-    RCLCPP_INFO(get_logger(), "%s", out.dump(2).c_str());
+    RCLCPP_DEBUG(get_logger(), "[모델 원출력] %s", out.dump().c_str());
     std_msgs::msg::String raw;
     raw.data = res.content;
     raw_pub_->publish(raw);
-    save(run_id + "_" + std::to_string(rec.step), jpeg, frame->depth.data, instruction, res.content);
+    save(run_id + "_" + std::to_string(rec.step), jpeg, frame->depth.data, instruction, res.content, user.str());
+    if (hold_for_go_ && rec.step == 1) {
+      const auto t_hold = std::chrono::steady_clock::now();
+      const auto hold_timer = ros_timer();
+      RCLCPP_DEBUG(get_logger(), "[HOLD] GPT answered; waiting for go (request %ld)", static_cast<long>(run_req_id_));
+      while (!go_ && !cancel_ && !hold_timer.expired(hold_timeout_s_)) {
+        std::this_thread::sleep_for(20ms);
+      }
+      hold_for_go_ = false;
+      if (!go_) {
+        RCLCPP_DEBUG(get_logger(), "[HOLD] released without go (%s) after %.2f s", cancel_ ? "cancel" : "timeout",
+          secs_since(t_hold));
+        return "cancelled";
+      }
+      RCLCPP_DEBUG(get_logger(), "[HOLD] go after %.2f s", secs_since(t_hold));
+    }
 
     rec.action = out.at("action");
     if (out.contains("target_name") && out.at("target_name").is_string() &&
@@ -784,6 +922,16 @@ private:
     {
       run_target_name_ = out.at("target_name").get<std::string>();
     }
+    const std::string action_label = rec.action == "pick" ? "집기" :
+      rec.action == "place" || rec.action == "bin_place" ? "놓기" :
+      rec.action == "go_to" || rec.action == "approach" ? "이동" :
+      rec.action == "search" ? "탐색" : rec.action == "stop" ? "정지" : "보류";
+    const std::string target_label = run_target_name_ == "can" ? "캔" :
+      run_target_name_ == "pet" || run_target_name_ == "pet_bottle" || run_target_name_ == "bottle" ? "페트병" :
+      run_target_name_ == "paper" || run_target_name_ == "paper_pack" || run_target_name_ == "carton" ? "종이팩" :
+      run_target_name_.empty() ? "지정 없음" : run_target_name_;
+    RCLCPP_INFO(get_logger(), "[판단] 동작=%s | 대상=%s", action_label.c_str(),
+      target_label.c_str());
     rec.target_u = out.at("target_u");
     rec.target_v = out.at("target_v");
     gpt_posture_ = out.value("posture", "none");
@@ -796,19 +944,22 @@ private:
       out.value("axis_v2", -1.0)};
     apply_requested_standoff(out.at("standoff_m").get<double>(), rec);
 
-    // GPT confirmation at the standoff point
-    if (!verify_note.empty()) {
+    // GPT confirmation at the standoff point (plain go-to only; pick/place must run decide_and_execute so fresh
+    // post-move 3D measurement, size/footprint update, IK reach check, and store_target are never short-circuited)
+    if (!verify_note.empty() && !pick_intent_ && !place_intent_ && !pick_requested_ && !place_requested_ &&
+      rec.action != "pick" && rec.action != "place" && rec.action != "bin_place")
+    {
       const TargetMeasure c = measure(rec.target_u, rec.target_v, frame->camera_info, depth);
-      if ((rec.action == "arrived" || rec.action == "goto_target" || rec.action == "pick") &&
+      if ((rec.action == "arrived" || rec.action == "goto_target") &&
         c.pixel_valid &&
         std::abs(c.bearing_deg) <= turn_only_above_deg_)
       {
         rec.note = "arrived (verified + GPT confirmed)";
-        RCLCPP_INFO(get_logger(), "[4/5 CHECK] ARRIVED: GPT confirms the target in front");
+        RCLCPP_DEBUG(get_logger(), "[동작 확인] ARRIVED: GPT confirms the target in front");
         rec.step_s = secs_since(t_step);
         return "arrived";
       }
-      RCLCPP_WARN(get_logger(), "[4/5 CHECK] GPT does not confirm -> re-localize");
+      RCLCPP_WARN(get_logger(), "[대상 확인] 모델이 도착을 확인하지 못함 | 위치를 다시 확인합니다");
       has_target_ = false;
     }
 
@@ -818,7 +969,7 @@ private:
     rec.execute_s = secs_since(t_exec);
     rec.step_s = secs_since(t_step);
 
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(),
       "[TIMING] wait %.3f | age %.3f | prep %.3f | rag %.2f ms | GPT %.3f s (추론 %.3f + 통신/TTFB %.3f + 인코딩 %.3f) | 3D %.2f ms | exec %.3f | step %.3f s",
       rec.frame_wait_s, rec.image_age_s, rec.vision_prep_s, rec.rag_query_s * 1000.0,
@@ -840,6 +991,14 @@ private:
     return outcome;
   }
 
+  struct OdomPose
+  {
+    bool ok{false};
+    double x{0.0};
+    double y{0.0};
+    double yaw{0.0};
+  };
+
   std::string decide_and_execute(
     const json & out, const sensor_msgs::msg::CameraInfo & info, const cv::Mat & depth,
     StepRecord & rec)
@@ -848,7 +1007,7 @@ private:
 
     if (action == "pick" && !pick_requested_) {
       pick_requested_ = true;
-      RCLCPP_INFO(get_logger(), "[PICK] requested: approach to the grasp position, then pick");
+      RCLCPP_DEBUG(get_logger(), "[집기] requested: approach to the grasp position, then pick");
     }
     if ((action == "place" || action == "bin_place") && !place_requested_) {
       place_requested_ = true;
@@ -861,8 +1020,8 @@ private:
         rec.note = "immediate graceful place in front";
         return "arrived";
       }
-      RCLCPP_INFO(
-        get_logger(), "[PLACE] requested (%s): approach target then execute graceful 20Hz place arc",
+      RCLCPP_DEBUG(
+        get_logger(), "[배치] requested (%s): approach target then execute graceful 20Hz place arc",
         bin_place_requested_ ? "over 25mm sorting-bin lip" : "gentle floor set-down");
     }
     if (action == "goto_target" || action == "arrived" || action == "pick" || action == "place" || action == "bin_place") {
@@ -872,21 +1031,30 @@ private:
       if (!rec.m.pixel_valid) {
         rec.measure_3d_s = secs_since(t_meas0);
         rec.note = "target pixel missing";
-        RCLCPP_WARN(get_logger(), "[4/5 CHECK] REJECT %s: target pixel missing", action.c_str());
+        RCLCPP_WARN(get_logger(), "[명령 거부] %s | 대상 위치를 찾지 못했습니다", action.c_str());
         return "continue";
       }
       if (pick_requested_ && wrist_camera_mode_) {
         apply_gpt_hybrid_ray_plane(rec.target_u, rec.target_v, info, depth, rec.m);
       }
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(), "[4/5 MEASURE] pixel (%d, %d) -> depth %s%s, range %.3f m, bearing %+.1f deg",
         rec.m.u_px, rec.m.v_px, rec.m.depth_valid ? "ok" : "MISSING",
         gpt_used_ray_plane_ ? " (3D wrist-TF ray-plane)" : "", rec.m.range_m,
         rec.m.bearing_deg);
 
-      // pick: size the object (and the stop distance) before deciding whether we are there
-      if (pick_requested_ && rec.m.depth_valid && !has_target_ &&
-        !update_pick_size(rec, info, depth))
+      const OdomPose odom_snap = read_fresh_odom();
+      if (!dry_run_ && !odom_snap.ok) {
+        rec.measure_3d_s = secs_since(t_meas0);
+        rec.note = "odometry stale; motion held";
+        RCLCPP_WARN(get_logger(), "[명령 보류] %s | 위치 정보가 오래되어 실행할 수 없습니다",
+          action.c_str());
+        return pick_requested_ ? "pick_unmeasured" : "blocked";
+      }
+
+      // pick: always re-size the object from the fresh post-move depth frame using the SAME single odom snapshot
+      if (pick_requested_ && rec.m.depth_valid &&
+        !update_pick_size(rec, info, depth, odom_snap))
       {
         rec.measure_3d_s = secs_since(t_meas0);
         return "pick_unmeasured";
@@ -895,29 +1063,12 @@ private:
 
       const bool aligned = std::abs(rec.m.bearing_deg) <= arrive_angle_deg_;
       const bool close = rec.m.depth_valid && rec.m.range_m <= run_standoff_ + arrive_tolerance();
-      // If pick_mode is curobo_rag_arc and the measured object axis is already inside the 360-deg omnidirectional
-      // 20Hz cuRobo grasp ring around `joint1 = (joint1_x_m_, 0.0)` (`yaw_j1 in [-172, +172] deg`):
-      //   - Standing PET bottles / tall cans (`obj_h >= 0.068 m`): close deep-wrap ring `r_j1 in [0.235, 0.292] m`
-      //     (equivalent to `x in [0.155, 0.212] m` at 0 deg, generalized to all reachable `joint1` angles!).
-      //   - Lying / crushed items (`obj_h < 0.068 m`): omnidirectional ring `r_j1 in [0.208, 0.352] m` outside
-      //     the Waffle Pi chassis & wheel collision footprint.
       if (pick_requested_ && pick_mode_ == "curobo_rag_arc" && rec.m.depth_valid) {
-        const double obj_h_est = (obj_top_base_ > 0 ? obj_top_base_ : 0.05) - floor_z_base_m_;
-        const bool is_upright = effective_is_upright(obj_h_est);
-        const double rjx0 = rec.m.base_x_m - joint1_x_m_;
-        const double rjy0 = rec.m.base_y_m;
-        const double rjn0 = std::max(1e-4, std::hypot(rjx0, rjy0));
-        const double ax_surf_plus_r = rec.m.base_x_m + obj_radius_ * (rjx0 / rjn0);
-        const double ay_surf_plus_r = rec.m.base_y_m + obj_radius_ * (rjy0 / rjn0);
-        const bool top_axis = is_upright && obj_top_ok_;
-        const double ax_est = top_axis ? obj_top_x_base_ :
-          (wrist_camera_mode_ && (std::abs(obj_x_base_) + std::abs(obj_y_base_) > 0.05)) ?
-          (is_upright ? ax_surf_plus_r : obj_x_base_) :
-          ax_surf_plus_r;
-        const double ay_est = top_axis ? obj_top_y_base_ :
-          (wrist_camera_mode_ && !is_upright && (std::abs(obj_x_base_) + std::abs(obj_y_base_) > 0.05)) ?
-          obj_y_base_ :
-          ay_surf_plus_r;
+        // Anchor target_x_/target_y_ to this exact `odom_snap` so pre-IK and do_pick() evaluate the identical point!
+        store_target_at(rec.m, info, odom_snap);
+        const auto gp = resolve_pick_grasp_base(odom_snap.x, odom_snap.y, odom_snap.yaw, false);
+        const double ax_est = gp.ax, ay_est = gp.ay, gz = gp.gz;
+        const bool is_upright = gp.is_upright;
         const double r_j1 = std::hypot(ax_est - joint1_x_m_, ay_est);
         const double yaw_j1_deg = std::atan2(ay_est, ax_est - joint1_x_m_) * 180.0 / M_PI;
         const bool in_chassis =
@@ -926,27 +1077,15 @@ private:
         const double r_lo = is_upright ? 0.235 : 0.208;
         const double r_hi = is_upright ? 0.292 : 0.352;
         bool reach = !in_chassis && std::abs(yaw_j1_deg) <= 172.0 && r_j1 >= r_lo && r_j1 <= r_hi;
+        std::string ik_reject_why = in_chassis ? "target_inside_chassis_footprint" : "target_outside_reach_ring";
         if (ik_first_ && rag_db_ && !in_chassis) {
-          // the arm decides, not the base: the same RAG arc plan the pick will run (joint1 to any side) from this
-          // base pose. A plan -> pick from here; none -> the base approaches as before.
-          const double top = obj_top_base_ > 0 ? obj_top_base_ : 0.075;
-          const double h = top - floor_z_base_m_;
-          const double gz = is_upright ? std::clamp(floor_z_base_m_ + 0.48 * h, 0.050, 0.076) :
-            std::clamp(floor_z_base_m_ + 0.52 * h, 0.004, 0.045);
           const auto q0 = current_arm_q();
           const std::string ws = detect_nearby_wall_side(ax_est, ay_est, q0);
-          const double min_pitch = is_upright ? 0.0 : lying_min_grasp_pitch_deg_;
-          const double sag_k = is_upright ? 1.0 : lying_sag_scale_;
-          auto plan = rag_db_->planSmoothArcFromRag({ax_est, ay_est, gz}, use_hw_sag_comp_, "", q0, ws, min_pitch, sag_k);
-          if (!plan.success && !ws.empty()) {
-            plan = rag_db_->planSmoothArcFromRag({ax_est, ay_est, gz}, use_hw_sag_comp_, "", q0, "", min_pitch, sag_k);
-          }
-          if (!plan.success && min_pitch > 0.0) {
-            plan = rag_db_->planSmoothArcFromRag({ax_est, ay_est, gz}, use_hw_sag_comp_, "", q0, "", 0.0, sag_k);
-          }
+          const auto plan = plan_pick_rag_arc(ax_est, ay_est, gz, is_upright, q0, ws, false, nullptr);
           reach = plan.success;
-          RCLCPP_INFO(
-            get_logger(), "[4/5 CHECK] IK from here: grasp (%.3f, %+.3f, %.3f) m, r_j1 %.3f m, joint1 %+.1f deg -> %s",
+          if (!reach) {ik_reject_why = plan.reject_reason;}
+          RCLCPP_DEBUG(
+            get_logger(), "[동작 확인] IK from here: grasp (%.3f, %+.3f, %.3f) m, r_j1 %.3f m, joint1 %+.1f deg -> %s",
             ax_est, ay_est, gz, r_j1, yaw_j1_deg,
             reach ? "plan found, base stays" : ("no plan (" + plan.reject_reason + "), base moves").c_str());
         }
@@ -954,66 +1093,84 @@ private:
           rec.note = ik_first_ && rag_db_ ? "arrived (arm IK plan from here)" : is_upright ?
             "arrived (360-deg close upright deep-wrap ring)" :
             "arrived (already inside 360-deg cuRobo RAG reach)";
-          RCLCPP_INFO(
+          RCLCPP_DEBUG(
             get_logger(),
-            "[4/5 CHECK] ARRIVED IN 360-DEG %s RING: axis ~(%.3f, %+.3f) m (r_j1=%.3f m, yaw_j1=%+.1f deg)",
+            "[동작 확인] ARRIVED IN 360-DEG %s RING: axis ~(%.3f, %+.3f) m (r_j1=%.3f m, yaw_j1=%+.1f deg)",
             is_upright ? "UPRIGHT WRAP" : "CUROBO REACH", ax_est, ay_est, r_j1, yaw_j1_deg);
-          if (!has_target_) {store_target(rec.m, info);}
+          return "arrived";
+        }
+        // IK/reach rejected this base pose: NEVER let generic close&&aligned below approve it!
+        // If too far (`r_j1 > r_hi`) while `range_m` is near `run_standoff_`, tighten `run_standoff_` so `approach()`
+        // actually advances into the `[0.265..0.295] m` IK sweet spot; if already dead-ahead & too close to advance,
+        // terminate cleanly with `pick_out_of_reach` so `mission_node` repositions instead of zero-motion looping.
+        // lying item rejected beyond 0.305 m: pull in too, so the base advances to where >= 35 deg arcs exist for every
+        // yaw (RAG v7 sweep: all yaws to 0.33 m, 0.35 m none) instead of answering pick_out_of_reach from the same spot
+        if (r_j1 > r_hi || (!is_upright && r_j1 > 0.305)) {
+          const double want_r = is_upright ? 0.265 : 0.295;
+          const double pull_in = std::max(0.035, r_j1 - want_r);
+          run_standoff_ = std::max(standoff_min_m_, std::min(run_standoff_, rec.m.range_m - pull_in));
+        }
+        if (std::abs(rec.m.bearing_deg) <= arrive_angle_deg_ && rec.m.range_m <= run_standoff_ + 0.008) {
+          pick_reject_reason_ = ik_reject_why;
+          rec.note = "IK rejected at standoff (" + ik_reject_why + ") and forward approach cannot improve";
+          RCLCPP_WARN(get_logger(), "[집기 보류] 도달 범위 밖 | %s", rec.note.c_str());
+          return "pick_out_of_reach";
+        }
+      }
+      if (!pick_requested_ || pick_mode_ != "curobo_rag_arc") {
+        if (close && aligned) {
+          rec.note = "arrived (depth)";
+          RCLCPP_DEBUG(get_logger(), "[동작 확인] ARRIVED: within %.2f m and %.0f deg",
+            run_standoff_ + arrive_tolerance(), arrive_angle_deg_);
+          if (pick_requested_) {store_target_at(rec.m, info, odom_snap);}
+          return "arrived";
+        }
+        if (action == "arrived" && close) {
+          rec.note = "arrived (model + depth)";
+          RCLCPP_DEBUG(get_logger(), "[동작 확인] ARRIVED: model says arrived, depth agrees");
+          if (pick_requested_) {store_target_at(rec.m, info, odom_snap);}
           return "arrived";
         }
       }
-      if (close && aligned) {
-        rec.note = "arrived (depth)";
-        RCLCPP_INFO(get_logger(), "[4/5 CHECK] ARRIVED: within %.2f m and %.0f deg",
-          run_standoff_ + arrive_tolerance(), arrive_angle_deg_);
-        if (pick_requested_ && !has_target_) {store_target(rec.m, info);}  // already in front
-        return "arrived";
-      }
-      if (action == "arrived" && close) {
-        rec.note = "arrived (model + depth)";
-        RCLCPP_INFO(get_logger(), "[4/5 CHECK] ARRIVED: model says arrived, depth agrees");
-        if (pick_requested_ && !has_target_) {store_target(rec.m, info);}
-        return "arrived";
-      }
       if (action == "arrived") {
-        RCLCPP_WARN(get_logger(), "[4/5 CHECK] model says arrived but depth disagrees -> keep going");
+        RCLCPP_WARN(get_logger(), "[도착 확인] 거리 센서와 판단이 달라 이동을 계속합니다");
       }
       if (!enable_base_) {
         rec.note = "base disabled";
-        RCLCPP_WARN(get_logger(), "[4/5 CHECK] REJECT: base disabled");
+        RCLCPP_WARN(get_logger(), "[명령 거부] 베이스 이동이 비활성화되어 있습니다");
         return "rejected";
       }
       if (!rec.m.depth_valid) {
         // No depth at the target pixel: just face it and look again.
         rec.cmd_turn_deg = std::clamp(rec.m.bearing_deg, -max_angle_deg_, max_angle_deg_);
         rec.note = "no depth at target, turn only";
-        RCLCPP_WARN(get_logger(), "[4/5 CHECK] no depth at target -> turn %+.1f deg only", rec.cmd_turn_deg);
+        RCLCPP_WARN(get_logger(), "[거리 미확인] 전진 없이 방향만 %+.1f도 조정합니다", rec.cmd_turn_deg);
         execute_base(rec.cmd_turn_deg, 0.0);
         return "continue";
       }
-      return approach(rec, info, depth);
+      return approach(rec, info, depth, odom_snap);
     }
 
     if (action == "search") {
       if (!enable_base_) {
-        RCLCPP_WARN(get_logger(), "[4/5 CHECK] REJECT: base disabled");
+        RCLCPP_WARN(get_logger(), "[명령 거부] 베이스 이동이 비활성화되어 있습니다");
         return "rejected";
       }
       const double a = out.at("angle_deg").get<double>();
       const double turn = (a < 0 ? -1.0 : 1.0) * search_angle_deg_;
       rec.cmd_turn_deg = turn;
-      RCLCPP_INFO(get_logger(), "[4/5 CHECK] ACCEPT search: turn %+.1f deg", turn);
+      RCLCPP_DEBUG(get_logger(), "[동작 확인] ACCEPT search: turn %+.1f deg", turn);
       execute_base(turn, 0.0);
       return "continue";
     }
 
     if (action == "not_found") {
-      RCLCPP_WARN(get_logger(), "[4/5 CHECK] model gave up: target not found");
+      RCLCPP_WARN(get_logger(), "[탐색 종료] 대상을 찾지 못했습니다");
       return "not_found";
     }
     if (action == "hold") {
       rec.note = "HOLD: ambiguous (>=2 candidates) or absent target -> motion blocked";
-      RCLCPP_WARN(get_logger(), "[4/5 CHECK] HOLD requested by VLM (ambiguous/absent) -> blocking motion");
+      RCLCPP_WARN(get_logger(), "[동작 보류] 대상이 모호하거나 보이지 않아 이동을 차단합니다");
       stop_base();
       return "hold_blocked";
     }
@@ -1044,10 +1201,10 @@ private:
       std::string joined;
       for (const auto & r : reasons) {joined += (joined.empty() ? "" : "; ") + r;}
       rec.note = joined;
-      RCLCPP_WARN(get_logger(), "[4/5 CHECK] REJECT %s (%s)", action.c_str(), joined.c_str());
+      RCLCPP_WARN(get_logger(), "[명령 거부] 동작=%s | 사유=%s", action.c_str(), joined.c_str());
       return "rejected";
     }
-    RCLCPP_INFO(get_logger(), "[4/5 CHECK] ACCEPT %s", action.c_str());
+    RCLCPP_DEBUG(get_logger(), "[동작 확인] ACCEPT %s", action.c_str());
     if (action == "move") {
       rec.cmd_turn_deg = angle;
       rec.cmd_forward_m = distance;
@@ -1062,20 +1219,19 @@ private:
       execute_gripper(gripper == "open");
       return "done";
     }
-    RCLCPP_INFO(get_logger(), "[5/5 EXECUTE] stop");
+    RCLCPP_DEBUG(get_logger(), "[동작 실행] stop");
     return "stopped";
   }
 
   // ------------------------------------------------------------------ approach (robot side)
   // Fix the measured target in the odom frame and let the robot drive to it. Only depth is used
   // while driving (obstacle watch); GPT is not called until the robot stops.
-  std::string approach(StepRecord & rec, const sensor_msgs::msg::CameraInfo & info, const cv::Mat & depth)
+  std::string approach(
+    StepRecord & rec, const sensor_msgs::msg::CameraInfo & info, const cv::Mat & depth,
+    const OdomPose & odom_snap)
   {
-    // the first measurement of a pick was taken before the arrival check; re-measure on later steps
-    if (pick_requested_ && has_target_ && !update_pick_size(rec, info, depth)) {
-      return "pick_unmeasured";
-    }
-    store_target(rec.m, info);
+    // Object size was already measured from this frame in decide_and_execute() using the same single `odom_snap`.
+    store_target_at(rec.m, info, odom_snap);
 
     const double clearance = center_clearance(depth, info);
     if (std::abs(rec.m.bearing_deg) <= turn_only_above_deg_ && clearance > 0 &&
@@ -1083,17 +1239,17 @@ private:
     {
       rec.note = "blocked: obstacle between robot and target";
       RCLCPP_WARN(
-        get_logger(), "[4/5 CHECK] BLOCKED: obstacle at %.2f m before the target at %.2f m", clearance,
+        get_logger(), "[장애물 감지] 장애물=%.2fm | 대상=%.2fm", clearance,
         rec.m.range_m);
       return "blocked";
     }
     rec.cmd_turn_deg = rec.m.bearing_deg;
     rec.cmd_forward_m = std::max(0.0, rec.m.range_m - run_standoff_);
-    RCLCPP_INFO(
-      get_logger(), "[4/5 CHECK] ACCEPT approach: target fixed at odom (%.3f, %.3f), %.3f m away, "
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 확인] ACCEPT approach: target fixed at odom (%.3f, %.3f), %.3f m away, "
       "stop at %.2f m", target_x_, target_y_, rec.m.range_m, run_standoff_);
     if (dry_run_) {
-      RCLCPP_INFO(get_logger(), "[5/5 EXECUTE] dry_run -> would approach to %.2f m", run_standoff_);
+      RCLCPP_DEBUG(get_logger(), "[동작 실행] dry_run -> would approach to %.2f m", run_standoff_);
       return "dry_run";
     }
     // If the arm was turned sideways (`|joint1| > 9 deg`, e.g. after a side-reach arrival), center it to `pose_look`
@@ -1105,7 +1261,7 @@ private:
         smooth_align_arm_to(FactrioKinematics::kPoseLookRad, 2.20, "center arm before base approach");
       }
     }
-    if (!approach_client_->wait_for_action_server(800ms)) {
+    if (!approach_client_->wait_for_action_server(2000ms)) {
       // Seamless local closed-loop fallback on /odom + /cmd_vel when approach_controller_node is not running
       const bool turn_only = std::abs(rec.m.bearing_deg) > turn_only_above_deg_;
       const double step_turn = std::clamp(rec.m.bearing_deg, -max_angle_deg_, max_angle_deg_);
@@ -1113,9 +1269,9 @@ private:
       rec.cmd_turn_deg = step_turn;
       rec.cmd_forward_m = step_fwd;
       rec.note += (rec.note.empty() ? "" : "; ") + std::string("direct /cmd_vel+/odom fallback");
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(),
-        "[5/5 EXECUTE] %s not running -> direct closed-loop base fallback (turn %+.1f deg, drive %.3f m)",
+        "[동작 실행] %s not running -> direct closed-loop base fallback (turn %+.1f deg, drive %.3f m)",
         approach_action_.c_str(), step_turn, step_fwd);
       execute_base(step_turn, step_fwd);
       return "continue";
@@ -1134,7 +1290,7 @@ private:
     }
     auto gh = gh_future.get();
     auto result_future = approach_client_->async_get_result(gh);
-    RCLCPP_INFO(get_logger(), "[5/5 EXECUTE] approaching on robot (depth-only obstacle watch)...");
+    RCLCPP_DEBUG(get_logger(), "[동작 실행] approaching on robot (depth-only obstacle watch)...");
 
     const auto approach_timer = ros_timer();
     std::chrono::steady_clock::time_point last_check{};
@@ -1160,7 +1316,7 @@ private:
           if (c > 0 && c < expected - obstacle_margin_m_ && c < min_clearance_m_) {
             ++obstacle_streak;
             RCLCPP_WARN(
-              get_logger(), "[WATCH] obstacle %.3f m (%d px in corridor), target expected %.3f m, "
+              get_logger(), "[주행 감시] 통로 장애물=%.3fm (%d픽셀) | 대상 예상 거리=%.3fm | "
               "streak %d/%d", c, n_px, expected, obstacle_streak, obstacle_frames_);
             if (obstacle_streak >= obstacle_frames_) {
               stop_reason = "obstacle at " + std::to_string(c).substr(0, 4) + " m";
@@ -1175,7 +1331,7 @@ private:
         }
       }
       if (!stop_reason.empty()) {
-        RCLCPP_WARN(get_logger(), "[5/5 EXECUTE] cancel approach: %s", stop_reason.c_str());
+        RCLCPP_WARN(get_logger(), "[이동 중단] 접근 취소 | 사유=%s", stop_reason.c_str());
         approach_client_->async_cancel_goal(gh);
         result_future.wait_for(3s);
         break;
@@ -1193,8 +1349,8 @@ private:
     }
     const auto wrapped = result_future.get();
     const auto & r = wrapped.result;
-    RCLCPP_INFO(
-      get_logger(), "[5/5 EXECUTE] robot: %s, %s, camera->target %.3f m (odom), %.2f s",
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] robot: %s, %s, camera->target %.3f m (odom), %.2f s",
       r->success ? "SUCCEEDED" : "FAILED", r->message.c_str(), r->final_distance_m, r->elapsed_s);
     if (!r->success) {
       rec.note = "approach failed: " + r->message;
@@ -1215,10 +1371,10 @@ private:
     rec.note += (rec.note.empty() ? "" : "; ") + std::string("standoff from instruction");
     if (clamped != requested) {
       RCLCPP_WARN(
-        get_logger(), "[STANDOFF] instruction asks %.3f m -> clamped to %.3f m [%.2f, %.2f]",
+        get_logger(), "[정지 거리] instruction asks %.3f m -> clamped to %.3f m [%.2f, %.2f]",
         requested, clamped, standoff_min_m_, standoff_max_m_);
     } else {
-      RCLCPP_INFO(get_logger(), "[STANDOFF] from instruction: %.3f m", clamped);
+      RCLCPP_DEBUG(get_logger(), "[정지 거리] from instruction: %.3f m", clamped);
     }
   }
 
@@ -1234,18 +1390,33 @@ private:
     return (arm_seen_mask_ == 0xF) ? arm_q_ : FactrioKinematics::kPoseLookRad;
   }
 
-  // Fix the measured target point (object surface) in the odom frame.
-  void store_target(const TargetMeasure & m, const sensor_msgs::msg::CameraInfo & info)
+  OdomPose read_fresh_odom()
   {
-    double ox, oy, oyaw;
-    if (!odom_fresh(ox, oy, oyaw)) {
+    OdomPose p;
+    p.ok = odom_fresh(p.x, p.y, p.yaw);
+    if (!p.ok) {p.x = 0.0; p.y = 0.0; p.yaw = 0.0;}
+    return p;
+  }
+
+  // Fix the measured target point (object surface) in the odom frame using a single verified OdomPose snapshot.
+  void store_target_at(
+    const TargetMeasure & m, const sensor_msgs::msg::CameraInfo & info, const OdomPose & odom_snap)
+  {
+    if (!odom_snap.ok && !dry_run_) {
       throw std::runtime_error("odometry is stale; cannot fix the target in the odom frame");
     }
+    const double ox = odom_snap.x, oy = odom_snap.y, oyaw = odom_snap.yaw;
     double fwd = 0.0;
     double left = 0.0;
     if (wrist_camera_mode_) {
-      fwd = (pick_requested_ && obj_x_base_ > 0.05) ? obj_x_base_ : m.base_x_m;
-      left = pick_requested_ ? obj_y_base_ : m.base_y_m;
+      const double obj_h_est = (obj_top_base_ > 0 ? obj_top_base_ : 0.05) - floor_z_base_m_;
+      const bool is_upright = pick_requested_ && effective_is_upright(obj_h_est);
+      const bool has_blob_ctr = pick_requested_ && (std::abs(obj_x_base_) + std::abs(obj_y_base_) > 0.05);
+      // For upright items, resolve_pick_grasp_base() shifts radially outward from the measured front skin `m.base_{x,y}_m`
+      // (and overrides with `obj_top_odom_` when the top face is visible); lying items store the 3D blob centroid
+      // across all 360-deg turret angles (including side reach where `obj_x_base_ < 0`).
+      fwd = (has_blob_ctr && !is_upright) ? obj_x_base_ : m.base_x_m;
+      left = (has_blob_ctr && !is_upright) ? obj_y_base_ : m.base_y_m;
       target_z_base_ = m.base_z_m;
     } else {
       const double fx = info.k[0], cx = info.k[2], fy = info.k[4], cy = info.k[5];
@@ -1257,6 +1428,11 @@ private:
     target_x_ = ox + std::cos(oyaw) * fwd - std::sin(oyaw) * left;
     target_y_ = oy + std::sin(oyaw) * fwd + std::cos(oyaw) * left;
     has_target_ = true;
+  }
+
+  void store_target(const TargetMeasure & m, const sensor_msgs::msg::CameraInfo & info)
+  {
+    store_target_at(m, info, read_fresh_odom());
   }
 
   // Physical cross-section priors [m]: {width_m, lying_axis_h_m, lying_top_h_m}
@@ -1404,13 +1580,12 @@ private:
   void update_gpt_3d_axis_and_center(
     const TargetMeasure & m, double local_floor_z,
     const sensor_msgs::msg::CameraInfo & info, const cv::Mat & depth,
-    const std::array<double, 4> & q_arm)
+    const std::array<double, 4> & q_arm, const OdomPose & odom_snap)
   {
     gpt_axis_odom_ok_ = false;
     gpt_center_odom_ok_ = false;
-    if (!wrist_camera_mode_ || gpt_posture_ == "upright") {return;}
-    double ox = 0.0, oy = 0.0, oyaw = 0.0;
-    if (!odom_fresh(ox, oy, oyaw)) {return;}
+    if (!wrist_camera_mode_ || gpt_posture_ == "upright" || (!odom_snap.ok && !dry_run_)) {return;}
+    const double ox = odom_snap.x, oy = odom_snap.y, oyaw = odom_snap.yaw;
     const auto prior = width_class_prior_m(gpt_width_class_);
     const double plane_z = local_floor_z + prior[1];
     const double u_t = (static_cast<double>(m.u_px) + 0.5) / static_cast<double>(depth.cols);
@@ -1456,11 +1631,13 @@ private:
 
   // Measure the object to pick and set the stop distance so its axis lands at grasp_x_m.
   // False = hold the pick (the pixel is not on a floor-standing object).
-  bool update_pick_size(StepRecord & rec, const sensor_msgs::msg::CameraInfo & info, const cv::Mat & depth)
+  bool update_pick_size(
+    StepRecord & rec, const sensor_msgs::msg::CameraInfo & info, const cv::Mat & depth,
+    const OdomPose & odom_snap)
   {
-    if (!measure_object_size(rec.m, info, depth)) {
+    if (!measure_object_size(rec.m, info, depth, odom_snap)) {
       rec.note = "pick held: target pixel is not on a floor-standing object";
-      RCLCPP_WARN(get_logger(), "[4/5 CHECK] HOLD pick: object size not measurable at the target pixel");
+      RCLCPP_WARN(get_logger(), "[집기 보류] 대상 크기를 측정하지 못했습니다");
       return false;
     }
     const double cam_off = wrist_camera_mode_ ? 0.0 : camera_offset_m_;
@@ -1468,9 +1645,9 @@ private:
     const bool is_upright = effective_is_upright(obj_h);
     const double target_grasp_x = is_upright ? grasp_x_upright_m_ : grasp_x_m_;
     run_standoff_ = std::max(standoff_min_m_, target_grasp_x - cam_off - obj_radius_);
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(),
-      "[PICK] %s object radius %.3f m, top %.3f m (h=%.3f m) -> target_x %.3f m, approach standoff %.3f m",
+      "[집기] %s object radius %.3f m, top %.3f m (h=%.3f m) -> target_x %.3f m, approach standoff %.3f m",
       is_upright ? "UPRIGHT" : "LYING/CRUSHED",
       obj_radius_, obj_top_base_, obj_h, target_grasp_x, run_standoff_);
     return true;
@@ -1478,8 +1655,12 @@ private:
 
   // Object width (-> radius) and top height from the depth image at the target pixel.
   bool measure_object_size(
-    const TargetMeasure & m, const sensor_msgs::msg::CameraInfo & info, const cv::Mat & depth)
+    const TargetMeasure & m, const sensor_msgs::msg::CameraInfo & info, const cv::Mat & depth,
+    const OdomPose & odom_snap)
   {
+    obj_top_ok_ = false;
+    obj_top_pts_odom_.clear();
+    obj_top_cut_ = false;
     if (!m.depth_valid) {return true;}
     constexpr int step_mm = 14;             // max depth jump between neighbouring object pixels
     constexpr int span_mm = 95;             // max depth spread from the target (object size bound)
@@ -1504,18 +1685,17 @@ private:
     // Estimate local floor Z right around `(m.base_x_m, m.base_y_m)` to cancel 1-2 deg wrist servo sag bias!
     const double local_floor_z = estimate_local_floor_z(
       m.u_px, m.v_px, m.base_x_m, m.base_y_m, true, info, depth, q_arm);
-    update_gpt_3d_axis_and_center(m, local_floor_z, info, depth, q_arm);
+    update_gpt_3d_axis_and_center(m, local_floor_z, info, depth, q_arm, odom_snap);
     const auto prior = width_class_prior_m(gpt_width_class_);
 
     auto apply_transparent_fallback = [&]() -> bool {
         if (!wrist_camera_mode_ || (!gpt_used_ray_plane_ && !is_transparent_like() && gpt_posture_ == "none")) {
           return false;
         }
-        double ox = 0.0, oy = 0.0, oyaw = 0.0;
-        if (gpt_center_odom_ok_ && odom_fresh(ox, oy, oyaw)) {
-          const double dx = gpt_center_odom_x_ - ox, dy = gpt_center_odom_y_ - oy;
-          obj_x_base_ = std::cos(oyaw) * dx + std::sin(oyaw) * dy;
-          obj_y_base_ = -std::sin(oyaw) * dx + std::cos(oyaw) * dy;
+        if (gpt_center_odom_ok_ && (odom_snap.ok || dry_run_)) {
+          const double dx = gpt_center_odom_x_ - odom_snap.x, dy = gpt_center_odom_y_ - odom_snap.y;
+          obj_x_base_ = std::cos(odom_snap.yaw) * dx + std::sin(odom_snap.yaw) * dy;
+          obj_y_base_ = -std::sin(odom_snap.yaw) * dx + std::cos(odom_snap.yaw) * dy;
         } else {
           obj_x_base_ = m.base_x_m;
           obj_y_base_ = m.base_y_m;
@@ -1525,9 +1705,9 @@ private:
         obj_top_ok_ = false;
         obj_pts_odom_.clear();
         obj_x_cam_ = camera_y_m_ - obj_y_base_;
-        RCLCPP_INFO(
+        RCLCPP_DEBUG(
           get_logger(),
-          "[PICK] hybrid 3D (GPT RGB %s/%s + wrist-TF ray-plane): centre (%.3f, %+.3f) m, radius %.3f m, top %.3f m",
+          "[집기] hybrid 3D (GPT RGB %s/%s + wrist-TF ray-plane): centre (%.3f, %+.3f) m, radius %.3f m, top %.3f m",
           gpt_posture_.c_str(), gpt_width_class_.c_str(), obj_x_base_, obj_y_base_, obj_radius_, obj_top_base_);
         return true;
       };
@@ -1535,11 +1715,21 @@ private:
     auto height_above_floor = [&](const std::array<double, 3> & pb) {
         return pb[2] - local_floor_z;
       };
+    // an item touching a wall grew into it (Isaac 12-10: a lying carton measured 9..165 mm tall -> "upright"):
+    // drop points on the wall face (wall line from wall-height points, wall_grasp.hpp)
+    // window 0.35 m: on the first look the target pixel can land on the wall itself (Isaac 12-10, 0.369 m estimate
+    // -> base crept to r_j1 0.225 m)
+    const WallLine meas_wall = wall_face_exclude_ ? fit_wall_near(m.base_x_m, m.base_y_m, q_arm, 0.35) : WallLine{};
+    int wall_px = 0;
     auto usable = [&](int x, int y, int & d) {
         d = depth.at<uint16_t>(y, x);
         if (d == 0 || std::abs(d - z_mm) >= span_mm) {return false;}
         const auto pb = point_base(x, y, d);
         if (std::hypot(pb[0] - m.base_x_m, pb[1] - m.base_y_m) > max_xy_radius_m) {return false;}
+        if (meas_wall.ok && meas_wall.dist(pb[0], pb[1]) < 0.006) {
+          ++wall_px;
+          return false;
+        }
         return height_above_floor(pb) > floor_h;
       };
 
@@ -1555,9 +1745,13 @@ private:
         }
       }
     }
+    if (meas_wall.ok) {
+      RCLCPP_DEBUG(get_logger(), "[PICK/WALL] wall %.0f mm from the target: its face is excluded from the object",
+        1000.0 * meas_wall.dist(m.base_x_m, m.base_y_m));
+    }
     if (stack.empty()) {
       if (apply_transparent_fallback()) {return true;}
-      RCLCPP_WARN(get_logger(), "[PICK] depth size: no object pixels at the target (floor only?)");
+      RCLCPP_WARN(get_logger(), "[집기 보류] 대상 위치에서 물체 픽셀을 찾지 못했습니다");
       return false;
     }
 
@@ -1628,40 +1822,40 @@ private:
     }
     {
       // footprint in odom: the base may still move before do_pick() checks the jaw orientation
-      double ox, oy, oyaw;
       obj_pts_odom_.clear();
-      if (pts_xy_b.size() >= 8 && odom_fresh(ox, oy, oyaw)) {
-        const double c = std::cos(oyaw), sn = std::sin(oyaw);
+      if (pts_xy_b.size() >= 8 && (odom_snap.ok || dry_run_)) {
+        const double c = std::cos(odom_snap.yaw), sn = std::sin(odom_snap.yaw);
         obj_pts_odom_.reserve(pts_xy_b.size());
-        for (const auto & q : pts_xy_b) {obj_pts_odom_.push_back({ox + c * q[0] - sn * q[1], oy + sn * q[0] + c * q[1]});}
+        for (const auto & q : pts_xy_b) {
+          obj_pts_odom_.push_back({odom_snap.x + c * q[0] - sn * q[1], odom_snap.y + sn * q[0] + c * q[1]});
+        }
       }
     }
     const bool cut_bottom = bottom_row >= depth.rows - 2;
-    RCLCPP_INFO(
-      get_logger(), "[PICK] depth size: %zu px, span_y %.3f m (PCA %.3fx%.3f m), height %.3f..%.3f m above floor "
+    RCLCPP_DEBUG(
+      get_logger(), "[집기] depth size: %zu px, span_y %.3f m (PCA %.3fx%.3f m), height %.3f..%.3f m above floor "
       "(rows %d..%d%s)", n, width, major_len, minor_wid, h_min, h_max, top_row, bottom_row,
       cut_bottom ? ", bottom cut off" : "");
     if (h_min > stands_h && !cut_bottom) {
       if (apply_transparent_fallback()) {return true;}
       RCLCPP_WARN(
-        get_logger(), "[PICK] region at the target does not reach the floor (lowest %.3f m): "
+        get_logger(), "[집기] region at the target does not reach the floor (lowest %.3f m): "
         "pixel is not on a floor-standing object", h_min);
       return false;
     }
     // On transparent lying bottles, keep GPT's 3D centerline waist instead of a cap-only or half-blob depth centroid!
     if (is_transparent_like() && gpt_posture_ == "lying" && gpt_center_odom_ok_) {
-      double ox = 0.0, oy = 0.0, oyaw = 0.0;
-      if (odom_fresh(ox, oy, oyaw)) {
-        const double dx = gpt_center_odom_x_ - ox, dy = gpt_center_odom_y_ - oy;
-        obj_x_base_ = std::cos(oyaw) * dx + std::sin(oyaw) * dy;
-        obj_y_base_ = -std::sin(oyaw) * dx + std::cos(oyaw) * dy;
+      if (odom_snap.ok || dry_run_) {
+        const double dx = gpt_center_odom_x_ - odom_snap.x, dy = gpt_center_odom_y_ - odom_snap.y;
+        obj_x_base_ = std::cos(odom_snap.yaw) * dx + std::sin(odom_snap.yaw) * dy;
+        obj_y_base_ = -std::sin(odom_snap.yaw) * dx + std::cos(odom_snap.yaw) * dy;
       }
       obj_radius_ = std::clamp(0.5 * prior[0], 0.014, 0.032);
       obj_top_base_ = std::max(h_max, prior[2]) + floor_z_base_m_;
       obj_top_ok_ = false;
       obj_x_cam_ = camera_y_m_ - obj_y_base_;
-      RCLCPP_INFO(
-        get_logger(), "[PICK] transparent lying bottle: using GPT 3D centerline (%.3f, %+.3f) m (top z %.3f m)",
+      RCLCPP_DEBUG(
+        get_logger(), "[집기] transparent lying bottle: using GPT 3D centerline (%.3f, %+.3f) m (top z %.3f m)",
         obj_x_base_, obj_y_base_, obj_top_base_);
       return true;
     }
@@ -1673,29 +1867,59 @@ private:
       // shift then reached past the centre and tipped a standing carton over (Isaac 2026-12-08)
       double sx = 0.0, sy = 0.0;
       int nt = 0;
+      std::vector<std::array<double, 2>> top_xy_b;
       for (size_t i = 0; i < pts_h.size(); ++i) {
-        if (pts_h[i] >= h_max - 0.015) {sx += pts_xy_b[i][0]; sy += pts_xy_b[i][1]; ++nt;}
+        if (pts_h[i] >= h_max - 0.015) {
+          sx += pts_xy_b[i][0];
+          sy += pts_xy_b[i][1];
+          ++nt;
+          top_xy_b.push_back(pts_xy_b[i]);
+        }
       }
       obj_top_ok_ = false;
-      double ox, oy, oyaw;
-      if (nt >= 15 && top_row > 1 && odom_fresh(ox, oy, oyaw)) {
-        obj_top_x_base_ = sx / nt;
-        obj_top_y_base_ = sy / nt;
-        obj_top_odom_x_ = ox + std::cos(oyaw) * obj_top_x_base_ - std::sin(oyaw) * obj_top_y_base_;
-        obj_top_odom_y_ = oy + std::sin(oyaw) * obj_top_x_base_ + std::cos(oyaw) * obj_top_y_base_;
+      obj_top_pts_odom_.clear();
+      if (nt >= 15 && top_row > 1 && (odom_snap.ok || dry_run_)) {
+        // Use minimum-area bounding box midpoint ONLY on rectangular cartons so partial circular arcs on cans/PET
+        // caps keep their unbiased centroid while carton near-corner pixel-density skew is removed.
+        const bool rect_top = (gpt_width_class_ == "carton");
+        const auto top_rect = rect_top ? upright_rect_footprint(top_xy_b, 25) : Footprint{};
+        obj_top_x_base_ = (rect_top && top_rect.ok) ? top_rect.cx : (sx / nt);
+        obj_top_y_base_ = (rect_top && top_rect.ok) ? top_rect.cy : (sy / nt);
+        const double co = std::cos(odom_snap.yaw), so = std::sin(odom_snap.yaw);
+        obj_top_odom_x_ = odom_snap.x + co * obj_top_x_base_ - so * obj_top_y_base_;
+        obj_top_odom_y_ = odom_snap.y + so * obj_top_x_base_ + co * obj_top_y_base_;
+        obj_top_pts_odom_.reserve(top_xy_b.size());
+        for (const auto & q : top_xy_b) {
+          obj_top_pts_odom_.push_back({odom_snap.x + co * q[0] - so * q[1], odom_snap.y + so * q[0] + co * q[1]});
+        }
         obj_top_ok_ = true;
-        RCLCPP_INFO(get_logger(), "[PICK] top face: %d px, centre (%.3f, %+.3f) m in base_link", nt,
+        RCLCPP_DEBUG(get_logger(), "[집기] top face: %d px, centre (%.3f, %+.3f) m in base_link", nt,
           obj_top_x_base_, obj_top_y_base_);
       }
     }
     obj_x_cam_ = camera_y_m_ - obj_y_base_;
-    RCLCPP_INFO(
-      get_logger(), "[PICK] object centre y %+.3f m in base_link (top z %.3f m)",
+    RCLCPP_DEBUG(
+      get_logger(), "[집기] object centre y %+.3f m in base_link (top z %.3f m)",
       obj_y_base_, obj_top_base_);
     if (top_row <= 1) {
-      RCLCPP_WARN(get_logger(), "[PICK] object top is cut off by the image: height is a lower bound");
+      obj_top_cut_ = true;
+      RCLCPP_WARN(get_logger(), "[집기 주의] 물체 윗부분이 화면 밖에 있어 높이가 실제보다 작게 측정될 수 있습니다");
     }
     return true;
+  }
+
+  static bool is_pick_cmd(const std::string & inst)
+  {
+    std::string lower = inst;
+    for (char & c : lower) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    for (const char * kw : {"집어", "집기", "파지", "주워", "들고", "pick", "grasp", "grab"}) {
+      if (lower.find(kw) != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static bool is_place_cmd(const std::string & inst)
@@ -1786,7 +2010,7 @@ private:
     try {
       fresh = wait_frame(ready_after);
     } catch (const std::exception & e) {
-      RCLCPP_WARN(get_logger(), "[5/5 VERIFY] no fresh RGB-D frame after bin place: %s", e.what());
+      RCLCPP_WARN(get_logger(), "[배치 확인 실패] 새 RGB-D 영상이 없습니다: %s", e.what());
       return false;
     }
     const cv::Mat depth = decode_depth(*fresh);
@@ -1822,8 +2046,8 @@ private:
         }
       }
     }
-    RCLCPP_INFO(
-      get_logger(), "[5/5 VERIFY] depth (log only): %d 3D pts in the bin cavity box, centroid (%.3f, %+.3f) m, top_z %.3f m",
+    RCLCPP_DEBUG(
+      get_logger(), "[배치 확인] depth (log only): %d 3D pts in the bin cavity box, centroid (%.3f, %+.3f) m, top_z %.3f m",
       obj_pts, obj_pts ? sum_x / obj_pts : 0.0, obj_pts ? sum_y / obj_pts : 0.0, max_z);
 
     static const std::string system =
@@ -1880,19 +2104,19 @@ private:
         if (n >= place_item_min_pts_) {
           place_check_["measured"] = true;
           place_check_["item_base_m"] = {mx / n, my / n, mz};
-          RCLCPP_INFO(get_logger(), "[5/5 VERIFY] item at px (%d, %d): %d pts, base (%.3f, %+.3f) m, top_z %.3f m",
+          RCLCPP_DEBUG(get_logger(), "[배치 확인] item at px (%d, %d): %d pts, base (%.3f, %+.3f) m, top_z %.3f m",
             uc, vc, n, mx / n, my / n, mz);
         } else {
-          RCLCPP_WARN(get_logger(), "[5/5 VERIFY] item at px (%d, %d): only %d depth pts above the floor, no 3D",
+          RCLCPP_WARN(get_logger(), "[배치 확인 실패] 위치=(%d,%d) | 바닥 위 깊이 점이 %d개뿐입니다",
             uc, vc, n);
         }
       }
-      RCLCPP_INFO(
-        get_logger(), "[5/5 VERIFY] image: %s (%s), GPT %.2f s, frame %s",
+      RCLCPP_DEBUG(
+        get_logger(), "[배치 확인] image: %s (%s), GPT %.2f s, frame %s",
         in_bin ? "CONFIRMED in bin" : "NOT in bin", out.value("reason", "").c_str(), secs_since(t0), id.c_str());
       return in_bin;
     } catch (const std::exception & e) {
-      RCLCPP_WARN(get_logger(), "[5/5 VERIFY] UNVERIFIED: image check failed (%s)", e.what());
+      RCLCPP_WARN(get_logger(), "[배치 미확인] 영상 판정 실패: %s", e.what());
       place_check_ = json{{"in_bin", false}, {"measured", false}, {"error", e.what()}};
       return false;
     }
@@ -1903,9 +2127,9 @@ private:
   {
     std::vector<double> bin_xyyaw;
     const int desired_tag = target_bin_tag_for_instruction(instruction, bin_xyyaw);
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(),
-      "[BIN/PI_CAM] Starting unobstructed Front Pi-Camera bin pipeline (target_tag=%d, nav=[%.3f, %.3f, %.2f])",
+      "[수거함 카메라] Starting unobstructed Front Pi-Camera bin pipeline (target_tag=%d, nav=[%.3f, %.3f, %.2f])",
       desired_tag,
       bin_xyyaw.size() > 0 ? bin_xyyaw[0] : 0.0,
       bin_xyyaw.size() > 1 ? bin_xyyaw[1] : 0.0,
@@ -1930,8 +2154,8 @@ private:
       nav_goal.pose.pose.position.y = bin_xyyaw[1];
       nav_goal.pose.pose.orientation.z = std::sin(0.5 * bin_xyyaw[2]);
       nav_goal.pose.pose.orientation.w = std::cos(0.5 * bin_xyyaw[2]);
-      RCLCPP_INFO(
-        get_logger(), "[BIN/NAV2] Navigating to pre-configured bin viewpoint (%.3f, %.3f, yaw=%.2f rad)...",
+      RCLCPP_DEBUG(
+        get_logger(), "[수거함 이동] Navigating to pre-configured bin viewpoint (%.3f, %.3f, yaw=%.2f rad)...",
         bin_xyyaw[0], bin_xyyaw[1], bin_xyyaw[2]);
       auto gh_fut = nav_client_->async_send_goal(nav_goal);
       if (gh_fut.wait_for(3s) == std::future_status::ready && gh_fut.get()) {
@@ -1946,7 +2170,7 @@ private:
             break;
           }
         }
-        RCLCPP_INFO(get_logger(), "[BIN/NAV2] Arrived near bin viewpoint in %.2f s", secs_since(t_nav0));
+        RCLCPP_DEBUG(get_logger(), "[수거함 이동] Arrived near bin viewpoint in %.2f s", secs_since(t_nav0));
         std::this_thread::sleep_for(250ms);
       }
     }
@@ -1955,7 +2179,7 @@ private:
       std::abs(std::atan2((*place_base_xy_)[1], (*place_base_xy_)[0] - joint1_x_m_)) > 0.22;
     if (!bin_tag_parking_ || side_place_req) {
       // parked by the caller from the map tag pose (including diagonal / sideways multi-angle bin place): place directly
-      RCLCPP_INFO(get_logger(), "[BIN] %s: no front Pi-Cam tag search / parking here, placing from this pose",
+      RCLCPP_DEBUG(get_logger(), "[BIN] %s: no front Pi-Cam tag search / parking here, placing from this pose",
         side_place_req ? "multi-angle / side-arm bin place" : "bin_tag_parking=false");
       has_target_ = false;
     } else {
@@ -1974,20 +2198,20 @@ private:
         if (!tag_locked) {
           RCLCPP_WARN(
             get_logger(),
-            "[BIN/PI_CAM] STRAIGHT_TRIM_ONLY: AprilTag %d not seen without rotation -> aborting pocket place safely",
+            "[수거함 카메라] STRAIGHT_TRIM_ONLY: AprilTag %d not seen without rotation -> aborting pocket place safely",
             desired_tag);
           return "tag_not_seen_in_pocket";
         }
         if (std::abs(tag_base[1]) > 0.072) {
           RCLCPP_WARN(
             get_logger(),
-            "[BIN/PI_CAM] STRAIGHT_TRIM_ONLY: AprilTag %d lateral offset y=%+.1f mm exceeds safe arm compensation -> aborting",
+            "[수거함 카메라] STRAIGHT_TRIM_ONLY: AprilTag %d lateral offset y=%+.1f mm exceeds safe arm compensation -> aborting",
             locked_tag, tag_base[1] * 1000.0);
           return "pocket_tag_lateral_offset";
         }
-        RCLCPP_INFO(
+        RCLCPP_DEBUG(
           get_logger(),
-          "[BIN/PI_CAM] STRAIGHT_TRIM_ONLY LOCKED AprilTag id=%d: (x=%.3f, y=%+.3f, z=%.3f) m -> straight longitudinal trim only",
+          "[수거함 카메라] STRAIGHT_TRIM_ONLY LOCKED AprilTag id=%d: (x=%.3f, y=%+.3f, z=%.3f) m -> straight longitudinal trim only",
           locked_tag, tag_base[0], tag_base[1], tag_base[2]);
         if (enable_base_ && !dry_run_) {
           double ox = 0.0, oy = 0.0, oyaw = 0.0;
@@ -2012,7 +2236,7 @@ private:
                 target_x_ = ox + std::cos(oyaw) * cur_t[0] - std::sin(oyaw) * cur_t[1];
                 target_y_ = oy + std::sin(oyaw) * cur_t[0] + std::cos(oyaw) * cur_t[1];
                 has_target_ = true;
-                RCLCPP_INFO(
+                RCLCPP_DEBUG(
                   get_logger(),
                   "[BIN/PARK] Straight-trim pass %d: tag=(%.3f, %+.3f) m (x_err=%+.1f mm, y_err=%+.1f mm, cum_fwd=%+.1f mm)",
                   pass + 1, cur_t[0], cur_t[1], (cur_t[0] - bin_tag_standoff_m_) * 1000.0, cur_t[1] * 1000.0,
@@ -2048,17 +2272,17 @@ private:
             if ((act == "goto_target" || act == "bin_place" || act == "place" || act == "arrived") && tu >= 0.0 && tu <= 1.0) {
               // Convert horizontal pixel `tu` in 62.2-deg Front Pi Camera to bearing turn!
               turn_deg = (0.5 - tu) * 62.2;
-              RCLCPP_INFO(
-                get_logger(), "[BIN/PI_CAM] GPT spotted bin at u=%.2f -> turning %+.1f deg to lock inner AprilTag",
+              RCLCPP_DEBUG(
+                get_logger(), "[수거함 카메라] GPT spotted bin at u=%.2f -> turning %+.1f deg to lock inner AprilTag",
                 tu, turn_deg);
             } else if (act == "hold") {
-              RCLCPP_WARN(get_logger(), "[BIN/PI_CAM] HOLD from VLM -> blocking motion");
+              RCLCPP_WARN(get_logger(), "[수거함 동작 보류] 모델이 보류를 요청했습니다");
               return "hold_blocked";
             } else {
               turn_deg = (j.value("angle_deg", 25.0) < 0.0 ? -1.0 : 1.0) * 28.0;
             }
           } catch (const std::exception & e) {
-            RCLCPP_WARN(get_logger(), "[BIN/PI_CAM] VLM hint skipped (%s), using geometric sweep", e.what());
+            RCLCPP_WARN(get_logger(), "[수거함 탐색] 모델 힌트 생략 | 기하 탐색 사용: %s", e.what());
           }
         }
         if (enable_base_ && !dry_run_ && std::abs(turn_deg) >= 1.5) {
@@ -2070,9 +2294,9 @@ private:
       }
 
       if (tag_locked) {
-        RCLCPP_INFO(
+        RCLCPP_DEBUG(
           get_logger(),
-          "[BIN/PI_CAM] LOCKED AprilTag id=%d in base_link: (x=%.3f, y=%+.3f, z=%.3f) m -> precision parking to %.3f m!",
+          "[수거함 카메라] LOCKED AprilTag id=%d in base_link: (x=%.3f, y=%+.3f, z=%.3f) m -> precision parking to %.3f m!",
           locked_tag, tag_base[0], tag_base[1], tag_base[2], bin_tag_standoff_m_);
 
         if (enable_base_ && !dry_run_) {
@@ -2085,7 +2309,7 @@ private:
             has_target_ = true;
 
             const double dist_now = std::hypot(tag_base[0], tag_base[1]);
-            if (dist_now > bin_tag_standoff_m_ + 0.025 && approach_client_->wait_for_action_server(600ms)) {
+            if (dist_now > bin_tag_standoff_m_ + 0.025 && approach_client_->wait_for_action_server(1500ms)) {
               ApproachPoint::Goal ap_goal;
               ap_goal.target.header.frame_id = "odom";
               ap_goal.target.header.stamp = now();
@@ -2123,7 +2347,7 @@ private:
                 target_x_ = ox + std::cos(oyaw) * cur_t[0] - std::sin(oyaw) * cur_t[1];
                 target_y_ = oy + std::sin(oyaw) * cur_t[0] + std::cos(oyaw) * cur_t[1];
                 has_target_ = true;
-                RCLCPP_INFO(
+                RCLCPP_DEBUG(
                   get_logger(),
                   "[BIN/PARK] Pass %d precision trim: tag=(%.3f, %+.3f) m (x_err=%+.1f mm, y_err=%+.1f mm)",
                   pass + 1, cur_t[0], cur_t[1], (cur_t[0] - bin_tag_standoff_m_) * 1000.0, cur_t[1] * 1000.0);
@@ -2137,7 +2361,7 @@ private:
       } else {
         RCLCPP_WARN(
           get_logger(),
-          "[BIN/PI_CAM] AprilTag %d not seen in Front Pi Camera -> executing nominal bin place at x=0.232 m",
+          "[수거함 카메라] AprilTag %d not seen in Front Pi Camera -> executing nominal bin place at x=0.232 m",
           desired_tag);
         has_target_ = false;
       }
@@ -2146,7 +2370,7 @@ private:
 
     if (cancel_) {return "cancelled";}
     if (dry_run_) {
-      RCLCPP_INFO(get_logger(), "[BIN/PI_CAM] dry_run -> precision park & over-lip bin_place planned");
+      RCLCPP_DEBUG(get_logger(), "[수거함 카메라] dry_run -> precision park & over-lip bin_place planned");
       return "place_planned";
     }
 
@@ -2204,8 +2428,8 @@ private:
         align_wps[i][j] = q_now[j] + sj * (q_goal[j] - q_now[j]);
       }
     }
-    RCLCPP_INFO(
-      get_logger(), "[5/5 EXECUTE] %s: joint3-leading S-curve (max_dq=%.2f rad, %.2f s @ <=%.2f rad/s)...",
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] %s: joint3-leading S-curve (max_dq=%.2f rad, %.2f s @ <=%.2f rad/s)...",
       tag, max_jump, align_dur, v_cap_rad_s);
     arm_pub_->publish(build_arm_trajectory(align_wps, dt_s));
     sleep_ros(align_dur + 0.10);
@@ -2273,116 +2497,127 @@ private:
     return (cnt_left >= cnt_right) ? "left" : "right";
   }
 
-  // Execute pick either directly via C++ 20Hz cuRobo Smooth-Arc RAG DB or via MoveIt pick_node.
-  std::string do_pick()
+  // Wall-height depth points (floor + 115..260 mm) within 0.20 m of (ax, ay) fitted to a line (wall_grasp.hpp)
+  WallLine fit_wall_near(double ax, double ay, const std::array<double, 4> & q_arm, double radius_m = 0.20)
   {
-    if (!has_target_) {
-      RCLCPP_ERROR(get_logger(), "[PICK] no measured target stored in this run -> pick blocked");
-      return "pick_no_target";
+    if (!wrist_camera_mode_) {return WallLine{};}
+    RgbdFrame::ConstSharedPtr fr;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      fr = latest_frame_;
     }
-    double ox, oy, oyaw;
-    odom_fresh(ox, oy, oyaw);
+    if (!fr || fr->depth.data.empty()) {return WallLine{};}
+    const cv::Mat depth = decode_depth(*fr);
+    if (depth.empty()) {return WallLine{};}
+    const auto & info = fr->camera_info;
+    const double fx = info.k[0], fy = info.k[4], cx = info.k[2], cy = info.k[5];
+    std::vector<std::array<double, 2>> pts;
+    for (int r = 8; r < depth.rows - 8; r += 4) {
+      for (int c = 8; c < depth.cols - 8; c += 4) {
+        const uint16_t d_mm = depth.at<uint16_t>(r, c);
+        if (d_mm < 150 || d_mm > 700) {continue;}
+        const auto pb = FactrioKinematics::wristPixelDepthToBase3d(c, r, d_mm * 0.001, fx, fy, cx, cy, q_arm);
+        if (pb[2] < floor_z_base_m_ + 0.115 || pb[2] > floor_z_base_m_ + 0.260) {continue;}
+        if (std::hypot(pb[0] - ax, pb[1] - ay) > radius_m) {continue;}
+        pts.push_back({pb[0], pb[1]});
+      }
+    }
+    return fit_wall_line(pts, joint1_x_m_, 0.0);   // the normal points toward the robot (the target may sit on the wall)
+  }
+
+  struct ResolvedPickGrasp
+  {
+    double bx{0.0};
+    double by{0.0};
+    double ax{0.0};
+    double ay{0.0};
+    double gz{0.0};
+    double top{0.075};
+    double obj_h{0.065};
+    bool is_upright{false};
+    bool is_upright_carton{false};
+    bool use_gpt_lying_geom{false};
+  };
+
+  bool is_upright_carton_target(bool is_upright) const
+  {
+    return is_upright && (gpt_width_class_ == "carton" ||
+      (gpt_width_class_ != "can" && gpt_width_class_ != "pet_body" && gpt_width_class_ != "pet_neck" &&
+      (run_target_name_.find("종이") != std::string::npos || run_target_name_.find("팩") != std::string::npos)));
+  }
+
+  // Single deterministic grasp-point resolver shared identically by [동작 확인] pre-IK and do_pick().
+  ResolvedPickGrasp resolve_pick_grasp_base(double ox, double oy, double oyaw, bool log_info)
+  {
+    ResolvedPickGrasp g;
     const double dx = target_x_ - ox, dy = target_y_ - oy;
-    const double bx = std::cos(oyaw) * dx + std::sin(oyaw) * dy;  // stored surface point, base_link
-    const double by = -std::sin(oyaw) * dx + std::cos(oyaw) * dy;
-    const double top = obj_top_base_ > 0 ? obj_top_base_ : 0.075;
-    const double obj_h = top - floor_z_base_m_;
+    g.bx = std::cos(oyaw) * dx + std::sin(oyaw) * dy;
+    g.by = -std::sin(oyaw) * dx + std::cos(oyaw) * dy;
+    g.top = obj_top_base_ > 0 ? obj_top_base_ : 0.075;
+    g.obj_h = g.top - floor_z_base_m_;
     const double cam_x0 = wrist_camera_mode_ ? joint1_x_m_ : camera_offset_m_;
     const double cam_y0 = wrist_camera_mode_ ? 0.0 : camera_y_m_;
-    const double rx = bx - cam_x0, ry = by - cam_y0, rn = std::max(1e-4, std::hypot(rx, ry));
-    // Upright standing PET bottles/cans (`obj_h >= 0.068 m`):
-    //   - `bx` on translucent/curved PET is the FRONT specular highlight (`x_axis - ~27 mm`).
-    //   - Advance `+max(34 mm, 1.15 * radius + 6 mm)` past `bx` so the 39 mm inner silicone pads seat
-    //     +6..8 mm DEEPER than the true bottle center instead of pinching the front skin!
-    //   - Grab around the sturdy mid-body cylinder waist (`0.48 * obj_h`, clamped to `50..76 mm`), NEVER the narrow neck!
-    // Lying / crushed-flat items (`obj_h < 0.068 m`):
-    //   - `(bx, by)` in downward Wrist-D435 view is ALREADY the 3D top-face centroid (`rad_shift = 0`).
-    const bool is_upright = effective_is_upright(obj_h);
-    const double rad_shift = is_upright ?
+    const double rx = g.bx - cam_x0, ry = g.by - cam_y0, rn = std::max(1e-4, std::hypot(rx, ry));
+    g.is_upright = effective_is_upright(g.obj_h);
+    g.is_upright_carton = is_upright_carton_target(g.is_upright);
+    const double rad_shift = g.is_upright ?
       (wrist_camera_mode_ ? std::max(0.034, 1.15 * obj_radius_ + 0.006) : (obj_radius_ + 0.008)) :
       (wrist_camera_mode_ ? 0.0 : obj_radius_);
-    double ax = bx + rad_shift * rx / rn, ay = by + rad_shift * ry / rn;
-    const bool use_gpt_lying_geom = !is_upright && (is_transparent_like() || gpt_used_ray_plane_);
-    if (use_gpt_lying_geom && gpt_center_odom_ok_) {
+    g.ax = g.bx + rad_shift * rx / rn;
+    g.ay = g.by + rad_shift * ry / rn;
+    g.use_gpt_lying_geom = !g.is_upright && (is_transparent_like() || gpt_used_ray_plane_);
+    if (g.use_gpt_lying_geom && gpt_center_odom_ok_) {
       const double cdx = gpt_center_odom_x_ - ox, cdy = gpt_center_odom_y_ - oy;
       const double cx_b = std::cos(oyaw) * cdx + std::sin(oyaw) * cdy;
       const double cy_b = -std::sin(oyaw) * cdx + std::cos(oyaw) * cdy;
       const double r_ctr = std::hypot(cx_b - joint1_x_m_, cy_b);
       if (r_ctr >= 0.208 && r_ctr <= 0.352) {
-        ax = cx_b;
-        ay = cy_b;
+        g.ax = cx_b;
+        g.ay = cy_b;
       }
     } else if (obj_top_ok_) {
-      // top-face centre (standing item axis, or lying bottle/can main cylinder waist excluding narrow neck/cap)
       const double tdx = obj_top_odom_x_ - ox, tdy = obj_top_odom_y_ - oy;
       const double tx_b = std::cos(oyaw) * tdx + std::sin(oyaw) * tdy;
       const double ty_b = -std::sin(oyaw) * tdx + std::cos(oyaw) * tdy;
       const double r_top = std::hypot(tx_b - joint1_x_m_, ty_b);
-      if (is_upright || (r_top >= 0.208 && r_top <= 0.352)) {
-        RCLCPP_INFO(get_logger(), "[PICK] %s: axis from the top face (%.3f, %+.3f) m (clicked/shift point was "
-          "(%.3f, %+.3f) m)", is_upright ? "standing" : "lying", tx_b, ty_b, ax, ay);
-        ax = tx_b;
-        ay = ty_b;
+      if (g.is_upright || (r_top >= 0.208 && r_top <= 0.352)) {
+        if (log_info) {
+          RCLCPP_DEBUG(get_logger(), "[집기] %s: axis from the top face (%.3f, %+.3f) m (clicked/shift point was "
+            "(%.3f, %+.3f) m)", g.is_upright ? "standing" : "lying", tx_b, ty_b, g.ax, g.ay);
+        }
+        g.ax = tx_b;
+        g.ay = ty_b;
       }
     }
-    const double gz = is_upright ?
-      std::clamp(floor_z_base_m_ + 0.48 * obj_h, 0.050, 0.076) :
-      std::clamp(floor_z_base_m_ + 0.52 * obj_h, 0.004, 0.045);
-    const bool execute = enable_arm_ && !dry_run_;
-    pick_object_ = json{{"frame", "base_link"}, {"x_m", ax}, {"y_m", ay}, {"z_m", gz}, {"height_m", obj_h},
-      {"upright", is_upright}, {"gpt_posture", gpt_posture_}, {"width_class", gpt_width_class_},
-      {"transparent", gpt_transparent_}, {"ray_plane_3d", gpt_used_ray_plane_}};
-    if (!is_upright) {
+    g.gz = g.is_upright ?
+      std::clamp(floor_z_base_m_ + 0.48 * g.obj_h, 0.050, 0.076) :
+      std::clamp(floor_z_base_m_ + 0.52 * g.obj_h, 0.004, 0.045);
+
+    if (g.is_upright_carton && obj_top_pts_odom_.size() >= 25) {
+      std::vector<std::array<double, 2>> top_xy_b;
+      top_xy_b.reserve(obj_top_pts_odom_.size());
+      for (const auto & q : obj_top_pts_odom_) {
+        const double qx = q[0] - ox, qy = q[1] - oy;
+        top_xy_b.push_back({std::cos(oyaw) * qx + std::sin(oyaw) * qy, -std::sin(oyaw) * qx + std::cos(oyaw) * qy});
+      }
+      const auto fp_top = upright_rect_footprint(top_xy_b, 20);
+      if (fp_top.ok && fp_top.length_m <= 0.110 && fp_top.length_m >= 0.044 && fp_top.width_m >= 0.034) {
+        const double r_top = std::hypot(fp_top.cx - joint1_x_m_, fp_top.cy);
+        if (r_top >= 0.208 && r_top <= 0.352) {
+          g.ax = fp_top.cx;
+          g.ay = fp_top.cy;
+        }
+      }
+    } else if (!g.is_upright && lying_grasp_footprint_mid_) {
       std::vector<std::array<double, 2>> xy_b;
       xy_b.reserve(obj_pts_odom_.size());
       for (const auto & q : obj_pts_odom_) {
         const double qx = q[0] - ox, qy = q[1] - oy;
         xy_b.push_back({std::cos(oyaw) * qx + std::sin(oyaw) * qy, -std::sin(oyaw) * qx + std::cos(oyaw) * qy});
       }
-      auto fp = footprint_pca(xy_b);
+      const auto fp = footprint_pca(xy_b);
       const bool depth_blob_truncated = !fp.ok || fp.length_m < 0.110;
-      auto gpt_jaw_span_m = [&](double w_cross, double misalign_rad) {
-          // Round cylinders (can/PET/neck) have circular cross-section and self-center on ~6 mm fingertip contact,
-          // whereas sharp-cornered rectangular cartons (paper_pack) engage ~22 mm of flat finger pad length.
-          const bool cylindrical = (gpt_width_class_ == "can_body" || gpt_width_class_ == "pet_body" ||
-            gpt_width_class_ == "bottle_neck");
-          const double pad_len_m = cylindrical ? 0.006 : 0.022;
-          const double cos_m = std::max(0.25, std::cos(misalign_rad));
-          return std::min(0.165, (w_cross + pad_len_m * std::sin(misalign_rad)) / cos_m);
-        };
-      // Prefer GPT's 3D ray-plane axis on transparent items or truncated depth blobs; keep proven depth footprint on full opaque items
-      if (gpt_axis_odom_ok_ && (use_gpt_lying_geom || depth_blob_truncated)) {
-        const double gpt_axis_b = fold_axis(gpt_axis_yaw_odom_ - oyaw);
-        const double radial_yaw = std::atan2(ay, ax - joint1_x_m_);
-        const double misalign_rad = std::abs(fold_axis(gpt_axis_b - radial_yaw));
-        const double w_cross = width_class_prior_m(gpt_width_class_)[0];
-        const double jaw_span_m = gpt_jaw_span_m(w_cross, misalign_rad);
-        const bool ok = jaw_span_m <= grip_max_width();
-        const bool fixable = !ok && w_cross <= grip_max_width();
-        pick_object_["footprint_x_m"] = ax;
-        pick_object_["footprint_y_m"] = ay;
-        pick_object_["axis_yaw_rad"] = gpt_axis_b;
-        pick_object_["length_m"] = fp.ok ? std::max(fp.length_m, 0.165) : 0.175;
-        pick_object_["width_m"] = w_cross;
-        pick_object_["jaw_span_m"] = jaw_span_m;
-        pick_object_["misalign_deg"] = misalign_rad * 180.0 / M_PI;
-        pick_object_["axis_source"] = "gpt_rgb_ray_plane";
-        RCLCPP_INFO(
-          get_logger(),
-          "[PICK/ORIENT] GPT-3D axis %+.0f deg (%s, width %.0f mm), arm dir %+.0f deg (off %.0f deg) -> "
-          "jaw span %.0f mm (max %.0f) %s",
-          gpt_axis_b * 180.0 / M_PI, gpt_width_class_.c_str(), w_cross * 1000.0,
-          radial_yaw * 180.0 / M_PI, misalign_rad * 180.0 / M_PI, jaw_span_m * 1000.0,
-          grip_max_width() * 1000.0, ok ? "OK" : (fixable ? "-> re-approach along the axis" : "-> too wide"));
-        if (!ok) {
-          char why[160];
-          std::snprintf(why, sizeof(why), "jaw span %.0f mm > grip max %.0f mm (GPT-3D axis %.0f deg off the arm)",
-            jaw_span_m * 1000.0, grip_max_width() * 1000.0, misalign_rad * 180.0 / M_PI);
-          pick_reject_reason_ = why;
-          return fixable ? "pick_bad_orientation" : "pick_too_wide";
-        }
-      } else if (fp.ok) {
-        // Opaque lying item with full depth support: grasp the middle of the footprint
+      if (!(gpt_axis_odom_ok_ && (g.use_gpt_lying_geom || depth_blob_truncated)) && fp.ok) {
         const double ca = std::cos(fp.axis_yaw), sa = std::sin(fp.axis_yaw);
         std::vector<double> along, across;
         for (const auto & q : xy_b) {
@@ -2395,24 +2630,263 @@ private:
           grasp_orientation_detail::percentile(across, 0.97));
         const double mx = ma * ca - mc * sa, my = ma * sa + mc * ca;
         const double r_mid = std::hypot(mx - joint1_x_m_, my);
-        if (lying_grasp_footprint_mid_ && r_mid >= 0.208 && r_mid <= 0.352) {
-          RCLCPP_INFO(get_logger(), "[PICK] lying: grasp the footprint middle (%.3f, %+.3f) m (was (%.3f, %+.3f) m, "
-            "%.0f mm off)", mx, my, ax, ay, 1000.0 * std::hypot(mx - ax, my - ay));
-          fp.cx = mx;
-          fp.cy = my;
-          ax = mx;
-          ay = my;
-          pick_object_["x_m"] = ax;
-          pick_object_["y_m"] = ay;
+        if (r_mid >= 0.208 && r_mid <= 0.352) {
+          if (log_info) {
+            RCLCPP_DEBUG(get_logger(), "[집기] lying: grasp the footprint middle (%.3f, %+.3f) m (was (%.3f, %+.3f) m, "
+              "%.0f mm off)", mx, my, g.ax, g.ay, 1000.0 * std::hypot(mx - g.ax, my - g.ay));
+          }
+          g.ax = mx;
+          g.ay = my;
         }
+        // near a wall: an item pointing at it is grasped at its free end, clear of the wrist camera (wall_grasp.hpp)
+        if (near_wall_free_end_) {
+          const auto wall = fit_wall_near(g.ax, g.ay, current_arm_q());
+          const auto fe = free_end_grasp(wall, g.ax, g.ay, fp.axis_yaw, fp.length_m, wall_free_end_min_dist_m_);
+          if (wall.ok && log_info) {
+            RCLCPP_DEBUG(get_logger(), "[PICK/WALL] wall %.0f mm from the middle, axis %.0f deg off its normal, "
+              "%.0f mm long -> %s%s", 1000.0 * fe.d_mid, fe.alpha_deg, 1000.0 * fp.length_m, fe.why.c_str(),
+              fe.applied ? (" (" + std::to_string(std::lround(1000.0 * fe.d_grasp)) + " mm off the wall)").c_str() : "");
+          }
+          if (fe.applied && std::hypot(fe.ax - joint1_x_m_, fe.ay) >= 0.208 && std::hypot(fe.ax - joint1_x_m_, fe.ay) <= 0.352) {
+            g.ax = fe.ax;
+            g.ay = fe.ay;
+          }
+        }
+      }
+    }
+    return g;
+  }
+
+  // Single RAG arc planner shared identically by [동작 확인] pre-IK and do_pick(), preserving wall & pitch constraints.
+  SmoothArcPlanResult plan_pick_rag_arc(
+    double ax, double ay, double gz, bool is_upright,
+    const std::array<double, 4> & q_start, const std::string & wall_side,
+    bool log_details, json * margin_swap_out)
+  {
+    const double sag_k = is_upright ? 1.0 : lying_sag_scale_;
+    const double min_pitch = is_upright ? 0.0 : lying_min_grasp_pitch_deg_;
+    const double fallback_pitch = !wall_side.empty() ? std::max(min_pitch, 45.0) :
+      (min_pitch > 0.0 ? std::min(min_pitch, 25.0) : 0.0);
+    double used_min_pitch = !wall_side.empty() ? std::max(min_pitch, 45.0) : min_pitch;
+    // lying item with a re-approach left: no shallower fallback; the plan fails -> pick_out_of_reach -> the mission
+    // moves the base (a flat jaw grazed the item top; the last visit still takes the fallback)
+    const bool low_pitch_ok = !(lying_reapproach_before_low_pitch_ && run_reposition_ok_ && min_pitch > 0.0);
+
+    auto plan = rag_db_->planSmoothArcFromRag(
+      {ax, ay, gz}, use_hw_sag_comp_, "", q_start, wall_side, used_min_pitch, sag_k, holding_threshold_m_);
+    if (!plan.success && wall_side.empty() && fallback_pitch < used_min_pitch && !low_pitch_ok && log_details) {
+      RCLCPP_WARN(get_logger(), "[집기 경로 없음] 기울기 %.0f도 이상 실패 (%s) | 다시 접근 (%.0f도 완화 경로는 사용하지 않음) "
+        "while a re-approach is left)", used_min_pitch, plan.reject_reason.c_str(), fallback_pitch);
+    }
+    if (!plan.success && wall_side.empty() && fallback_pitch < used_min_pitch && low_pitch_ok) {
+      if (log_details) {
+        RCLCPP_WARN(get_logger(), "[집기 경로 조정] 기울기 %.0f도 이상 실패 (%s) | %.0f도 이상으로 재탐색",
+          used_min_pitch, plan.reject_reason.c_str(), fallback_pitch);
+      }
+      used_min_pitch = fallback_pitch;
+      plan = rag_db_->planSmoothArcFromRag(
+        {ax, ay, gz}, use_hw_sag_comp_, "", q_start, wall_side, used_min_pitch, sag_k, holding_threshold_m_);
+    }
+    const double min_margin = pick_min_joint_margin_deg_ * M_PI / 180.0;
+    if (plan.success && CuRoboRagDb::planJointMarginRad(plan) < min_margin) {
+      const std::string near_id = plan.selected_record_id;
+      const double near_m = CuRoboRagDb::planJointMarginRad(plan);
+      plan = rag_db_->planWithJointMargin(
+        {ax, ay, gz}, use_hw_sag_comp_, q_start, used_min_pitch, sag_k, min_margin, 20, wall_side,
+        holding_threshold_m_);
+      if (!plan.success && wall_side.empty() && fallback_pitch < used_min_pitch && low_pitch_ok) {
+        plan = rag_db_->planWithJointMargin(
+          {ax, ay, gz}, use_hw_sag_comp_, q_start, fallback_pitch, sag_k, min_margin, 20, wall_side,
+          holding_threshold_m_);
+      }
+      if (log_details) {
+        RCLCPP_WARN(get_logger(), "[집기 경로 거부] 경로=%s | 관절 한계 여유=%.1f도 (기준 %.0f도) | %s", near_id.c_str(),
+          near_m * 180.0 / M_PI, pick_min_joint_margin_deg_,
+          plan.success ? ("next record " + plan.selected_record_id).c_str() : "no record with the margin");
+      }
+      if (margin_swap_out) {
+        *margin_swap_out = {{"nearest", near_id}, {"nearest_margin_deg", near_m * 180.0 / M_PI},
+          {"used", plan.success ? plan.selected_record_id : "none"}};
+      }
+      if (!plan.success) {
+        char why[160];
+        std::snprintf(why, sizeof(why), "joint_margin: %s runs %.1f deg from a joint limit (< %.0f), no other record",
+          near_id.c_str(), near_m * 180.0 / M_PI, pick_min_joint_margin_deg_);
+        plan.reject_reason = why;
+      }
+    }
+    return plan;
+  }
+
+  // Execute pick either directly via C++ 20Hz cuRobo Smooth-Arc RAG DB or via MoveIt pick_node.
+  std::string do_pick()
+  {
+    if (!has_target_) {
+      RCLCPP_ERROR(get_logger(), "[집기 거부] 이번 회차에서 측정한 대상 위치가 없습니다");
+      return "pick_no_target";
+    }
+    double ox = 0.0, oy = 0.0, oyaw = 0.0;
+    if (!odom_fresh(ox, oy, oyaw) && !dry_run_) {
+      pick_reject_reason_ = "odometry stale before do_pick";
+      RCLCPP_ERROR(get_logger(), "[집기 거부] 위치 측정 실패: %s", pick_reject_reason_.c_str());
+      return "pick_unmeasured";
+    }
+    const auto gp = resolve_pick_grasp_base(ox, oy, oyaw, true);
+    double ax = gp.ax, ay = gp.ay;
+    const double gz = gp.gz, top = gp.top, obj_h = gp.obj_h;
+    const bool is_upright = gp.is_upright;
+    const bool use_gpt_lying_geom = gp.use_gpt_lying_geom;
+    const bool execute = enable_arm_ && !dry_run_;
+    pick_object_ = json{{"frame", "base_link"}, {"x_m", ax}, {"y_m", ay}, {"z_m", gz}, {"height_m", obj_h},
+      {"upright", is_upright}, {"gpt_posture", gpt_posture_}, {"width_class", gpt_width_class_},
+      {"transparent", gpt_transparent_}, {"ray_plane_3d", gpt_used_ray_plane_},
+      {"holding_threshold_m", holding_threshold_m_}};
+    if (obj_top_cut_ && !is_upright && run_reposition_ok_ && cut_off_reapproach_) {
+      // the mission re-approaches this pose (22 cm standoff, item mid-view) and asks again; no grasp from here
+      pick_object_["cut_off"] = true;
+      if (gpt_axis_odom_ok_) {pick_object_["axis_yaw_rad"] = fold_axis(gpt_axis_yaw_odom_ - oyaw);}
+      pick_reject_reason_ = "lying item runs off the top of the wrist image (far end unseen) -> re-approach to see it whole";
+      RCLCPP_WARN(get_logger(), "[집기 재접근] %s | 대상 위치=(%.3f,%+.3f)m", pick_reject_reason_.c_str(), ax, ay);
+      return "pick_cut_off";
+    }
+    const bool is_upright_carton = gp.is_upright_carton;
+    if (is_upright_carton) {
+      // Standing rectangular carton (~54..58 x 42..46 mm): diagonal approach (theta ~ 45 deg) projects up to ~73.5 mm
+      // across the parallel jaws (> 63 mm max opening), grazing/wedging a corner (real run 20261209-203137).
+      const auto & src_odom = obj_top_pts_odom_.size() >= 25 ? obj_top_pts_odom_ : obj_pts_odom_;
+      std::vector<std::array<double, 2>> top_xy_b;
+      top_xy_b.reserve(src_odom.size());
+      for (const auto & q : src_odom) {
+        const double qx = q[0] - ox, qy = q[1] - oy;
+        top_xy_b.push_back({std::cos(oyaw) * qx + std::sin(oyaw) * qy, -std::sin(oyaw) * qx + std::cos(oyaw) * qy});
+      }
+      auto fp_top = upright_rect_footprint(top_xy_b, 20);
+      if (!fp_top.ok || fp_top.length_m > 0.110) {
+        if (upright_carton_orient_gate_) {
+          pick_reject_reason_ = "upright carton cross-section orientation not measurable -> re-observe";
+          RCLCPP_WARN(get_logger(), "[물체 방향] %s (pts=%zu, len=%.0f mm)",
+            pick_reject_reason_.c_str(), top_xy_b.size(), fp_top.ok ? fp_top.length_m * 1000.0 : -1.0);
+          return "pick_unmeasured";
+        }
+        RCLCPP_WARN(get_logger(), "[종이팩 방향 확인] 방향 측정 불가 (점=%zu) | 파지는 계속 "
+          "(orient gate off)", top_xy_b.size());
+      }
+      if (fp_top.ok && fp_top.length_m <= 0.110) {
+      const double raw_cx = fp_top.cx, raw_cy = fp_top.cy;
+      const double raw_len = fp_top.length_m, raw_wid = fp_top.width_m;
+      pick_object_["footprint_x_m"] = raw_cx;
+      pick_object_["footprint_y_m"] = raw_cy;
+      pick_object_["measured_length_m"] = raw_len;
+      pick_object_["measured_width_m"] = raw_wid;
+      fp_top.length_m = std::max(fp_top.length_m, 0.054);
+      fp_top.width_m = std::max(fp_top.width_m, 0.042);
+      if (fp_top.width_m > fp_top.length_m) {std::swap(fp_top.length_m, fp_top.width_m);}
+      Footprint eval_fp = fp_top;
+      eval_fp.cx = ax;
+      eval_fp.cy = ay;
+      const auto jc = check_upright_rect_jaw(eval_fp, joint1_x_m_, grip_max_width());
+      pick_object_["axis_yaw_rad"] = fp_top.axis_yaw;
+      pick_object_["length_m"] = raw_len;
+      pick_object_["width_m"] = raw_wid;
+      pick_object_["jaw_eval_length_m"] = fp_top.length_m;
+      pick_object_["jaw_eval_width_m"] = fp_top.width_m;
+      pick_object_["jaw_eval_size_source"] =
+        (raw_len < 0.054 || raw_wid < 0.042) ? "clamped_min_carton_floor" : "measured_minrect";
+      pick_object_["jaw_span_m"] = jc.jaw_span_m;
+      pick_object_["misalign_deg"] = jc.misalign_rad * 180.0 / M_PI;
+      pick_object_["axis_source"] = obj_top_pts_odom_.size() >= 25 ? "upright_top_minrect" : "upright_body_minrect";
+      RCLCPP_DEBUG(
+        get_logger(),
+        "[물체 방향] upright carton %.0fx%.0f mm (meas %.0fx%.0f), axis %+.0f deg, arm dir %+.0f deg (off %.0f deg) -> "
+        "jaw span %.0f mm (max %.0f) %s",
+        fp_top.length_m * 1000.0, fp_top.width_m * 1000.0, raw_len * 1000.0, raw_wid * 1000.0,
+        fp_top.axis_yaw * 180.0 / M_PI, jc.radial_yaw * 180.0 / M_PI, jc.misalign_rad * 180.0 / M_PI,
+        jc.jaw_span_m * 1000.0, grip_max_width() * 1000.0,
+        jc.ok ? "OK" : (jc.fixable ? "-> re-approach along the axis" : "-> too wide"));
+      if (!jc.ok) {
+        char why[160];
+        std::snprintf(why, sizeof(why),
+          "upright carton jaw span %.0f mm > grip max %.0f mm (axis %.0f deg off the arm)",
+          jc.jaw_span_m * 1000.0, grip_max_width() * 1000.0, jc.misalign_rad * 180.0 / M_PI);
+        if (upright_carton_orient_gate_) {
+          pick_reject_reason_ = why;
+          return jc.fixable ? "pick_bad_orientation" : "pick_too_wide";
+        }
+        RCLCPP_WARN(get_logger(), "[물체 방향 확인] %s | 방향 제한을 끄고 파지를 계속합니다", why);
+      }
+      }
+    } else if (!is_upright) {
+      std::vector<std::array<double, 2>> xy_b;
+      xy_b.reserve(obj_pts_odom_.size());
+      for (const auto & q : obj_pts_odom_) {
+        const double qx = q[0] - ox, qy = q[1] - oy;
+        xy_b.push_back({std::cos(oyaw) * qx + std::sin(oyaw) * qy, -std::sin(oyaw) * qx + std::cos(oyaw) * qy});
+      }
+      auto fp = footprint_pca(xy_b);
+      const bool depth_blob_truncated = !fp.ok || fp.length_m < 0.110;
+      auto gpt_jaw_span_m = [&](double w_cross, double misalign_rad) {
+          const bool cylindrical = (gpt_width_class_ == "can" || gpt_width_class_ == "can_body" ||
+            gpt_width_class_ == "pet_body" || gpt_width_class_ == "pet_neck" ||
+            gpt_width_class_ == "bottle_neck");
+          const double pad_len_m = cylindrical ? 0.006 : 0.022;
+          const double cos_m = std::max(0.25, std::cos(misalign_rad));
+          return std::min(0.165, (w_cross + pad_len_m * std::sin(misalign_rad)) / cos_m);
+        };
+      if (gpt_axis_odom_ok_ && (use_gpt_lying_geom || depth_blob_truncated)) {
+        const double gpt_axis_b = fold_axis(gpt_axis_yaw_odom_ - oyaw);
+        const double radial_yaw = std::atan2(ay, ax - joint1_x_m_);
+        const double misalign_rad = std::abs(fold_axis(gpt_axis_b - radial_yaw));
+        const double w_cross = width_class_prior_m(gpt_width_class_)[0];
+        const double jaw_span_m = gpt_jaw_span_m(w_cross, misalign_rad);
+        const bool ok = jaw_span_m <= grip_max_width();
+        const bool fixable = !ok && w_cross <= grip_max_width();
+        pick_object_["footprint_x_m"] = ax;
+        pick_object_["footprint_y_m"] = ay;
+        pick_object_["axis_yaw_rad"] = gpt_axis_b;
+        pick_object_["length_m"] = fp.ok ? json(fp.length_m) : json(nullptr);
+        pick_object_["length_assumed_m"] = fp.ok ? std::max(fp.length_m, 0.165) : 0.175;
+        pick_object_["length_source"] = !fp.ok ? "prior" :
+          (fp.length_m >= 0.165 ? "depth_pca" : "depth_pca_clamped_prior");
+        pick_object_["width_m"] = fp.ok ? json(fp.width_m) : json(nullptr);
+        pick_object_["width_assumed_m"] = w_cross;
+        pick_object_["width_source"] = "prior";
+        pick_object_["jaw_span_m"] = jaw_span_m;
+        pick_object_["misalign_deg"] = misalign_rad * 180.0 / M_PI;
+        pick_object_["axis_source"] = "gpt_rgb_ray_plane";
+        RCLCPP_DEBUG(
+          get_logger(),
+          "[물체 방향] GPT-3D axis %+.0f deg (%s, width %.0f mm), arm dir %+.0f deg (off %.0f deg) -> "
+          "jaw span %.0f mm (max %.0f) %s",
+          gpt_axis_b * 180.0 / M_PI, gpt_width_class_.c_str(), w_cross * 1000.0,
+          radial_yaw * 180.0 / M_PI, misalign_rad * 180.0 / M_PI, jaw_span_m * 1000.0,
+          grip_max_width() * 1000.0, ok ? "OK" : (fixable ? "-> re-approach along the axis" : "-> too wide"));
+        if (!ok) {
+          char why[160];
+          std::snprintf(why, sizeof(why), "jaw span %.0f mm > grip max %.0f mm (GPT-3D axis %.0f deg off the arm)",
+            jaw_span_m * 1000.0, grip_max_width() * 1000.0, misalign_rad * 180.0 / M_PI);
+          pick_reject_reason_ = why;
+          return fixable ? "pick_bad_orientation" : "pick_too_wide";
+        }
+      } else if (fp.ok) {
+        fp.cx = ax;
+        fp.cy = ay;
         auto jc = check_jaw(fp, xy_b, joint1_x_m_, grip_max_width());
-        // Cross-check edge-scatter false positives against GPT's 3D axis if available
+        const double depth_axis_yaw = fp.axis_yaw;
+        const double depth_jaw_span_m = jc.jaw_span_m;
+        const double depth_misalign_deg = jc.misalign_rad * 180.0 / M_PI;
+        bool gpt_axis_override = false;
+        // Cross-check edge-scatter false positives against GPT's 3D axis if available, recording both audit trails!
         if (!jc.ok && gpt_axis_odom_ok_) {
           const double gpt_axis_b = fold_axis(gpt_axis_yaw_odom_ - oyaw);
           const double mis_gpt = std::abs(fold_axis(gpt_axis_b - jc.radial_yaw));
           const double w_cross = width_class_prior_m(gpt_width_class_)[0];
           const double span_gpt = gpt_jaw_span_m(w_cross, mis_gpt);
           if (span_gpt <= grip_max_width() - 0.001) {
+            gpt_axis_override = true;
+            pick_object_["depth_pca_axis_yaw_rad"] = depth_axis_yaw;
+            pick_object_["depth_pca_jaw_span_m"] = depth_jaw_span_m;
+            pick_object_["depth_pca_misalign_deg"] = depth_misalign_deg;
+            pick_object_["depth_pca_ok"] = false;
             jc.ok = true;
             jc.jaw_span_m = span_gpt;
             jc.misalign_rad = mis_gpt;
@@ -2421,14 +2895,20 @@ private:
         }
         pick_object_["footprint_x_m"] = fp.cx;
         pick_object_["footprint_y_m"] = fp.cy;
-        pick_object_["axis_yaw_rad"] = gpt_axis_odom_ok_ && !jc.ok ? fold_axis(gpt_axis_yaw_odom_ - oyaw) : fp.axis_yaw;
+        // Keep axis_yaw_rad strictly matched to the decision's jaw_span_m / misalign_deg / axis_source for bag recalc;
+        // expose GPT's alternate re-approach hint under dedicated fields when !jc.ok.
+        pick_object_["axis_yaw_rad"] = fp.axis_yaw;
+        if (gpt_axis_odom_ok_ && !jc.ok) {
+          pick_object_["reapproach_axis_yaw_rad"] = fold_axis(gpt_axis_yaw_odom_ - oyaw);
+          pick_object_["reapproach_axis_source"] = "gpt_rgb_ray_plane";
+        }
         pick_object_["length_m"] = fp.length_m;
         pick_object_["width_m"] = fp.width_m;
         pick_object_["jaw_span_m"] = jc.jaw_span_m;
         pick_object_["misalign_deg"] = jc.misalign_rad * 180.0 / M_PI;
-        pick_object_["axis_source"] = "depth_pca";
-        RCLCPP_INFO(
-          get_logger(), "[PICK/ORIENT] footprint %.0fx%.0f mm, axis %+.0f deg, arm dir %+.0f deg (off %.0f deg) -> "
+        pick_object_["axis_source"] = gpt_axis_override ? "gpt_rgb_ray_plane_override" : "depth_pca";
+        RCLCPP_DEBUG(
+          get_logger(), "[물체 방향] footprint %.0fx%.0f mm, axis %+.0f deg, arm dir %+.0f deg (off %.0f deg) -> "
           "jaw span %.0f mm (max %.0f) %s", fp.length_m * 1000, fp.width_m * 1000, fp.axis_yaw * 180.0 / M_PI,
           jc.radial_yaw * 180.0 / M_PI, jc.misalign_rad * 180.0 / M_PI, jc.jaw_span_m * 1000,
           grip_max_width() * 1000, jc.ok ? "OK" : (jc.fixable ? "-> re-approach along the axis" : "-> too wide"));
@@ -2439,10 +2919,14 @@ private:
           pick_reject_reason_ = why;
           return jc.fixable ? "pick_bad_orientation" : "pick_too_wide";
         }
+      } else {
+        pick_reject_reason_ = "lying object orientation not measurable from depth PCA or GPT 3D axis -> re-observe";
+        RCLCPP_WARN(get_logger(), "[물체 방향] %s (pts=%zu)", pick_reject_reason_.c_str(), xy_b.size());
+        return "pick_unmeasured";
       }
     }
-    RCLCPP_INFO(
-      get_logger(), "[PICK] mode=%s | axis (%.3f, %+.3f) base_link, grasp z %.3f, radius %.3f, top %.3f -> %s",
+    RCLCPP_DEBUG(
+      get_logger(), "[집기] mode=%s | axis (%.3f, %+.3f) base_link, grasp z %.3f, radius %.3f, top %.3f -> %s",
       pick_mode_.c_str(), ax, ay, gz, obj_radius_, top,
       execute ? "EXECUTE" : "plan only (dry_run:=false enable_arm:=true to move)");
 
@@ -2454,36 +2938,27 @@ private:
       const std::string wall_side = detect_nearby_wall_side(ax, ay, q_pick_start);
       if (!wall_side.empty()) {
         pick_object_["wall_side"] = wall_side;
-        RCLCPP_INFO(
+        RCLCPP_DEBUG(
           get_logger(), "[PICK/WALL] Detected adjacent maze wall on '%s' side within 85 mm -> using steep wall-safe arc!",
           wall_side.c_str());
       }
-      // lying: a steep tool so the pads straddle the body (a level one grazed a PET top, real run 20261208-221304)
-      // lying: the modelled sag lift (33-38 mm) put the pads at the item top; the real side-pose droop was ~10 mm
-      const double sag_k = is_upright ? 1.0 : lying_sag_scale_;
-      const double min_pitch = is_upright ? 0.0 : lying_min_grasp_pitch_deg_;
-      auto plan = rag_db_->planSmoothArcFromRag({ax, ay, gz}, use_hw_sag_comp_, "", q_pick_start, wall_side, min_pitch,
-        sag_k);
-      if (!plan.success && !wall_side.empty()) {
-        plan = rag_db_->planSmoothArcFromRag({ax, ay, gz}, use_hw_sag_comp_, "", q_pick_start, "", min_pitch, sag_k);
-      }
-      if (!plan.success && min_pitch > 0.0) {
-        RCLCPP_WARN(get_logger(), "[PICK/RAG] no plan with pitch >= %.0f deg (%s) -> any pitch", min_pitch,
-          plan.reject_reason.c_str());
-        plan = rag_db_->planSmoothArcFromRag({ax, ay, gz}, use_hw_sag_comp_, "", q_pick_start, "", 0.0, sag_k);
+      json margin_swap = json(nullptr);
+      const auto plan = plan_pick_rag_arc(ax, ay, gz, is_upright, q_pick_start, wall_side, true, &margin_swap);
+      if (!margin_swap.is_null()) {
+        pick_object_["joint_margin_swap"] = margin_swap;
       }
       pick_tm_.rag_plan_s = secs_since(t_plan0);
       if (!plan.success) {
         pick_tm_.total_s = secs_since(t_pick0);
-        RCLCPP_ERROR(get_logger(), "[PICK/RAG] REJECTED by ActionAdapter/RAG: %s", plan.reject_reason.c_str());
+        RCLCPP_ERROR(get_logger(), "[집기 경로 거부] 안전 검사 실패: %s", plan.reject_reason.c_str());
         pick_reject_reason_ = plan.reject_reason;
         return "pick_out_of_reach";   // no arc from this base pose: the mission moves the base and retries
       }
       const double app_dur = static_cast<double>(plan.approach_waypoints_rad.size()) * plan.dt_s;
       const double lift_dur = static_cast<double>(plan.lift_waypoints_rad.size()) * plan.dt_s;
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(),
-        "[PICK/RAG] ACCEPTED record=%s (plan %.2f ms) | pitch %.1f deg | hw_sag_lift +%.1f mm | fk_err %.3f mm | "
+        "[집기 경로] ACCEPTED record=%s (plan %.2f ms) | pitch %.1f deg | hw_sag_lift +%.1f mm | fk_err %.3f mm | "
         "grasp [%.3f %.3f %.3f %.3f] | approach %zu pts (%.2f s @ 20Hz) | lift %zu pts (%.2f s @ 20Hz)",
         plan.selected_record_id.c_str(), pick_tm_.rag_plan_s * 1000.0,
         plan.pitch_deg, plan.hw_sag_lift_z_mm, plan.fk_error_mm,
@@ -2516,13 +2991,13 @@ private:
         g_traj.points.push_back(gpt);
         gripper_pub_->publish(g_traj);
         if (!g_known || g_cur < gripper_open_ - 0.004) {
-          RCLCPP_INFO(get_logger(), "[5/5 EXECUTE] opening gripper concurrently with dome-arc swing (%.2f s)...", gripper_move_time_s_);
+          RCLCPP_DEBUG(get_logger(), "[동작 실행] opening gripper concurrently with dome-arc swing (%.2f s)...", gripper_move_time_s_);
         }
         pick_tm_.gripper_open_s = secs_since(t_go);
       }
       const auto t_app = std::chrono::steady_clock::now();
       arm_pub_->publish(build_arm_trajectory(plan.approach_waypoints_rad, plan.dt_s));
-      RCLCPP_INFO(get_logger(), "[5/5 EXECUTE] publishing Sport 20Hz joint3-leading dome-arc approach (%.2f s)...", app_dur);
+      RCLCPP_DEBUG(get_logger(), "[동작 실행] publishing Sport 20Hz joint3-leading dome-arc approach (%.2f s)...", app_dur);
       const double wait_app_s = std::max(app_dur + 0.14, enable_gripper_ ? (gripper_move_time_s_ + 0.05) : 0.0);
       sleep_ros(wait_app_s);
       if (!plan.approach_waypoints_rad.empty()) {wait_arm_at(plan.approach_waypoints_rad.back(), 3.0 * app_dur + 1.0, "grasp pose");}
@@ -2532,55 +3007,187 @@ private:
         return "cancelled";
       }
 
-      if (enable_gripper_) {
-        const auto t_gc = std::chrono::steady_clock::now();
-        execute_gripper(false);
-        std::this_thread::sleep_for(120ms);
-        wait_gripper_settled();
-        pick_tm_.gripper_close_s = secs_since(t_gc);
-      }
-      bool holding = true;
-      double g_pos = gripper_close_;
+      struct LiftWatchGuard
+      {
+        GptActionNode * self;
+        ~LiftWatchGuard() {std::lock_guard<std::mutex> lk(self->js_mutex_); self->lift_watch_active_ = false;}
+      } lift_guard{this};
       {
         std::lock_guard<std::mutex> lock(js_mutex_);
-        if (gripper_seen_) {
-          g_pos = gripper_pos_m_;
-          holding = (g_pos > holding_threshold_m_);
+        lift_watch_active_ = false;
+        lift_watch_dropped_ = false;
+        lift_watch_opened_ = false;
+      }
+
+      const double open_thresh_m = gripper_open_ - 0.0015;
+      bool holding = dry_run_;
+      double g_pos = gripper_close_;
+      uint64_t lift_start_seq = 0;
+      if (enable_gripper_) {
+        const auto t_gc = std::chrono::steady_clock::now();
+        const auto gc = close_gripper_for_pick();
+        pick_tm_.gripper_close_s = secs_since(t_gc);
+        g_pos = gc.pos_m;
+        lift_start_seq = gc.settled_seq;
+        if (gc.status == GripCloseStatus::CANCELLED || cancel_) {
+          pick_tm_.total_s = secs_since(t_pick0);
+          return "cancelled";
         }
+        if (gc.status != GripCloseStatus::CONTACT_CANDIDATE) {
+          pick_tm_.total_s = secs_since(t_pick0);
+          const char * why_tag =
+            gc.status == GripCloseStatus::STILL_OPEN ? "gripper stayed open (no close response)" :
+            gc.status == GripCloseStatus::FEEDBACK_STALE ? "gripper /joint_states feedback stale" :
+            gc.status == GripCloseStatus::FULLY_CLOSED ? "fingers closed on empty air before lift" :
+            "gripper did not settle in contact band";
+          RCLCPP_WARN(
+            get_logger(), "[5/5 GRIP] lift blocked: %s (gripper %.4f m, valid [%.4f, %.4f] m, retries=%d)",
+            why_tag, g_pos, holding_threshold_m_, open_thresh_m, gc.retries);
+          pick_reject_reason_ = why_tag;
+          return gc.status == GripCloseStatus::FEEDBACK_STALE ? "error: gripper feedback stale" : "pick_missed";
+        }
+        holding = true;
+      } else if (!dry_run_) {
+        pick_tm_.total_s = secs_since(t_pick0);
+        pick_reject_reason_ = "enable_gripper is false";
+        return "error: gripper disabled";
+      }
+      if (plan.lift_waypoints_rad.empty()) {
+        pick_tm_.total_s = secs_since(t_pick0);
+        pick_reject_reason_ = "empty lift waypoints";
+        return "error: empty lift plan";
       }
       const auto t_lf = std::chrono::steady_clock::now();
       arm_pub_->publish(build_arm_trajectory(plan.lift_waypoints_rad, plan.dt_s));
-      RCLCPP_INFO(
-        get_logger(), "[5/5 EXECUTE] publishing Sport 20Hz smooth lift arc (%.2f s) | gripper %.4f m (holding=%s)",
-        lift_dur, g_pos, holding ? "YES" : "no");
-      // Watch the gripper through the lift (20 ms): an item that slips out lets the fingers close fully. Report
-      // it the moment it happens ("pick_dropped") instead of "picked" (Isaac runs 10-15: the item held at the
-      // close, then slipped during the 1.2 s lift, and was only noticed after the retrace).
-      const auto lift_timer = ros_timer();   // the lift trajectory runs on ROS (sim) time
+      std::array<uint64_t, 4> lift_arm_seq0{0, 0, 0, 0};
+      std::array<int64_t, 4> lift_arm_stamp0{0, 0, 0, 0};
+      {
+        std::lock_guard<std::mutex> lock(js_mutex_);
+        lift_arm_seq0 = arm_seq_;
+        lift_arm_stamp0 = arm_stamp_ns_;
+      }
+      RCLCPP_DEBUG(
+        get_logger(), "[동작 실행] publishing Sport 20Hz smooth lift arc (%.2f s) | gripper %.4f m (holding=YES)",
+        lift_dur, g_pos);
+      // Watch EVERY buffered /joint_states sample through the lift + arm arrival + one fresh post-arrival sample
+      // so transient dips between 20 ms polls or packets arriving right after `lift_dur` are always caught.
+      const auto lift_timer = ros_timer();
       double g_min = g_pos;
       double drop_s = -1.0;
+      bool opened_during_lift = false;
+      uint64_t scan_seq = lift_start_seq;
+      struct LiftGripSnap
+      {
+        double pos_m{0.0};
+        uint64_t seq{0};
+        int64_t grip_stamp_ns{0};
+        int64_t max_joint_stamp_ns{0};
+        std::chrono::steady_clock::time_point rx{};
+      };
+      auto drain_lift_hist = [&]() -> LiftGripSnap {
+          std::lock_guard<std::mutex> lock(js_mutex_);
+          g_min = std::min(g_min, lift_watch_min_m_);
+          if (holding && drop_s < 0.0 && lift_watch_dropped_) {
+            drop_s = lift_timer.elapsed();
+          }
+          if (holding && lift_watch_opened_) {
+            opened_during_lift = true;
+          }
+          for (const auto & s : gripper_hist_) {
+            if (s.seq <= scan_seq) {continue;}
+            scan_seq = s.seq;
+            g_min = std::min(g_min, s.pos_m);
+            if (holding && drop_s < 0.0 && s.pos_m <= holding_threshold_m_) {
+              drop_s = lift_timer.elapsed();
+            }
+            if (holding && s.pos_m >= open_thresh_m) {
+              opened_during_lift = true;
+            }
+          }
+          scan_seq = std::max(scan_seq, gripper_seq_);
+          int64_t max_ns = gripper_stamp_ns_;
+          for (size_t j = 0; j < 4; ++j) {
+            max_ns = std::max(max_ns, arm_stamp_ns_[j]);
+          }
+          return {gripper_pos_m_, scan_seq, gripper_stamp_ns_, max_ns, gripper_rx_steady_};
+        };
       while (!lift_timer.expired(lift_dur + 0.14) && !cancel_) {
         std::this_thread::sleep_for(20ms);
-        std::lock_guard<std::mutex> lock(js_mutex_);
-        if (!gripper_seen_) {continue;}
-        g_min = std::min(g_min, gripper_pos_m_);
-        if (holding && drop_s < 0.0 && gripper_pos_m_ <= holding_threshold_m_) {drop_s = lift_timer.elapsed();}
+        drain_lift_hist();
+      }
+      if (cancel_) {
+        pick_tm_.arm_lift_s = secs_since(t_lf);
+        pick_tm_.total_s = secs_since(t_pick0);
+        return "cancelled";
+      }
+      bool lift_arrived = true;
+      if (drop_s < 0.0) {
+        lift_arrived = wait_arm_at(
+          plan.lift_waypoints_rad.back(), 2.0 * lift_dur + 1.0, "lift pose", &lift_arm_seq0, &lift_arm_stamp0);
+        drain_lift_hist();
+      }
+      if (cancel_) {
+        pick_tm_.arm_lift_s = secs_since(t_lf);
+        pick_tm_.total_s = secs_since(t_pick0);
+        return "cancelled";
+      }
+      LiftGripSnap arrival_snap = drain_lift_hist();
+      double g_after = arrival_snap.pos_m;
+      bool got_post_lift_sample = dry_run_;
+      if (!dry_run_ && enable_gripper_ && lift_arrived && drop_s < 0.0) {
+        const uint64_t arrival_seq = arrival_snap.seq;
+        const int64_t arrival_floor_stamp_ns = arrival_snap.max_joint_stamp_ns;
+        const auto post_timer = ros_timer();
+        const auto post_t0 = std::chrono::steady_clock::now();
+        while (!post_timer.expired(0.35) && secs_since(post_t0) < (0.35 * sim_wall_cap_factor_ + 1.0) && !cancel_) {
+          const LiftGripSnap snap = drain_lift_hist();
+          g_after = snap.pos_m;
+          if (drop_s >= 0.0) {break;}
+          if (snap.seq > arrival_seq &&
+            arrival_floor_stamp_ns > 0 &&
+            snap.grip_stamp_ns > arrival_floor_stamp_ns &&
+            snap.rx >= post_t0)
+          {
+            got_post_lift_sample = true;
+            break;
+          }
+          std::this_thread::sleep_for(20ms);
+        }
+      }
+      if (cancel_) {
+        pick_tm_.arm_lift_s = secs_since(t_lf);
+        pick_tm_.total_s = secs_since(t_pick0);
+        return "cancelled";
       }
       pick_tm_.arm_lift_s = secs_since(t_lf);
       pick_tm_.total_s = secs_since(t_pick0);
-      RCLCPP_INFO(
-        get_logger(), "[5/5 LIFT] gripper at close %.4f m, min during lift %.4f m%s", g_pos, g_min,
+      RCLCPP_DEBUG(
+        get_logger(), "[5/5 LIFT] gripper at close %.4f m, post-lift %.4f m, min during lift %.4f m%s",
+        g_pos, g_after, g_min,
         drop_s >= 0.0 ? (" -> DROPPED " + std::to_string(drop_s).substr(0, 4) + " s into the lift").c_str() : "");
-      if (holding && drop_s >= 0.0) {
-        pick_reject_reason_ = "dropped " + std::to_string(drop_s).substr(0, 4) + " s into the lift";
+      if (holding && (drop_s >= 0.0 || (!dry_run_ && enable_gripper_ && g_after <= holding_threshold_m_))) {
+        pick_reject_reason_ = "dropped during lift";
         return "pick_dropped";
       }
-      if (holding) {start_grasp_check(g_pos);}
+      if (!lift_arrived) {
+        pick_reject_reason_ = "arm did not reach lift pose";
+        return "error: lift pose unverified";
+      }
+      if (!got_post_lift_sample) {
+        pick_reject_reason_ = "no fresh /joint_states after lift arrival";
+        return "error: lift grip unverified";
+      }
+      if (!dry_run_ && enable_gripper_ && (opened_during_lift || g_after >= open_thresh_m)) {
+        pick_reject_reason_ = "gripper opened above holding band after lift";
+        return "pick_missed";
+      }
+      if (holding) {start_grasp_check(g_after);}
+      if (cancel_) {return "cancelled";}
       return holding ? "picked" : "pick_missed";
     }
 
     if (!pick_client_->wait_for_action_server(3s)) {
-      RCLCPP_ERROR(get_logger(), "[PICK] %s not available (scripts/moveit.sh + scripts/pick.sh)", pick_action_.c_str());
+      RCLCPP_ERROR(get_logger(), "[집기 오류] 동작 서버를 찾지 못했습니다: %s", pick_action_.c_str());
       return "pick_unavailable";
     }
     PickObject::Goal goal;
@@ -2593,7 +3200,7 @@ private:
     goal.execute = execute;
     auto gh_future = pick_client_->async_send_goal(goal);
     if (gh_future.wait_for(5s) != std::future_status::ready || !gh_future.get()) {
-      RCLCPP_ERROR(get_logger(), "[PICK] goal rejected");
+      RCLCPP_ERROR(get_logger(), "[집기 오류] 동작 요청이 거부됐습니다");
       return "pick_rejected";
     }
     auto result_future = pick_client_->async_get_result(gh_future.get());
@@ -2604,8 +3211,8 @@ private:
       }
     }
     const auto r = result_future.get().result;
-    RCLCPP_INFO(
-      get_logger(), "[PICK] %s: %s | pitch %.0f deg | holding %s (gripper %.4f m) | %.1f s",
+    RCLCPP_DEBUG(
+      get_logger(), "[집기] %s: %s | pitch %.0f deg | holding %s (gripper %.4f m) | %.1f s",
       r->success ? "OK" : "FAILED", r->message.c_str(), r->pitch_deg, r->holding ? "YES" : "no",
       r->gripper_position_m, r->elapsed_s);
     if (!r->success) {return r->message.rfind("missed", 0) == 0 ? "pick_missed" : "pick_failed";}
@@ -2618,7 +3225,7 @@ private:
   std::string do_place(bool over_bin_lip)
   {
     if (!rag_db_) {
-      RCLCPP_ERROR(get_logger(), "[PLACE] CuRoboRagDb not initialized");
+      RCLCPP_ERROR(get_logger(), "[배치 오류] CuRobo 경로 데이터베이스가 준비되지 않았습니다");
       return "place_unavailable";
     }
     const auto q_now = current_arm_q();
@@ -2660,7 +3267,7 @@ private:
         px = std::clamp((*place_base_xy_)[0], 0.205, 0.258);
         py = std::clamp((*place_base_xy_)[1], -0.075, 0.075);
       }
-      RCLCPP_INFO(get_logger(), "[PLACE] bin spot requested (%.3f, %+.3f) m base -> (%.3f, %+.3f) m (joint1 %+.0f deg)",
+      RCLCPP_DEBUG(get_logger(), "[배치] bin spot requested (%.3f, %+.3f) m base -> (%.3f, %+.3f) m (joint1 %+.0f deg)",
         (*place_base_xy_)[0], (*place_base_xy_)[1], px, py, yaw_t * 180.0 / M_PI);
     } else if (!over_bin_lip && place_base_xy_) {
       // requested floor spot (base_link) on the same reach cylinder around joint1
@@ -2669,7 +3276,7 @@ private:
       const double r_clamped = std::clamp(std::hypot(rx_j1, ry_j1), 0.225, 0.335);
       px = joint1_x_m_ + r_clamped * std::cos(yaw_t);
       py = r_clamped * std::sin(yaw_t);
-      RCLCPP_INFO(get_logger(), "[PLACE] floor spot requested (%.3f, %+.3f) m base -> (%.3f, %+.3f) m",
+      RCLCPP_DEBUG(get_logger(), "[배치] floor spot requested (%.3f, %+.3f) m base -> (%.3f, %+.3f) m",
         (*place_base_xy_)[0], (*place_base_xy_)[1], px, py);
     }
     const double pz = over_bin_lip ? 0.036 : 0.024;
@@ -2677,19 +3284,20 @@ private:
 
     pick_tm_.attempted = true;
     const auto t_pl0 = std::chrono::steady_clock::now();
-    const auto plan = rag_db_->planSmoothPlaceFromRag(q_now, {px, py, pz}, over_bin_lip, use_hw_sag_comp_);
+    const auto plan = rag_db_->planSmoothPlaceFromRag(
+      q_now, {px, py, pz}, over_bin_lip, use_hw_sag_comp_, holding_threshold_m_);
     pick_tm_.rag_plan_s = secs_since(t_pl0);
     if (!plan.success) {
       pick_tm_.total_s = secs_since(t_pl0);
-      RCLCPP_ERROR(get_logger(), "[PLACE/RAG] REJECTED: %s", plan.reject_reason.c_str());
+      RCLCPP_ERROR(get_logger(), "[배치 경로 거부] 안전 검사 실패: %s", plan.reject_reason.c_str());
       return "place_failed";
     }
 
     const double desc_dur = static_cast<double>(plan.approach_waypoints_rad.size()) * plan.dt_s;
     const double ret_dur = static_cast<double>(plan.lift_waypoints_rad.size()) * plan.dt_s;
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(),
-      "[PLACE/RAG] ACCEPTED (%s) record=%s (%.2f ms) | target (%.3f, %+.3f, %.3f) m | fk_err %.3f mm | "
+      "[배치 경로] ACCEPTED (%s) record=%s (%.2f ms) | target (%.3f, %+.3f, %.3f) m | fk_err %.3f mm | "
       "descent %zu pts (%.2f s) -> gentle open (%.2f s) -> vertical retract %zu pts (%.2f s)",
       over_bin_lip ? "BIN_OVER_LIP" : "GENTLE_FLOOR",
       plan.selected_record_id.c_str(), pick_tm_.rag_plan_s * 1000.0,
@@ -2704,8 +3312,8 @@ private:
 
     const auto t_desc = std::chrono::steady_clock::now();
     arm_pub_->publish(build_arm_trajectory(plan.approach_waypoints_rad, plan.dt_s));
-    RCLCPP_INFO(
-      get_logger(), "[5/5 EXECUTE] Sport 20Hz %s descent (%.2f s)...",
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] Sport 20Hz %s descent (%.2f s)...",
       over_bin_lip ? "over-lip bin" : "gentle floor", desc_dur);
     sleep_ros(desc_dur + 0.14);
     if (!plan.approach_waypoints_rad.empty()) {wait_arm_at(plan.approach_waypoints_rad.back(), 3.0 * desc_dur + 1.0, "release pose");}
@@ -2728,8 +3336,8 @@ private:
 
     const auto t_ret = std::chrono::steady_clock::now();
     arm_pub_->publish(build_arm_trajectory(plan.lift_waypoints_rad, plan.dt_s));
-    RCLCPP_INFO(
-      get_logger(), "[5/5 EXECUTE] Sport 20Hz vertical-first retract to pose_look (%.2f s)...", ret_dur);
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] Sport 20Hz vertical-first retract to pose_look (%.2f s)...", ret_dur);
     sleep_ros(ret_dur + 0.14);
     // the verify frame must be taken from pose_look, not while still retracting (depth showed 0 points in the bin)
     if (!plan.lift_waypoints_rad.empty()) {wait_arm_at(plan.lift_waypoints_rad.back(), 3.0 * ret_dur + 1.0, "pose_look");}
@@ -3076,8 +3684,8 @@ private:
   void execute_base(double turn_deg, double forward_m)
   {
     if (dry_run_) {
-      RCLCPP_INFO(
-        get_logger(), "[5/5 EXECUTE] dry_run -> would turn %+.1f deg, drive %.3f m", turn_deg,
+      RCLCPP_DEBUG(
+        get_logger(), "[동작 실행] dry_run -> would turn %+.1f deg, drive %.3f m", turn_deg,
         forward_m);
       return;
     }
@@ -3111,8 +3719,8 @@ private:
       std::this_thread::sleep_for(50ms);
     }
     stop_base();
-    RCLCPP_INFO(
-      get_logger(), "[5/5 EXECUTE] %s turn %+.1f deg -> %s %.1f deg in %.2f s", cmd_vel_topic_.c_str(),
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] %s turn %+.1f deg -> %s %.1f deg in %.2f s", cmd_vel_topic_.c_str(),
       deg(angle), use_odom ? "odom" : "timed", use_odom ? dir * deg(turned) : deg(angle), secs_since(t0));
   }
 
@@ -3120,7 +3728,7 @@ private:
   {
     if (distance < 0.0 && !allow_reverse_) {
       RCLCPP_WARN(
-        get_logger(), "[5/5 EXECUTE] reverse %.3f m blocked (allow_reverse=false: nothing senses behind the robot)",
+        get_logger(), "[동작 실행] reverse %.3f m blocked (allow_reverse=false: nothing senses behind the robot)",
         distance);
       return;
     }
@@ -3144,8 +3752,8 @@ private:
       std::this_thread::sleep_for(50ms);
     }
     stop_base();
-    RCLCPP_INFO(
-      get_logger(), "[5/5 EXECUTE] %s drive %.3f m -> %s %.3f m in %.2f s", cmd_vel_topic_.c_str(),
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] %s drive %.3f m -> %s %.3f m in %.2f s", cmd_vel_topic_.c_str(),
       distance, use_odom ? "odom" : "timed", use_odom ? dir * moved : distance, secs_since(t0));
   }
 
@@ -3170,53 +3778,82 @@ private:
     point.time_from_start = rclcpp::Duration::from_seconds(arm_move_time_s_);
     traj.points.push_back(point);
     if (dry_run_) {
-      RCLCPP_INFO(get_logger(), "[5/5 EXECUTE] dry_run -> would move arm to %s", pose.c_str());
+      RCLCPP_DEBUG(get_logger(), "[동작 실행] dry_run -> would move arm to %s", pose.c_str());
       return;
     }
     arm_pub_->publish(traj);
-    RCLCPP_INFO(
-      get_logger(), "[5/5 EXECUTE] %s pose=%s in %.1f s", arm_topic_.c_str(), pose.c_str(),
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] %s pose=%s in %.1f s", arm_topic_.c_str(), pose.c_str(),
       arm_move_time_s_);
     sleep_ros(arm_move_time_s_);
   }
 
-  void execute_gripper(bool open)
+  void publish_gripper_target(double pos_m, double move_s)
   {
     trajectory_msgs::msg::JointTrajectory traj;
     traj.joint_names = {gripper_joint_};
     trajectory_msgs::msg::JointTrajectoryPoint point;
-    point.positions = {open ? gripper_open_ : gripper_close_};
-    point.time_from_start = rclcpp::Duration::from_seconds(gripper_move_time_s_);
+    point.positions = {pos_m};
+    point.time_from_start = rclcpp::Duration::from_seconds(move_s);
     traj.points.push_back(point);
+    gripper_pub_->publish(traj);
+  }
+
+  void execute_gripper(bool open, double move_s = -1.0)
+  {
+    if (move_s <= 0.0) {move_s = gripper_move_time_s_;}
+    const double target_pos = open ? gripper_open_ : gripper_close_;
     if (dry_run_) {
-      RCLCPP_INFO(get_logger(), "[5/5 EXECUTE] dry_run -> would %s gripper", open ? "open" : "close");
+      RCLCPP_DEBUG(get_logger(), "[동작 실행] dry_run -> would %s gripper", open ? "open" : "close");
       return;
     }
-    gripper_pub_->publish(traj);
-    RCLCPP_INFO(
-      get_logger(), "[5/5 EXECUTE] %s %s=%.3f m (%s)", gripper_topic_.c_str(),
-      gripper_joint_.c_str(), point.positions[0], open ? "open" : "close");
-    sleep_ros(gripper_move_time_s_);
+    publish_gripper_target(target_pos, move_s);
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] %s %s=%.3f m (%s)", gripper_topic_.c_str(),
+      gripper_joint_.c_str(), target_pos, open ? "open" : "close");
+    sleep_ros(move_s);
+    // Guard open commands (e.g. bin place release) against single-packet Wi-Fi loss when feedback is live
+    if (open) {
+      for (int retry = 1; retry <= 2 && !cancel_; ++retry) {
+        bool need_retry = false;
+        double cur_pos = gripper_open_;
+        {
+          std::lock_guard<std::mutex> lock(js_mutex_);
+          const auto age_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - gripper_rx_steady_).count();
+          if (gripper_seen_ && age_s < 0.40 && gripper_pos_m_ < gripper_open_ - 0.0035) {
+            need_retry = true;
+            cur_pos = gripper_pos_m_;
+          }
+        }
+        if (!need_retry) {break;}
+        RCLCPP_WARN(
+          get_logger(), "[5/5 GRIP] open retry #%d/2 (gripper still at %.4f m < %.4f m)",
+          retry, cur_pos, gripper_open_ - 0.0035);
+        publish_gripper_target(target_pos, std::min(move_s, 0.45));
+        sleep_ros(std::min(move_s, 0.45));
+      }
+    }
   }
 
   // ------------------------------------------------------------------ logging
   void log_timing(const ChatTiming & tm)
   {
     if (tm.transport == "websocket") {
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(),
         "[3/5 GPT RESPONSE] websocket %s | handshake %.3f | first event %.3f | completed %.3f s",
         tm.reused_connection ? "reused" : "NEW", tm.connect_s, tm.ttfb_s, tm.total_s);
     } else {
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(), "[3/5 GPT RESPONSE] inference(server) %.3f s | network+queue %.3f s",
         tm.server_s, tm.network_s);
-      RCLCPP_INFO(
+      RCLCPP_DEBUG(
         get_logger(),
         "[3/5 GPT RESPONSE]   build %.3f | dns %.3f | connect %.3f | tls %.3f | ttfb %.3f | total %.3f s",
         tm.build_s, tm.dns_s, tm.connect_s, tm.tls_s, tm.ttfb_s, tm.total_s);
     }
-    RCLCPP_INFO(
+    RCLCPP_DEBUG(
       get_logger(), "[3/5 GPT RESPONSE]   up %ld B | down %ld B | tokens in %d / out %d | tier %s | req %s",
       tm.upload_bytes, tm.download_bytes, tm.prompt_tokens, tm.completion_tokens,
       tm.service_tier.empty() ? "-" : tm.service_tier.c_str(), tm.request_id.c_str());
@@ -3247,7 +3884,7 @@ private:
       if (first != header) {  // columns changed: keep the old file, start a new one
         const std::string old = timing_log_ + "." + std::to_string(std::time(nullptr)) + ".old";
         std::filesystem::rename(timing_log_, old);
-        RCLCPP_WARN(get_logger(), "CSV columns changed, previous log moved to %s", old.c_str());
+        RCLCPP_WARN(get_logger(), "기록 항목 변경 | 이전 CSV를 이동했습니다: %s", old.c_str());
       }
     }
     const bool fresh = !std::filesystem::exists(timing_log_);
@@ -3268,58 +3905,338 @@ private:
       << '\n';
   }
 
-  // Wait until the fingers stop (moved < gripper_settle_tol_m over gripper_settle_window_s), at most
-  // gripper_settle_timeout_s: a fixed wait read the fingers still closing when the sim ran slower than real time
-  // (+8..15 mm, "holding=YES"), then they closed on nothing during the lift (Isaac lift trials 2026-12-06).
-  void wait_gripper_settled()
+  enum class GripCloseStatus
   {
-    if (dry_run_) {return;}
-    const auto t0 = std::chrono::steady_clock::now();
-    const auto timer = ros_timer();
-    double ref = 0.0;
-    double t_ref = 0.0;
-    bool have = false;
-    while (!timer.expired(gripper_settle_timeout_s_) && !cancel_) {
-      double pos;
+    CONTACT_CANDIDATE,
+    FULLY_CLOSED,
+    STILL_OPEN,
+    FEEDBACK_STALE,
+    TIMED_OUT,
+    CANCELLED
+  };
+
+  struct GripCloseResult
+  {
+    GripCloseStatus status{GripCloseStatus::TIMED_OUT};
+    double pos_m{0.0};
+    int retries{0};
+    double elapsed_s{0.0};
+    uint64_t settled_seq{0};
+  };
+
+  // Unified pick close + bounded Wi-Fi retry + packet-gap-safe multi-sample settle:
+  // 1) Never counts a /joint_states Wi-Fi gap (> 0.12 s in sensor OR receive time) as "fingers stopped"
+  //    (real 20261209-203137 carton: 0.20 s packet gap at 14.4 mm triggered lift while fingers were still closing).
+  // 2) Requires actual closing displacement (>= 0.8 mm from pre-close reading), so a lost close command when already
+  //    partially closed never passes as CONTACT_CANDIDATE.
+  // 3) Re-publishes close up to 2x if fresh /joint_states keeps arriving near open without closing progress.
+  // 4) Returns CONTACT_CANDIDATE ONLY from the verified multi-sample settle window (never on timeout fallback).
+  GripCloseResult close_gripper_for_pick()
+  {
+    const double open_thresh_m = gripper_open_ - 0.0015;
+    if (dry_run_) {
+      RCLCPP_DEBUG(get_logger(), "[동작 실행] dry_run -> would close gripper");
+      return {GripCloseStatus::CONTACT_CANDIDATE, 0.5 * (gripper_open_ + holding_threshold_m_), 0, 0.0};
+    }
+    const double move_s = gripper_close_time_s_ > 0.0 ? gripper_close_time_s_ : gripper_move_time_s_;
+    std::chrono::steady_clock::time_point t0{};
+    uint64_t start_seq = 0;
+    double start_pos = gripper_open_;
+    bool seen0 = false;
+    double start_age_s = 1e9;
+    bool pre_ok = false;
+    {
+      std::lock_guard<std::mutex> lock(js_mutex_);
+      t0 = std::chrono::steady_clock::now();
+      start_seq = gripper_seq_;
+      start_pos = gripper_pos_m_;
+      seen0 = gripper_seen_;
+      if (seen0) {
+        start_age_s = std::chrono::duration<double>(t0 - gripper_rx_steady_).count();
+      }
+      if (seen0 && std::isfinite(start_pos) && start_age_s <= 0.75) {
+        publish_gripper_target(gripper_close_, move_s);
+        pre_ok = true;
+      }
+    }
+    if (!pre_ok) {
+      RCLCPP_WARN(
+        get_logger(), "[5/5 GRIP] pre-close /joint_states missing or stale (seen=%d, age=%.2f s)",
+        seen0 ? 1 : 0, start_age_s);
+      return {GripCloseStatus::FEEDBACK_STALE, start_pos, 0, 0.0};
+    }
+    RCLCPP_DEBUG(
+      get_logger(), "[동작 실행] %s %s=%.3f m (close)",
+      gripper_topic_.c_str(), gripper_joint_.c_str(), gripper_close_);
+
+    const auto total_timer = ros_timer();
+    auto cmd_timer = ros_timer();
+    uint64_t cmd_seq = start_seq;
+    uint64_t proc_seq = start_seq;
+    const double tol_m = std::max(gripper_settle_tol_m_, 0.0004);
+    constexpr double kMaxSampleGapS = 0.12;
+    constexpr int kMaxCloseRetries = 2;
+    int retries = 0;
+    bool closing_travel = false;
+    bool hit_closed_limit = false;
+    std::deque<GripSample> win;
+
+    auto max_gap_s = [](const GripSample & a, const GripSample & b) {
+        const double rx_dt = std::chrono::duration<double>(b.rx - a.rx).count();
+        if (a.stamp_s > 0.0 && b.stamp_s > 0.0 && b.stamp_s >= a.stamp_s) {
+          return std::max(b.stamp_s - a.stamp_s, rx_dt);
+        }
+        return rx_dt;
+      };
+    auto span_s = [](const GripSample & a, const GripSample & b) {
+        if (a.stamp_s > 0.0 && b.stamp_s > 0.0 && b.stamp_s >= a.stamp_s) {
+          return b.stamp_s - a.stamp_s;
+        }
+        return std::chrono::duration<double>(b.rx - a.rx).count();
+      };
+
+    while (!total_timer.expired(gripper_settle_timeout_s_) &&
+      secs_since(t0) < (gripper_settle_timeout_s_ * sim_wall_cap_factor_ + 3.0))
+    {
+      if (cancel_) {
+        return {GripCloseStatus::CANCELLED, start_pos, retries, secs_since(t0)};
+      }
+      std::vector<GripSample> fresh;
+      bool seen = false;
+      double latest_pos = start_pos;
+      uint64_t latest_seq = start_seq;
+      std::chrono::steady_clock::time_point latest_rx{};
       {
         std::lock_guard<std::mutex> lock(js_mutex_);
-        if (!gripper_seen_) {return;}
-        pos = gripper_pos_m_;
+        seen = gripper_seen_;
+        latest_pos = gripper_pos_m_;
+        latest_seq = gripper_seq_;
+        latest_rx = gripper_rx_steady_;
+        for (const auto & s : gripper_hist_) {
+          if (s.seq > proc_seq) {fresh.push_back(s);}
+        }
       }
-      const double now_t = timer.elapsed();
-      if (!have || std::abs(pos - ref) > gripper_settle_tol_m_) {
-        ref = pos;
-        t_ref = now_t;
-        have = true;
-      } else if (now_t - t_ref >= gripper_settle_window_s_) {
-        RCLCPP_INFO(get_logger(), "[5/5 GRIP] fingers settled at %.4f m after %.2f s", pos, secs_since(t0));
-        return;
+      if (!fresh.empty() && fresh.front().seq > proc_seq + 1) {
+        win.clear();   // ring buffer wrapped (>120 samples): never bridge across evicted intermediate samples
       }
-      std::this_thread::sleep_for(20ms);
+      for (const auto & s : fresh) {
+        proc_seq = s.seq;
+        // CONTACT_CANDIDATE strictly requires >= 0.8 mm closing displacement from pre-close reading
+        if ((start_pos - s.pos_m) >= 0.0008) {
+          closing_travel = true;
+        }
+        if (s.pos_m <= holding_threshold_m_) {
+          hit_closed_limit = true;
+        }
+        if (!win.empty() && max_gap_s(win.back(), s) > kMaxSampleGapS) {
+          win.clear();   // sensor OR Wi-Fi burst gap: never bridge across missing/bursty feedback
+        }
+        win.push_back(s);
+        auto minmax_ok = [&]() {
+            double lo = win.front().pos_m, hi = win.front().pos_m;
+            for (const auto & w : win) {
+              lo = std::min(lo, w.pos_m);
+              hi = std::max(hi, w.pos_m);
+            }
+            return (hi - lo) <= tol_m;
+          };
+        while (win.size() > 1 && !minmax_ok()) {
+          win.pop_front();
+        }
+      }
+
+      const auto now_steady = std::chrono::steady_clock::now();
+      const double rx_age_s = seen ? std::chrono::duration<double>(now_steady - latest_rx).count() : 1e9;
+
+      // Bounded close retry when fresh feedback proves no closing travel occurred
+      const double retry_wait_s = std::max(0.28, 0.85 * move_s);
+      if (!closing_travel && !hit_closed_limit && seen && latest_seq > cmd_seq && rx_age_s < 0.35 &&
+        cmd_timer.elapsed() >= retry_wait_s)
+      {
+        bool newer_arrived = false;
+        bool still_fresh = false;
+        bool sent_retry = false;
+        {
+          std::lock_guard<std::mutex> lock(js_mutex_);
+          const double locked_age_s =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - gripper_rx_steady_).count();
+          if (gripper_seq_ != latest_seq) {
+            newer_arrived = true;
+          } else if (locked_age_s < 0.35) {
+            still_fresh = true;
+            if (retries < kMaxCloseRetries) {
+              publish_gripper_target(gripper_close_, move_s);
+              sent_retry = true;
+            }
+          }
+        }
+        if (newer_arrived) {
+          continue;   // ingest newly arrived feedback into closing_travel / win before retrying
+        }
+        if (sent_retry) {
+          ++retries;
+          RCLCPP_WARN(
+            get_logger(), "[5/5 GRIP] no closing motion after %.2f s (pos %.4f m, start %.4f m) -> close retry #%d/%d",
+            cmd_timer.elapsed(), latest_pos, start_pos, retries, kMaxCloseRetries);
+          cmd_seq = latest_seq;
+          cmd_timer = ros_timer();
+          win.clear();
+        } else if (still_fresh && cmd_timer.elapsed() >= retry_wait_s + 0.15) {
+          const auto fail_st = latest_pos >= open_thresh_m ? GripCloseStatus::STILL_OPEN : GripCloseStatus::TIMED_OUT;
+          RCLCPP_WARN(
+            get_logger(), "[5/5 GRIP] no closing travel (%.4f m) after %d retries (%.2f s)",
+            latest_pos, retries, secs_since(t0));
+          return {fail_st, latest_pos, retries, secs_since(t0)};
+        }
+      }
+
+      // Settle requires: lead-in since last command + >= 4 distinct fresh samples spanning >= gripper_settle_window_s
+      // without any >120 ms gap, and uniform band membership across the window. CONTACT_CANDIDATE additionally requires
+      // `closing_travel` (>= 0.8 mm actual closing travel), never merely dipping to `holding_threshold_m_`.
+      if ((closing_travel || hit_closed_limit) && cmd_timer.elapsed() >= std::min(0.18, 0.5 * move_s) &&
+        win.size() >= 4 && rx_age_s <= kMaxSampleGapS &&
+        span_s(win.front(), win.back()) >= gripper_settle_window_s_)
+      {
+        bool all_in_contact = closing_travel, all_closed = true, all_open = closing_travel;
+        for (const auto & w : win) {
+          if (!(w.pos_m > holding_threshold_m_ && w.pos_m < open_thresh_m)) {all_in_contact = false;}
+          if (!(w.pos_m <= holding_threshold_m_)) {all_closed = false;}
+          if (!(w.pos_m >= open_thresh_m)) {all_open = false;}
+        }
+        if (all_in_contact || all_closed || all_open) {
+          const double pos = win.back().pos_m;
+          const uint64_t settled_seq = win.back().seq;
+          const auto st = all_closed ? GripCloseStatus::FULLY_CLOSED :
+            all_open ? GripCloseStatus::STILL_OPEN :
+            GripCloseStatus::CONTACT_CANDIDATE;
+          // Only finalize settle when `settled_seq` is STILL the latest sample under `js_mutex_`.
+          // If even 1 newer sample arrived while unlocked, loop immediately (no sleep) so `win` ingests it;
+          // when `st == CONTACT_CANDIDATE`, arm `lift_watch_*` atomically inside this same lock.
+          bool newer_arrived = false;
+          bool became_stale = false;
+          {
+            std::lock_guard<std::mutex> lock(js_mutex_);
+            const double locked_age_s =
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - gripper_rx_steady_).count();
+            if (gripper_seq_ != settled_seq) {
+              newer_arrived = true;
+            } else if (locked_age_s > kMaxSampleGapS) {
+              became_stale = true;
+            } else if (st == GripCloseStatus::CONTACT_CANDIDATE) {
+              lift_watch_min_m_ = pos;
+              lift_watch_max_m_ = pos;
+              lift_watch_dropped_ = false;
+              lift_watch_opened_ = false;
+              lift_watch_active_ = true;
+            }
+          }
+          if (newer_arrived) {
+            continue;
+          }
+          if (became_stale) {
+            win.clear();
+            std::this_thread::sleep_for(15ms);
+            continue;
+          }
+          RCLCPP_DEBUG(
+            get_logger(), "[5/5 GRIP] fingers settled at %.4f m after %.2f s (%zu samples, retries=%d)",
+            pos, secs_since(t0), win.size(), retries);
+          return {st, pos, retries, secs_since(t0), settled_seq};
+        }
+      }
+      std::this_thread::sleep_for(15ms);
     }
-    RCLCPP_WARN(get_logger(), "[5/5 GRIP] fingers still moving after %.1f s", gripper_settle_timeout_s_);
+
+    // Timeout classification: NEVER return CONTACT_CANDIDATE without settling
+    bool seen = false;
+    double latest_pos = start_pos;
+    uint64_t latest_seq = start_seq;
+    double rx_age_s = 1e9;
+    {
+      std::lock_guard<std::mutex> lock(js_mutex_);
+      seen = gripper_seen_;
+      latest_pos = gripper_pos_m_;
+      latest_seq = gripper_seq_;
+      if (seen) {
+        rx_age_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - gripper_rx_steady_).count();
+      }
+    }
+    if (!seen || latest_seq == start_seq || rx_age_s > 0.50) {
+      RCLCPP_WARN(
+        get_logger(), "[5/5 GRIP] /joint_states feedback stale during close (seen=%d, new_samples=%llu, age=%.2f s)",
+        seen ? 1 : 0, static_cast<unsigned long long>(latest_seq - start_seq), rx_age_s);
+      return {GripCloseStatus::FEEDBACK_STALE, latest_pos, retries, secs_since(t0)};
+    }
+    if (latest_pos >= open_thresh_m) {
+      RCLCPP_WARN(get_logger(), "[그리퍼 시간 초과] 열린 상태 %.1fmm | %.1f초 대기", latest_pos, gripper_settle_timeout_s_);
+      return {GripCloseStatus::STILL_OPEN, latest_pos, retries, secs_since(t0)};
+    }
+    if (latest_pos <= holding_threshold_m_) {
+      RCLCPP_WARN(get_logger(), "[그리퍼 시간 초과] 닫힌 상태 %.1fmm | %.1f초 대기", latest_pos, gripper_settle_timeout_s_);
+      return {GripCloseStatus::FULLY_CLOSED, latest_pos, retries, secs_since(t0)};
+    }
+    RCLCPP_WARN(
+      get_logger(), "[5/5 GRIP] fingers did not settle (%.4f m, travel=%d) within %.1f s -> TIMED_OUT",
+      latest_pos, closing_travel ? 1 : 0, gripper_settle_timeout_s_);
+    return {GripCloseStatus::TIMED_OUT, latest_pos, retries, secs_since(t0)};
   }
 
-  // Wait until the arm's joints are within 0.03 rad of `q` (the trajectory end), at most `timeout_s`: a fixed
-  // wall-clock wait opened / closed the gripper while the arm was still moving when the sim ran slower than real
-  // time (Isaac 2026-12-06: items released mid-air above the bin, none landed inside).
-  void wait_arm_at(const std::array<double, 4> & q, double timeout_s, const char * what)
+  // Wait until the arm's joints are within 0.035 rad of `q` (the trajectory end), at most `timeout_s`.
+  // When `after_seq` is non-null, requires every arm joint to have received at least one fresh sample since `*after_seq`.
+  bool wait_arm_at(
+    const std::array<double, 4> & q, double timeout_s, const char * what,
+    const std::array<uint64_t, 4> * after_seq = nullptr,
+    const std::array<int64_t, 4> * after_stamp_ns = nullptr)
   {
-    if (dry_run_) {return;}
+    if (dry_run_) {return true;}
     const auto t0 = std::chrono::steady_clock::now();
     const auto timer = ros_timer();
-    double err = 0.0;
-    while (!timer.expired(timeout_s) && !cancel_) {
-      const auto now_q = current_arm_q();
-      err = 0.0;
-      for (size_t j = 0; j < 4; ++j) {err = std::max(err, std::abs(now_q[j] - q[j]));}
-      if (err < 0.03) {
-        RCLCPP_INFO(get_logger(), "[5/5 ARM] at %s (+%.2f s after the timed wait)", what, secs_since(t0));
-        return;
+    double err = 1e9;
+    while (!timer.expired(timeout_s) && secs_since(t0) < (timeout_s * sim_wall_cap_factor_ + 5.0) && !cancel_) {
+      unsigned seen_mask = 0;
+      std::array<double, 4> now_q{};
+      std::array<uint64_t, 4> cur_seq{};
+      std::array<int64_t, 4> cur_stamp_ns{};
+      std::array<std::chrono::steady_clock::time_point, 4> cur_rx{};
+      std::chrono::steady_clock::time_point now_st{};
+      {
+        std::lock_guard<std::mutex> lock(js_mutex_);
+        now_st = std::chrono::steady_clock::now();
+        seen_mask = arm_seen_mask_;
+        now_q = arm_q_;
+        cur_seq = arm_seq_;
+        cur_stamp_ns = arm_stamp_ns_;
+        cur_rx = arm_rx_steady_;
+      }
+      bool fresh_all = ((seen_mask & 0x0Fu) == 0x0Fu);
+      if (fresh_all && after_seq) {
+        for (size_t j = 0; j < 4; ++j) {
+          const double age_s = std::chrono::duration<double>(now_st - cur_rx[j]).count();
+          const bool stamp_advanced = !after_stamp_ns ||
+            (cur_stamp_ns[j] > 0 && cur_stamp_ns[j] > (*after_stamp_ns)[j]);
+          if (cur_seq[j] <= (*after_seq)[j] || !stamp_advanced || cur_rx[j] < t0 || age_s > 0.50) {
+            fresh_all = false;
+            break;
+          }
+        }
+      }
+      if (fresh_all) {
+        err = 0.0;
+        bool finite_ok = true;
+        for (size_t j = 0; j < 4; ++j) {
+          const double d = std::abs(now_q[j] - q[j]);
+          if (!std::isfinite(d)) {finite_ok = false; break;}
+          err = std::max(err, d);
+        }
+        if (finite_ok && err < 0.035) {
+          RCLCPP_DEBUG(get_logger(), "[5/5 ARM] at %s (+%.2f s after the timed wait)", what, secs_since(t0));
+          return true;
+        }
       }
       std::this_thread::sleep_for(20ms);
     }
-    RCLCPP_WARN(get_logger(), "[5/5 ARM] not at %s after %.1f s (max joint error %.3f rad)", what, timeout_s, err);
+    RCLCPP_WARN(get_logger(), "[팔 이동 시간 초과] 목표=%s | %.1f초 | 최대 관절 오차=%.3frad", what, timeout_s, err);
+    return false;
   }
 
   // save the latest wrist frame as <id>.jpg (+ gripper position in <id>.json), for place diagnosis
@@ -3338,7 +4255,7 @@ private:
     }
     const std::string jpeg(f->color.data.begin(), f->color.data.end());
     save(id, jpeg, f->depth.data, "frame", json({{"gripper_m", g}}).dump());
-    RCLCPP_INFO(get_logger(), "[5/5 FRAME] %s saved (gripper %.4f m)", id.c_str(), g);
+    RCLCPP_DEBUG(get_logger(), "[5/5 FRAME] %s saved (gripper %.4f m)", id.c_str(), g);
   }
 
   // one GPT request at a time: the WebSocket transport carries a single request (pick steps, bin VLM, grasp check)
@@ -3349,53 +4266,111 @@ private:
     return client_->chat_with_image(system, user, jpeg, schema_json);
   }
 
-  // Fresh wrist frame now (the arm is still at the end of the lift), GPT on a separate thread. Publishes
-  // {"stamp_s", "holding": true/false/null, "reason", "request_s", "gripper_m", "id"} on /gpt_action/grasp_check;
-  // holding null = no frame / GPT error. Raw output and the frame are saved as <run>_grasp.{jpg,json}.
+  // Fresh wrist frame now (after wait_arm_at("lift pose") + post-lift gripper sample), GPT on a separate thread.
+  // Publishes {"stamp_s", "capture_stamp_s", "status": "held"|"empty"|"unclear", "holding": true/false/null,
+  // "transparent", "target_name", "reason", "request_s", "gripper_m", "id"} on /gpt_action/grasp_check.
+  // 3-way `status` separates unobstructed empty jaws ("empty", e.g. 1796816272_grasp.jpg) from close-up transparent
+  // or glare-occluded grasps ("unclear", e.g. 1796816282_grasp.jpg) so mission_node does not drop a held PET bottle.
   void start_grasp_check(double gripper_m)
   {
     if (!grasp_check_enabled_) {return;}
+    const int64_t req_id = run_req_id_.load();
+    const bool transparent = is_transparent_like();
+    const std::string target_name = run_target_name_;
     RgbdFrame::ConstSharedPtr frame;
     try {
       frame = wait_frame(std::chrono::steady_clock::now());
     } catch (const std::exception & e) {
-      publish_grasp(json(nullptr), std::string("no frame: ") + e.what(), 0.0, gripper_m, "");
+      publish_grasp(req_id, json(nullptr), "unclear", std::string("no frame: ") + e.what(), 0.0, gripper_m, "",
+        0.0, transparent, target_name);
       return;
     }
-    if (grasp_thread_.joinable()) {grasp_thread_.join();}
+    // Snapshot gripper position RIGHT AT frame capture (before joining any previous thread)
+    double g_at_frame = gripper_m;
+    {
+      std::lock_guard<std::mutex> lock(js_mutex_);
+      if (gripper_seen_) {g_at_frame = gripper_pos_m_;}
+    }
+    const double cap_stamp_s = static_cast<double>(frame->header.stamp.sec) +
+      static_cast<double>(frame->header.stamp.nanosec) * 1e-9;
     const std::string jpeg(frame->color.data.begin(), frame->color.data.end());
-    const std::string id = std::to_string(std::time(nullptr)) + "_grasp";
-    grasp_thread_ = std::thread([this, jpeg, id, gripper_m, depth = frame->depth.data]() {
+    const uint64_t seq_id = ++grasp_check_seq_;
+    const std::string id = std::to_string(std::time(nullptr)) + "_r" +
+      std::to_string(req_id >= 0 ? req_id : 0) + "_grasp_" + std::to_string(seq_id);
+    if (grasp_thread_.joinable()) {grasp_thread_.join();}
+    grasp_thread_ = std::thread(
+      [this, req_id, jpeg, id, g_at_frame, cap_stamp_s, transparent, target_name, depth = frame->depth.data]() {
         static const std::string system =
-          "You check a robot grasp. The image is from a camera on the robot's wrist, just after the two-finger "
-          "gripper closed on a piece of floor trash (can, PET bottle or paper pack) and lifted it. The two "
-          "gripper fingers are at the bottom of the image. Decide only whether an object is held between the "
-          "fingers. Fingers closed on nothing, or an object lying on the floor below / beside the fingers, is "
-          "not holding.";
+          "You check a robot grasp from a wrist camera mounted right above a two-finger parallel gripper just after "
+          "lifting floor trash (can, clear/labeled PET bottle, or paper carton). The black left finger is near the "
+          "bottom-center and the right finger is toward the bottom-right. First inspect the contact region between "
+          "the fingers and classify `status` into:\n"
+          "- \"held\": an object is pinched or pressed against the finger(s). IMPORTANT: a clear PET bottle held "
+          "close to the wrist lens often fills the right side right next to the black finger as a large vertical "
+          "glossy/specular plastic wall, dent, or faint refractive edge rather than a distant bottle outline.\n"
+          "- \"empty\": ONLY when you clearly see unobstructed empty floor/carpet directly in the gap between the "
+          "inner gripping pads (or the fingers are closed on nothing / the target is clearly lying untouched on the "
+          "floor beyond the fingertips).\n"
+          "- \"unclear\": close-up transparent plastic, specular glare, blur, or occlusion hides the inner pad gap "
+          "so you cannot verify unobstructed empty floor between the fingers.";
         static const json grasp_schema = {
           {"type", "object"}, {"additionalProperties", false},
-          {"required", {"holding", "reason"}},
-          {"properties", {{"holding", {{"type", "boolean"}}},
-            {"reason", {{"type", "string"}, {"description", "short, what is between the fingers"}}}}}};
+          {"required", {"status", "reason"}},
+          {"properties", {
+            {"status", {{"type", "string"}, {"enum", {"held", "empty", "unclear"}}}},
+            {"reason", {{"type", "string"}, {"description", "short evidence from the contact region between fingers"}}}
+          }}};
         const auto t0 = std::chrono::steady_clock::now();
+        std::string raw_content;
         try {
-          const ChatResult r = chat(system, "Is an object held between the gripper fingers?", jpeg, grasp_schema);
+          const std::string user_q = "Check the contact gap between the gripper fingers (expected target: '" +
+            (target_name.empty() ? std::string("trash") : target_name) +
+            (transparent ? "', transparent plastic): is it held, clearly empty, or unclear?" :
+              "'): is it held, clearly empty, or unclear?");
+          const ChatResult r = chat(system, user_q, jpeg, grasp_schema);
+          raw_content = r.content;
           const double dt = secs_since(t0);
-          const json out = json::parse(r.content);
-          save(id, jpeg, depth, "grasp_check", r.content);
-          publish_grasp(out.value("holding", false), out.value("reason", ""), dt, gripper_m, id);
+          // Save raw input frame + raw response BEFORE parsing so malformed responses still preserve evidence
+          save(id, jpeg, depth, "grasp_check", raw_content);
+          const json out = json::parse(raw_content);
+          if (!out.is_object()) {throw std::runtime_error("grasp_check JSON is not an object");}
+          const std::string st = out.contains("status") && out["status"].is_string() ?
+            out["status"].get<std::string>() : std::string("unclear");
+          const std::string rsn = out.contains("reason") && out["reason"].is_string() ?
+            out["reason"].get<std::string>() : std::string("");
+          const json holding_val = (st == "held") ? json(true) : (st == "empty") ? json(false) : json(nullptr);
+          publish_grasp(req_id, holding_val, st, rsn, dt, g_at_frame, id,
+            cap_stamp_s, transparent, target_name);
         } catch (const std::exception & e) {
-          publish_grasp(json(nullptr), std::string("GPT error: ") + e.what(), secs_since(t0), gripper_m, id);
+          if (raw_content.empty()) {
+            save(id, jpeg, depth, "grasp_check", json({{"error", e.what()}}).dump());
+          }
+          publish_grasp(req_id, json(nullptr), "unclear", std::string("GPT error: ") + e.what(), secs_since(t0),
+            g_at_frame, id, cap_stamp_s, transparent, target_name);
         }
       });
   }
 
   void publish_grasp(
-    const json & holding, const std::string & reason, double request_s, double gripper_m, const std::string & id)
+    int64_t req_id, const json & holding, const std::string & status, const std::string & reason,
+    double request_s, double gripper_m, const std::string & id, double capture_stamp_s, bool transparent,
+    const std::string & target_name)
   {
-    const json msg = {{"stamp_s", now().seconds()}, {"holding", holding}, {"reason", reason},
-      {"request_s", request_s}, {"gripper_m", gripper_m}, {"id", id}};
-    RCLCPP_INFO(get_logger(), "[GRASP CHECK] %s", msg.dump().c_str());
+    const json msg = {
+      {"req_id", req_id},
+      {"stamp_s", now().seconds()},
+      {"capture_stamp_s", capture_stamp_s},
+      {"status", status},
+      {"holding", holding},
+      {"transparent", transparent},
+      {"target_name", target_name},
+      {"reason", reason},
+      {"request_s", request_s},
+      {"gripper_m", gripper_m},
+      {"holding_threshold_m", holding_threshold_m_},
+      {"id", id}
+    };
+    RCLCPP_DEBUG(get_logger(), "[GRASP CHECK] %s", msg.dump().c_str());
     std_msgs::msg::String m;
     m.data = msg.dump();
     grasp_pub_->publish(m);
@@ -3403,15 +4378,23 @@ private:
 
   void save(
     const std::string & id, const std::string & jpeg, const std::vector<uint8_t> & depth_png,
-    const std::string & instruction, const std::string & content) const
+    const std::string & instruction, const std::string & content,
+    const std::string & prompt = "") const
   {
     if (save_dir_.empty()) {return;}
     std::filesystem::create_directories(save_dir_);
     std::ofstream(save_dir_ + "/" + id + ".jpg", std::ios::binary) << jpeg;
     std::ofstream(save_dir_ + "/" + id + "_depth.png", std::ios::binary).write(
       reinterpret_cast<const char *>(depth_png.data()), static_cast<std::streamsize>(depth_png.size()));
-    json rec = {{"instruction", instruction}, {"model", client_->model()},
-      {"response", json::parse(content)}};
+    json parsed;
+    try {
+      parsed = json::parse(content);
+    } catch (const std::exception &) {
+      parsed = json{{"raw_unparsed", content}};
+    }
+    json rec = {{"instruction", instruction}, {"model", client_->model()}, {"response", parsed}};
+    // Exact user text sent with the image (system prompt is fixed in system_prompt()), for tools/mission_view.py
+    if (!prompt.empty()) {rec["prompt"] = prompt;}
     std::ofstream(save_dir_ + "/" + id + ".json") << rec.dump(2);
   }
 
@@ -3426,7 +4409,9 @@ private:
   bool wrist_camera_mode_{true}, use_rag_db_{true}, use_hw_sag_comp_{true};
   std::string rag_db_path_, pick_mode_{"curobo_rag_arc"};
   int rag_top_k_{3};
-  double holding_threshold_m_{-0.0034};
+  double pick_min_joint_margin_deg_{10.0};
+  double holding_threshold_m_{-0.0063};
+  bool upright_carton_orient_gate_{false};
   double max_distance_m_, max_angle_deg_, linear_speed_, angular_speed_, max_image_age_s_;
   double motion_timeout_s_;
   int max_steps_;
@@ -3460,16 +4445,43 @@ private:
   PickTiming pick_tm_;
   std::vector<std::string> history_;
 
+  struct GripSample
+  {
+    uint64_t seq{0};
+    double stamp_s{0.0};
+    std::chrono::steady_clock::time_point rx{};
+    double pos_m{0.0};
+  };
+
   mutable std::mutex js_mutex_;
   std::array<double, 4> arm_q_{FactrioKinematics::kPoseLookRad};
+  std::array<uint64_t, 4> arm_seq_{0, 0, 0, 0};
+  std::array<int64_t, 4> arm_stamp_ns_{0, 0, 0, 0};
+  std::array<std::chrono::steady_clock::time_point, 4> arm_rx_steady_{};
   unsigned arm_seen_mask_{0};
   double gripper_pos_m_{0.0192};
   bool gripper_seen_{false};
+  uint64_t gripper_seq_{0};
+  int64_t gripper_stamp_ns_{0};
+  double gripper_stamp_s_{0.0};
+  std::chrono::steady_clock::time_point gripper_rx_steady_{};
+  std::deque<GripSample> gripper_hist_;
+  bool lift_watch_active_{false};
+  double lift_watch_min_m_{0.0};
+  double lift_watch_max_m_{0.0};
+  bool lift_watch_dropped_{false};
+  bool lift_watch_opened_{false};
+  std::atomic<uint64_t> grasp_check_seq_{0};
 
   std::mutex frame_mutex_;
   mutable std::mutex chat_mutex_;
   std::thread grasp_thread_;
+  std::thread keepalive_;   // websocket keep-warm (ws_keepalive_idle_s)
+  std::mutex keepalive_mutex_;
+  std::condition_variable keepalive_cv_;
+  bool keepalive_stop_{false};
   bool grasp_check_enabled_{true};
+  double gripper_close_time_s_{0.35};
   double gripper_settle_tol_m_{0.0003}, gripper_settle_window_s_{0.15}, gripper_settle_timeout_s_{2.5};
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr grasp_pub_;
   RgbdFrame::ConstSharedPtr latest_frame_;
@@ -3490,6 +4502,9 @@ private:
   std::chrono::steady_clock::time_point odom_rx_{};
 
   std::atomic<bool> busy_{false};
+  std::atomic<bool> hold_for_go_{false}, go_{false};   // held request ({"hold": true}) and its release
+  std::atomic<int64_t> run_req_id_{-1};
+  double hold_timeout_s_{20.0};
   std::atomic<bool> cancel_{false};
   double sim_wall_cap_factor_{10.0};
   std::thread worker_;
@@ -3515,10 +4530,20 @@ private:
   double lying_min_grasp_pitch_deg_{35.0};
   double lying_sag_scale_{0.4};
   bool lying_grasp_footprint_mid_{true};
+  bool near_wall_free_end_{false};
+  bool wall_face_exclude_{true};
+  double wall_free_end_min_dist_m_{0.065};
+  bool cut_off_reapproach_{true};
+  bool lying_reapproach_before_low_pitch_{true};
+  bool obj_top_cut_{false};             // last measured object reaches the top image row
+  bool run_reposition_ok_{false};       // request: the mission can still re-approach this item
+  bool pick_intent_{false};             // instruction-level pick intent (active from Step 1 before GPT outputs "pick")
+  bool place_intent_{false};            // instruction-level place intent (active from Step 1)
   std::optional<std::array<double, 2>> place_base_xy_;   // per request: floor place spot in base_link
   // widest object the open jaws take (m): 0.0306 + 2 * 0.0192 - 0.006 = 0.063
   double grip_max_width() const {return grip_gap_zero_m_ + 2.0 * gripper_open_ - grip_clear_m_;}
   std::vector<std::array<double, 2>> obj_pts_odom_;   // last measured object footprint (odom, m)
+  std::vector<std::array<double, 2>> obj_top_pts_odom_;   // top-face points in odom (standing carton minAreaRect)
   bool obj_top_ok_{false};   // top-face centre of the last measured object (standing item: its axis)
   double obj_top_x_base_{0.0}, obj_top_y_base_{0.0}, obj_top_odom_x_{0.0}, obj_top_odom_y_{0.0};
   // GPT visual geometry hints (hybrid RGB shape/axis + 3D Wrist-TF depth/ray-plane reconstruction)

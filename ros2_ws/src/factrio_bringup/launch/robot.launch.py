@@ -5,6 +5,8 @@
   - approach_controller:=true: factrio_navigation approach_controller_node (ApproachPoint, closed loop on
     /odom on the robot) for the mission's fine approach / start-pose alignment
   - rgbd_relay:=true (hardware): factrio_perception rgbd_relay_node -> /rgbd/frame (5 Hz) for the PC
+  - bumper_guard:=true (hardware): factrio_navigation bumper_guard_node gates /cmd_vel -> /cmd_vel_guarded ->
+    diff_drive_controller on the robot, stopping linear motion into a LiDAR obstacle without the Wi-Fi delay
 Started by `sbr` (PC, over SSH), `br` and scripts/robot_bringup.sh (on the robot).
 
   ros2 launch factrio_bringup robot.launch.py mode:=hardware color_profile:=424,240,15 depth_profile:=424,240,15
@@ -36,6 +38,10 @@ def controller_config(mode):
     # mock / isaac: the ros2_control system has no IMU sensor -> wheel-only rotation
     cfg = yaml.safe_load(path.read_text())
     cfg['diff_drive_controller']['ros__parameters']['imu_sensor_name'] = ''
+    if mode == 'isaac':
+        # sim time advances one Isaac app update (~1/30 s) at a time, so a 50 Hz loop on /clock runs at 30 Hz and
+        # the controller_manager diagnostics report 'bad periodicity' all run long; ask for what the clock gives
+        cfg['controller_manager']['ros__parameters']['update_rate'] = 30
     out = tempfile.NamedTemporaryFile('w', prefix='factrio_controllers_', suffix='.yaml', delete=False)
     yaml.safe_dump(cfg, out)
     out.close()
@@ -90,11 +96,22 @@ def start(context):
                           parameters=[clock, {'rate_hz': 3.0}], output='screen'))
     if arg('approach_controller') == 'true':
         nodes.append(Node(package='factrio_navigation', executable='approach_controller_node',
-                          parameters=[clock, {'max_angular': 0.4}], output='screen'))
+                          parameters=[clock, {'max_linear': 0.18, 'max_reverse_linear': 0.08,
+                                              'k_linear': 1.00, 'max_accel': 0.22,
+                                              'max_angular': 0.85, 'k_angular': 1.75, 'max_ang_decel': 0.72,
+                                              'bumper_abort_s': 0.40}], output='screen'))
+    base_cmd = '/cmd_vel'
+    if mode == 'hardware' and arg('bumper_guard') == 'true':
+        base_cmd = '/cmd_vel_guarded'
+        nodes.append(Node(package='factrio_navigation', executable='bumper_guard_node',
+                          parameters=[{'cmd_vel_in': '/cmd_vel', 'cmd_vel_out': base_cmd,
+                                       'front_min_m': 0.032, 'front_base_m': 0.014,
+                                       'front_fine_vx': 0.085, 'front_fine_gain_s': 0.28,
+                                       'front_gain_s': 0.88}], output='screen'))
     spawner = Node(package='controller_manager', executable='spawner',
                    arguments=[*controllers, '--param-file', config, '--activate-as-group', '--switch-timeout', '120',
                               '--controller-ros-args',
-                              '-r /diff_drive_controller/cmd_vel:=/cmd_vel -r /diff_drive_controller/odom:=/odom -r /imu_broadcaster/imu:=/imu'])
+                              f'-r /diff_drive_controller/cmd_vel:={base_cmd} -r /diff_drive_controller/odom:=/odom -r /imu_broadcaster/imu:=/imu'])
     nodes.append(spawner)
     if mode == 'hardware':
         # own spawner: a battery broadcaster that fails to load must not hold back the arm / base group
@@ -121,6 +138,8 @@ def generate_launch_description():
         DeclareLaunchArgument('pi_cam_relay', default_value='true', choices=['true', 'false'],
                               description='Front RPi Camera V2 + AprilTag 3D pose relay (/pi_cam/compressed, /pi_cam/bin_tag_pose); '
                                           'the sensor streams only while a /pi_cam topic has a subscriber'),
+        DeclareLaunchArgument('bumper_guard', default_value='true', choices=['true', 'false'],
+                              description='Robot-local LiDAR bumper gate in front of diff_drive_controller (hardware only)'),
         DeclareLaunchArgument('stereo', default_value='false'),
         DeclareLaunchArgument('opencr_port', default_value='/dev/ttyACM0'),
         DeclareLaunchArgument('lidar_port', default_value='/dev/ttyUSB0'),

@@ -23,10 +23,11 @@ constexpr double kUpperUp = 0.128;
 constexpr double kForearm = 0.124;
 constexpr double kTool = 0.126;
 
+// measured limits intersected with the URDF ones (same as ActionAdapterConfig::joint_limits)
 constexpr std::array<std::array<double, 2>, 4> kCalibratedLimits{{
   {-3.1032, 3.0986},
-  {-2.0985, 1.5064},
-  {-1.5324, 1.5064},
+  {-2.0985, 1.5000},
+  {-1.5000, 1.5064},
   {-1.1965, 1.9313}
 }};
 
@@ -574,6 +575,51 @@ std::string CuRoboRagDb::formatPromptContext(
   return ss.str();
 }
 
+double CuRoboRagDb::planJointMarginRad(const SmoothArcPlanResult & plan)
+{
+  double m = FactrioKinematics::jointMarginRad(plan.q_grasp_rad);
+  for (const auto & q : plan.approach_waypoints_rad) {m = std::min(m, FactrioKinematics::jointMarginRad(q));}
+  for (const auto & q : plan.lift_waypoints_rad) {m = std::min(m, FactrioKinematics::jointMarginRad(q));}
+  return m;
+}
+
+SmoothArcPlanResult CuRoboRagDb::planWithJointMargin(
+  const std::array<double, 3> & target_base_xyz_m,
+  bool use_hw_sag_comp,
+  const std::optional<std::array<double, 4>> & current_q_opt,
+  double min_grasp_pitch_deg,
+  double sag_scale,
+  double min_margin_rad,
+  int top_k,
+  const std::string & wall_side,
+  double active_holding_threshold_m) const
+{
+  const std::string app_key = use_hw_sag_comp ? "approach_arc_sag_20hz_rad" : "approach_arc_20hz_rad";
+  const bool has_wall = (wall_side == "back" || wall_side == "left" || wall_side == "right");
+  const double eff_min_pitch = has_wall ? std::max(min_grasp_pitch_deg, 45.0) : min_grasp_pitch_deg;
+  SmoothArcPlanResult res;
+  res.reject_reason = "no_grid_record_with_joint_margin";
+  if (has_wall) {
+    auto pw = planSmoothArcFromRag(
+      target_base_xyz_m, use_hw_sag_comp, "", current_q_opt, wall_side, eff_min_pitch, sag_scale,
+      active_holding_threshold_m);
+    if (pw.success && planJointMarginRad(pw) >= min_margin_rad) {return pw;}
+  }
+  for (const auto & h : retrieveByXyz(target_base_xyz_m, "any", 1, top_k, false)) {
+    if (h.source != "curobo_grid_20hz" || !h.full_json.contains(app_key) || h.full_json.at(app_key).empty()) {
+      continue;
+    }
+    const auto & e = h.full_json.at(app_key).back();
+    const double end_pitch = (e[1].get<double>() + e[2].get<double>() + e[3].get<double>()) * 180.0 / M_PI;
+    if (eff_min_pitch > 0.0 && end_pitch < eff_min_pitch - 1.0) {continue;}
+    auto p = planSmoothArcFromRag(
+      target_base_xyz_m, use_hw_sag_comp, h.record_id, current_q_opt, wall_side, eff_min_pitch, sag_scale,
+      active_holding_threshold_m);
+    if (p.success && planJointMarginRad(p) >= min_margin_rad) {return p;}
+  }
+  return res;
+}
+
 SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
   const std::array<double, 3> & target_base_xyz_m,
   bool use_hw_sag_comp,
@@ -581,7 +627,8 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
   const std::optional<std::array<double, 4>> & current_q_opt,
   const std::string & wall_side,
   double min_grasp_pitch_deg,
-  double sag_scale) const
+  double sag_scale,
+  double active_holding_threshold_m) const
 {
   SmoothArcPlanResult res;
   res.target_base_xyz_m = target_base_xyz_m;
@@ -623,13 +670,15 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
       sqlite3_finalize(st_w);
     }
   }
+  const bool has_wall = (wall_side == "back" || wall_side == "left" || wall_side == "right");
+  const double eff_min_pitch = has_wall ? std::max(min_grasp_pitch_deg, 45.0) : min_grasp_pitch_deg;
   if (!ref_opt) {
     // Real run 20261208-221304: a lying PET got grid_arc_0108 (sag arc ends at 12 deg pitch): the level jaws only
-    // grazed the bottle top and closed on air 3 times. Lying items skip such records (36 of 133 lying cells).
-    auto hits = retrieveByXyz(target_base_xyz_m, "any", 1, min_grasp_pitch_deg > 0.0 ? 30 : 3, false);
+    // grazed the bottle top and closed on air 3 times. Lying items and wall-adjacent fallbacks skip shallow records.
+    auto hits = retrieveByXyz(target_base_xyz_m, "any", 1, eff_min_pitch > 0.0 ? 30 : 3, false);
     for (const auto & h : hits) {
       if (h.source == "curobo_grid_20hz" &&
-        (min_grasp_pitch_deg <= 0.0 || arc_end_pitch_deg(h) >= min_grasp_pitch_deg - 1.0))
+        (eff_min_pitch <= 0.0 || arc_end_pitch_deg(h) >= eff_min_pitch - 1.0))
       {
         ref_opt = h;
         break;
@@ -689,7 +738,7 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
   const double end_pitch_deg =
     (base_app.back()[1] + base_app.back()[2] + base_app.back()[3]) * 180.0 / M_PI;
   double chosen_pitch_deg = end_pitch_deg;
-  for (int p_int = std::max(12, static_cast<int>(std::ceil(min_grasp_pitch_deg))); p_int <= 84; ++p_int) {
+  for (int p_int = std::max(12, static_cast<int>(std::ceil(eff_min_pitch))); p_int <= 84; ++p_int) {
     const double p_deg = static_cast<double>(p_int);
     if (std::abs(p_deg - end_pitch_deg) > 32.0 && std::abs(p_deg - ref.pitch_deg) > 32.0) {
       continue;
@@ -804,19 +853,38 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
     prev_q = wp;
   }
 
-  res.success = true;
-  res.selected_record_id = ref.record_id;
-  res.pitch_deg = chosen_pitch_deg;
-  res.hw_sag_lift_z_mm = sag_lift_m * 1000.0;
-  res.dt_s = j.value("dt_s", 0.05);
-  res.gripper_open_m = grip_open;
-  res.gripper_closed_m = grip_closed;
-  res.holding_threshold_m = j.value("holding_threshold_m", -0.0034);
-  res.q_grasp_rad = q_grasp;
+  const double actual_pitch_deg = (q_grasp[1] + q_grasp[2] + q_grasp[3]) * 180.0 / M_PI;
+  if (eff_min_pitch > 0.0 && actual_pitch_deg < eff_min_pitch - 1.5) {
+    std::ostringstream oss;
+    oss << "grasp_pitch_" << std::fixed << std::setprecision(1) << actual_pitch_deg
+        << "deg_below_min_" << eff_min_pitch << "deg";
+    res.reject_reason = oss.str();
+    return res;
+  }
   res.planned_ee_fk_m = FactrioKinematics::armForwardKinematics(q_grasp);
   res.fk_error_mm = std::hypot(
     std::hypot(res.planned_ee_fk_m[0] - tcp_goal[0], res.planned_ee_fk_m[1] - tcp_goal[1]),
     res.planned_ee_fk_m[2] - tcp_goal[2]) * 1000.0;
+  // Never report success when exact IK failed and fell back to an unmorphed distant grid cell (e.g. 47.1 mm short
+  // at r_j1 = 0.365 m in real run 20261210-084716 -> closed on empty air instead of moving the base closer).
+  constexpr double kMaxPickFkErrMm = 12.0;
+  if (res.fk_error_mm > kMaxPickFkErrMm) {
+    std::ostringstream oss;
+    oss << "ik_unreachable_fk_err_" << std::fixed << std::setprecision(1) << res.fk_error_mm
+        << "mm_exceeds_" << kMaxPickFkErrMm << "mm";
+    res.reject_reason = oss.str();
+    return res;
+  }
+
+  res.success = true;
+  res.selected_record_id = ref.record_id;
+  res.pitch_deg = actual_pitch_deg;
+  res.hw_sag_lift_z_mm = sag_lift_m * 1000.0;
+  res.dt_s = j.value("dt_s", 0.05);
+  res.gripper_open_m = grip_open;
+  res.gripper_closed_m = grip_closed;
+  res.holding_threshold_m = active_holding_threshold_m;
+  res.q_grasp_rad = q_grasp;
   res.approach_waypoints_rad = std::move(final_app);
   res.lift_waypoints_rad = std::move(final_lift);
   return res;
@@ -826,7 +894,8 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothPlaceFromRag(
   const std::array<double, 4> & current_q,
   const std::array<double, 3> & target_place_xyz_m,
   bool over_bin_lip,
-  bool use_hw_sag_comp) const
+  bool use_hw_sag_comp,
+  double active_holding_threshold_m) const
 {
   SmoothArcPlanResult res;
   res.target_base_xyz_m = target_place_xyz_m;
@@ -900,24 +969,34 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothPlaceFromRag(
   double best_max_dq = 1e9;
   const double end_pitch_deg =
     (base_desc.back()[1] + base_desc.back()[2] + base_desc.back()[3]) * 180.0 / M_PI;
+  const bool elevated_bin_drop = over_bin_lip && target_place_xyz_m[2] >= 0.075;
+  const bool high_side_wall_drop = over_bin_lip && target_place_xyz_m[2] >= 0.10;
   double chosen_pitch_deg = end_pitch_deg;
-  for (int p_int = 14; p_int <= 82; ++p_int) {
-    const double p_deg = static_cast<double>(p_int);
-    if (std::abs(p_deg - end_pitch_deg) > 32.0 && std::abs(p_deg - ref.pitch_deg) > 32.0) {
-      continue;
-    }
-    auto cand = FactrioKinematics::armInverseKinematics(tcp_goal, p_deg * M_PI / 180.0, 0.032);
-    if (!cand) {
-      continue;
-    }
-    double mdq = 0.0;
-    for (size_t k = 0; k < 4; ++k) {
-      mdq = std::max(mdq, std::abs((*cand)[k] - base_desc.back()[k]));
-    }
-    if (mdq < best_max_dq) {
-      best_max_dq = mdq;
-      q_exact = cand;
-      chosen_pitch_deg = p_deg;
+  for (int pass = 0; pass < (high_side_wall_drop ? 2 : 1) && !q_exact; ++pass) {
+    for (int p_int = 14; p_int <= 82; ++p_int) {
+      const double p_deg = static_cast<double>(p_int);
+      // On diagonal/side-arm drops across a 160 mm tall bin side wall (`pz >= 0.10 m`), pass 0 enforces downward pitch
+      // in `[26, 54]` deg so `wrist_j4` (`z_ee + 0.126 * sin(pitch)`) stays >= 195 mm above floor (>= +35 mm above the
+      // 160 mm side wall) while still keeping the jaw pointing cleanly downward into the bin.
+      if (high_side_wall_drop && pass == 0 && (p_deg < 26.0 || p_deg > 54.0)) {
+        continue;
+      }
+      if (!elevated_bin_drop && std::abs(p_deg - end_pitch_deg) > 32.0 && std::abs(p_deg - ref.pitch_deg) > 32.0) {
+        continue;
+      }
+      auto cand = FactrioKinematics::armInverseKinematics(tcp_goal, p_deg * M_PI / 180.0, 0.032);
+      if (!cand) {
+        continue;
+      }
+      double mdq = 0.0;
+      for (size_t k = 0; k < 4; ++k) {
+        mdq = std::max(mdq, std::abs((*cand)[k] - base_desc.back()[k]));
+      }
+      if (mdq < best_max_dq) {
+        best_max_dq = mdq;
+        q_exact = cand;
+        chosen_pitch_deg = p_deg;
+      }
     }
   }
 
@@ -927,25 +1006,34 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothPlaceFromRag(
   }
   std::array<double, 4> dq_end{0.0, 0.0, 0.0, 0.0};
   std::array<double, 4> q_place = use_hw_sag_comp ? ref.q_grasp_sag_comp_rad : ref.q_grasp_rad;
-  if (q_exact && best_max_dq <= 0.45) {
+  const double max_dq_gate = elevated_bin_drop ? 1.05 : 0.45;
+  if (q_exact && best_max_dq <= max_dq_gate) {
     for (size_t k = 0; k < 4; ++k) {
       dq_end[k] = (*q_exact)[k] - base_desc.back()[k];
     }
     q_place = *q_exact;
   }
+  (void)chosen_pitch_deg;
 
   // Morph descent from live `current_q` -> exact `q_place` (with high-clearance turret slew if `|dq_start[0]| > 0.32`)
   double max_start_off = 0.0;
   for (double v : dq_start) {max_start_off = std::max(max_start_off, std::abs(v));}
+  double max_end_off = 0.0;
+  for (double v : dq_end) {max_end_off = std::max(max_end_off, std::abs(v));}
 
   std::vector<std::array<double, 4>> final_desc;
-  if (std::abs(dq_start[0]) > 0.32) {
-    const std::array<double, 4> q_high_slew{q_rec_start[0], -1.25, 0.90, 0.65};  // z_ee ~ 0.27 m above LiDAR!
-    double max_slew = 0.0;
-    for (size_t k = 0; k < 4; ++k) {
-      max_slew = std::max(max_slew, std::abs(current_q[k] - q_high_slew[k]));
+  if (std::abs(dq_start[0]) > 0.32 || high_side_wall_drop) {
+    // High-clearance approach pose (`z_ee ~ 0.27 m` = 120 mm above the 160 mm side wall, `r_j1 ~ 0.18 m` inside robot
+    // perimeter) before extending outward over the 160 mm bin side wall so even a hanging held item clears the rim!
+    // Account for `s * 1.8` elevation compression AND quintic 1.875 peak slope so every loaded step stays <= 0.08 rad (<= 1.6 rad/s).
+    const std::array<double, 4> q_high_slew{q_place[0], -1.25, 0.90, 0.65};
+    double max_elev = 0.0;
+    const double d_yaw = std::abs(current_q[0] - q_high_slew[0]);
+    for (size_t k = 1; k < 4; ++k) {
+      max_elev = std::max(max_elev, std::abs(current_q[k] - q_high_slew[k]));
     }
-    const size_t n_slew = std::max<size_t>(5, static_cast<size_t>(std::ceil(max_slew / 0.11)));
+    const size_t n_slew = std::max<size_t>(
+      5, static_cast<size_t>(std::ceil(std::max(1.8 * 1.875 * max_elev, 1.875 * d_yaw) / 0.08)));
     for (size_t i = 0; i < n_slew; ++i) {
       const double s = static_cast<double>(i + 1) / static_cast<double>(n_slew);
       const double s_elev = quinticMinJerk(std::min(1.0, s * 1.8));
@@ -963,9 +1051,13 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothPlaceFromRag(
     }
   }
 
+  double max_morph = 0.0;
+  for (size_t k = 0; k < 4; ++k) {
+    max_morph = std::max(max_morph, std::abs(dq_end[k] - dq_start[k]));
+  }
   const size_t n_desc = std::max(
     base_desc.size(),
-    static_cast<size_t>(std::ceil(base_desc.size() + max_start_off / 0.09)));
+    static_cast<size_t>(std::ceil(base_desc.size() + 1.875 * max_morph / 0.08)));
 
   for (size_t i = 0; i < n_desc; ++i) {
     const double s = static_cast<double>(i + 1) / static_cast<double>(n_desc);
@@ -976,6 +1068,10 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothPlaceFromRag(
     const double w = quinticMinJerk(s);
     std::array<double, 4> wp{};
     for (size_t k = 0; k < 4; ++k) {
+      if (k == 0 && high_side_wall_drop) {
+        wp[0] = q_place[0];
+        continue;
+      }
       const double b_val = (1.0 - frac) * base_desc[i0][k] + frac * base_desc[i1][k];
       wp[k] = b_val + (1.0 - w) * dq_start[k] + w * dq_end[k];
     }
@@ -983,15 +1079,23 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothPlaceFromRag(
   }
   final_desc.back() = q_place;
 
-  std::vector<std::array<double, 4>> final_ret(base_ret.size());
+  const size_t n_ret = std::max(
+    base_ret.size(),
+    static_cast<size_t>(std::ceil(base_ret.size() + 1.5 * max_end_off / 0.08)));
+  std::vector<std::array<double, 4>> final_ret(n_ret);
   const bool keep_side_turret = std::abs(q_place[0]) > 0.18;
-  for (size_t i = 0; i < base_ret.size(); ++i) {
-    const double s = (base_ret.size() <= 1) ? 0.0 :
-      1.0 - static_cast<double>(i) / static_cast<double>(base_ret.size() - 1);
+  for (size_t i = 0; i < n_ret; ++i) {
+    const double u_ret = (n_ret <= 1) ? 0.0 : static_cast<double>(i) / static_cast<double>(n_ret - 1);
+    const double idx_f = u_ret * static_cast<double>(base_ret.size() - 1);
+    const size_t i0 = std::min(base_ret.size() - 1, static_cast<size_t>(std::floor(idx_f)));
+    const size_t i1 = std::min(base_ret.size() - 1, i0 + 1);
+    const double frac = idx_f - static_cast<double>(i0);
+    const double s = 1.0 - u_ret;
     const double w = s * s * (3.0 - 2.0 * s);
     for (size_t k = 0; k < 4; ++k) {
+      const double b_val = (1.0 - frac) * base_ret[i0][k] + frac * base_ret[i1][k];
       const double wk = (k == 0 && keep_side_turret) ? 1.0 : w;
-      final_ret[i][k] = base_ret[i][k] + wk * dq_end[k];
+      final_ret[i][k] = b_val + wk * dq_end[k];
     }
   }
 
@@ -1017,22 +1121,69 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothPlaceFromRag(
     prev_q = wp;
   }
 
-  res.success = true;
-  res.selected_record_id = ref.record_id;
-  res.pitch_deg = chosen_pitch_deg;
-  res.hw_sag_lift_z_mm = sag_lift_m * 1000.0;
-  res.dt_s = j.value("dt_s", 0.05);
-  res.gripper_open_m = grip_open;
-  res.gripper_closed_m = grip_closed;
-  res.holding_threshold_m = j.value("holding_threshold_m", -0.0034);
-  res.q_grasp_rad = q_place;
   res.planned_ee_fk_m = FactrioKinematics::armForwardKinematics(q_place);
   res.fk_error_mm = std::hypot(
     std::hypot(res.planned_ee_fk_m[0] - tcp_goal[0], res.planned_ee_fk_m[1] - tcp_goal[1]),
     res.planned_ee_fk_m[2] - tcp_goal[2]) * 1000.0;
+  constexpr double kMaxPlaceFkErrMm = 22.0;
+  if (res.fk_error_mm > kMaxPlaceFkErrMm) {
+    std::ostringstream oss;
+    oss << "place_ik_unreachable_fk_err_" << std::fixed << std::setprecision(1) << res.fk_error_mm
+        << "mm_exceeds_" << kMaxPlaceFkErrMm << "mm";
+    res.reject_reason = oss.str();
+    return res;
+  }
+
+  const double actual_place_pitch_deg = (q_place[1] + q_place[2] + q_place[3]) * 180.0 / M_PI;
+  res.success = true;
+  res.selected_record_id = ref.record_id;
+  res.pitch_deg = actual_place_pitch_deg;
+  res.hw_sag_lift_z_mm = sag_lift_m * 1000.0;
+  res.dt_s = j.value("dt_s", 0.05);
+  res.gripper_open_m = grip_open;
+  res.gripper_closed_m = grip_closed;
+  res.holding_threshold_m = active_holding_threshold_m;
+  res.q_grasp_rad = q_place;
   res.approach_waypoints_rad = std::move(final_desc);
   res.lift_waypoints_rad = std::move(final_ret);
   return res;
+}
+
+AdapterResult CuRoboRagDb::validateTrajectoryAtDt(
+  const std::array<double, 4> & start_q,
+  const std::vector<std::array<double, 4>> & waypoints,
+  double gripper_m,
+  double exec_dt_s,
+  double max_vel_rad_s) const
+{
+  AdapterResult ok;
+  ok.accepted = true;
+  if (exec_dt_s <= 1e-4) {
+    ok.accepted = false;
+    ok.reject_reason = "invalid_exec_dt_s";
+    return ok;
+  }
+  const double max_step = std::min(adapter_.config().max_step_delta_rad, max_vel_rad_s * exec_dt_s);
+  std::array<double, 4> prev = start_q;
+  for (size_t i = 0; i < waypoints.size(); ++i) {
+    const auto & wp = waypoints[i];
+    const auto chk = adapter_.validate({0.0, 0.0, wp[0], wp[1], wp[2], wp[3], gripper_m, 0.0}, prev);
+    if (!chk.accepted) {
+      ok.accepted = false;
+      ok.reject_reason = "wp_" + std::to_string(i) + ": " + chk.reject_reason;
+      return ok;
+    }
+    for (size_t k = 0; k < 4; ++k) {
+      const double dq = std::abs(wp[k] - prev[k]);
+      if (dq > max_step + 1e-6) {
+        ok.accepted = false;
+        ok.reject_reason = "wp_" + std::to_string(i) + "_vel_exceeded_joint" + std::to_string(k + 1);
+        return ok;
+      }
+    }
+    prev = wp;
+  }
+  return ok;
 }
 
 RagEvaluationResult CuRoboRagDb::evaluateRawOpenAiJson(

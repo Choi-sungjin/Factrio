@@ -290,6 +290,23 @@ bool TrashDetector::in_active_circle(double x, double y) const
   return false;
 }
 
+void TargetRegistry::merge_into(Target & t, const Detection & d, const std::string & label)
+{
+  const double wsum = t.n_pts + d.n_pts;
+  t.x = (t.x * t.n_pts + d.x * d.n_pts) / wsum;
+  t.y = (t.y * t.n_pts + d.y * d.n_pts) / wsum;
+  t.height_m = std::max(t.height_m, d.height_m);
+  if (d.length_m >= t.length_m) {t.yaw_rad = d.yaw_rad;}   // the most complete footprint gives the axis
+  t.length_m = std::max(t.length_m, d.length_m);
+  t.width_m = std::max(t.width_m, d.width_m);
+  t.n_pts += d.n_pts;
+  t.range_m = std::min(t.range_m, d.range_m);
+  if (std::find(t.seen_in.begin(), t.seen_in.end(), label) == t.seen_in.end()) {
+    t.seen_in.push_back(label);
+    t.n_obs += 1;
+  }
+}
+
 int TargetRegistry::add(const Detection & d, const std::string & label)
 {
   int best = -1;
@@ -317,20 +334,66 @@ int TargetRegistry::add(const Detection & d, const std::string & label)
     targets_.push_back(t);
     return t.id;
   }
-  Target & t = targets_[best];
-  const double wsum = t.n_pts + d.n_pts;
-  t.x = (t.x * t.n_pts + d.x * d.n_pts) / wsum;
-  t.y = (t.y * t.n_pts + d.y * d.n_pts) / wsum;
-  t.height_m = std::max(t.height_m, d.height_m);
-  if (d.length_m >= t.length_m) {t.yaw_rad = d.yaw_rad;}   // the most complete footprint gives the axis
-  t.length_m = std::max(t.length_m, d.length_m);
-  t.width_m = std::max(t.width_m, d.width_m);
-  t.n_pts += d.n_pts;
-  t.range_m = std::min(t.range_m, d.range_m);
-  if (std::find(t.seen_in.begin(), t.seen_in.end(), label) == t.seen_in.end()) {
-    t.seen_in.push_back(label);
-    t.n_obs += 1;
+  merge_into(targets_[best], d, label);
+  return targets_[best].id;
+}
+
+int TargetRegistry::add_for_query(
+  const Detection & d, const std::string & label,
+  double query_x, double query_y, double query_radius_m)
+{
+  // 1) Prefer normal spatial gate against OPEN targets only (never swallow a live verify detection into a terminal
+  // `picked`/`gone` record sitting nearby).
+  int open_best = -1;
+  double open_best_dist = std::numeric_limits<double>::infinity();
+  for (size_t k = 0; k < targets_.size(); ++k) {
+    const Target & t = targets_[k];
+    if (t.status == "picked" || t.status == "gone") {continue;}
+    const double dist = std::hypot(t.x - d.x, t.y - d.y);
+    const double gate = std::min(merge_max_m_,
+        std::max(merge_radius_m_, 0.5 * std::max(t.length_m, d.length_m) + 0.03));
+    if (dist < gate && dist < open_best_dist) {
+      open_best = static_cast<int>(k);
+      open_best_dist = dist;
+    }
   }
+  if (open_best >= 0) {
+    merge_into(targets_[open_best], d, label);
+    return targets_[open_best].id;
+  }
+
+  // 2) Otherwise, check if this close-range verify detection uniquely belongs to the queried open target at
+  // (query_x, query_y) whose initial far-range (1.0-1.2 m) stereo depth position drifted 75-130 mm along the ray
+  // (real 20261210-172252: standing PET #0 at (1050, 198) -> close verify (1117, 146), 84.8 mm > 77.5 mm gate).
+  const double qd = std::hypot(d.x - query_x, d.y - query_y);
+  const double qgate = std::min(merge_max_m_, std::max(0.08, query_radius_m) + 0.5 * d.length_m);
+  if (qd <= qgate) {
+    int q_idx = -1;
+    int q_matches = 0;
+    for (size_t k = 0; k < targets_.size(); ++k) {
+      const Target & t = targets_[k];
+      if (t.status == "picked" || t.status == "gone") {continue;}
+      const double td = std::hypot(t.x - query_x, t.y - query_y);
+      if (td <= 0.045 && std::hypot(t.x - d.x, t.y - d.y) <= merge_max_m_) {
+        q_idx = static_cast<int>(k);
+        ++q_matches;
+      }
+    }
+    if (q_matches == 1 && q_idx >= 0) {
+      merge_into(targets_[q_idx], d, label);
+      return targets_[q_idx].id;
+    }
+  }
+
+  // 3) Brand-new live object observed during verify (do not merge into terminal `picked`/`gone` targets).
+  Target t;
+  t.id = next_id_++;
+  t.x = d.x; t.y = d.y;
+  t.height_m = d.height_m; t.length_m = d.length_m; t.width_m = d.width_m;
+  t.yaw_rad = d.yaw_rad;
+  t.n_obs = 1; t.n_pts = d.n_pts; t.range_m = d.range_m;
+  t.seen_in.push_back(label);
+  targets_.push_back(t);
   return t.id;
 }
 

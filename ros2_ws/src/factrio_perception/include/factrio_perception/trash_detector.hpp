@@ -175,12 +175,19 @@ public:
   // merge into the closest target within max(merge_radius, half the larger footprint) (<= merge_max);
   // returns the target id
   int add(const Detection & d, const std::string & label);
+  // Close-range spot re-check (`verify_*`): if normal merge misses due to far-range stereo scatter (e.g. 85 mm on
+  // upright transparent PET at 1.2 m), merge into the open target being queried at `(query_x, query_y)`.
+  int add_for_query(
+    const Detection & d, const std::string & label,
+    double query_x, double query_y, double query_radius_m);
   bool set_status(int id, const std::string & status);
   void restore(const Target & t);   // reload a saved target (keeps its id)
   void clear() {targets_.clear(); next_id_ = 0;}
+  int next_id() const {return next_id_;}
   const std::vector<Target> & targets() const {return targets_;}
 
 private:
+  void merge_into(Target & t, const Detection & d, const std::string & label);
   double merge_radius_m_, merge_max_m_;
   std::vector<Target> targets_;
   int next_id_{0};

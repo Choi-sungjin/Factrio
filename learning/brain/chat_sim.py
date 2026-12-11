@@ -58,7 +58,7 @@ def first_kind(text, kinds):
 
 
 def bin_zone(x, y):
-    return x < 1.20 and y > 1.40
+    return y > 1.40 and any(abs(x - bx) < .32 for bx, _ in B.BIN_XY.values())
 
 
 class SimWorld:
@@ -67,7 +67,7 @@ class SimWorld:
         self.p_block = prior.get('p_block', .35)
         self.lying_p = prior.get('lying_p', .3)
         self._layout(prior.get('absent'))
-        self.robot, self.th = list(B.START_XY), 0.
+        self.robot, self.th = list(B.START_XY), B.START_TH
         self.explored, self.patrol_n = False, 0
         self.dyn = dict(present=False, xy=None, known=False, t_vanish=0., t_next=10.)
         # 사전 상태
@@ -229,7 +229,7 @@ class SimWorld:
         visited = 7 - (int(self.rng.integers(1, 3)) if self.dyn['present'] else 0)
         self.advance(DUR['patrol'])
         self._discover(.99, .99)
-        self.robot, self.th = list(B.START_XY), 0.
+        self.robot, self.th = list(B.START_XY), B.START_TH
         self.explored = True
         self._see_dyn()
         new = [k for k, it in self.items.items() if it['known'] and k not in before]
@@ -370,14 +370,14 @@ class SimWorld:
         if not self._move(tgt):
             return B.res(False, B.s_blocked(B.PLACE_KO[p]), 'blocked')
         if p == 'start':
-            self.th = 0.
+            self.th = B.START_TH
         self.at = p
         return B.res(True, B.s_goto(B.PLACE_KO[p], True))
 
     def sk_reset(self, a):
         self.advance(DUR['reset'])
         self._layout(None)
-        self.robot, self.th, self.explored = list(B.START_XY), 0., False
+        self.robot, self.th, self.explored = list(B.START_XY), B.START_TH, False
         self.dyn.update(present=False, xy=None, known=False)
         return B.res(True, B.S_RESET)
 

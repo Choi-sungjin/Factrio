@@ -4,9 +4,10 @@
 # Do not run the relay on the PC: pulling raw images over Wi-Fi starves DDS discovery.
 set -e
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/log_style.sh"
 
 if [ ! -f "$ROOT/.env" ]; then
-  echo "missing $ROOT/.env (copy .env.example and fill OPENAI_API_KEY, OPENAI_VLM_MODEL)" >&2
+  factrio_log 오류 GPT "설정 파일 .env가 없습니다. API 키와 모델 설정을 확인하세요." >&2
   exit 1
 fi
 set -a; source "$ROOT/.env"; set +a
@@ -17,6 +18,7 @@ if [ -f "$ROOT/scripts/shortcuts.bash" ]; then
 fi
 
 mkdir -p "$ROOT/logs"
+factrio_banner GPT "GPT 조작 노드 실행 | ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-미설정}"
 ROS_ARGS=(
   --params-file "$ROOT/ros2_ws/src/factrio_policy/config/gpt_action.yaml"
   -p "timing_log:=$ROOT/logs/gpt_action_timing.csv"

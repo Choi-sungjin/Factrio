@@ -1,7 +1,7 @@
 // Autonomous 3-Trash Recycling Mission Orchestrator (VLA + Retry + 3 AprilTag Bins + Return-to-Start).
 //
 // Guarantees ZERO deadlocks / freezes:
-//   1. Loops up to `target_trash_count` (default 3; classes may repeat arbitrarily, e.g. 2 PET + 1 can).
+//   1. In full missions, continues until can, PET bottle, and paper pack are all verified in their bins.
 //   2. Automatic VLA retry up to `max_retries` (default 2 -> up to 3 total attempts/item):
 //      on missed grasp (`gripper_left_joint <= holding_threshold_m`) or timeout, opens gripper,
 //      lifts arm to `ready` (backs up `retreat_distance_m` only when set > 0; default 0: nothing senses behind),
@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <ctime>
 #include <deque>
@@ -27,11 +29,14 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <vector>
 
+#include <control_msgs/action/follow_joint_trajectory.hpp>
 #include <control_msgs/msg/float64_values.hpp>
+#include <control_msgs/msg/joint_tolerance.hpp>
 #include <nlohmann/json.hpp>
 
 #include <opencv2/aruco.hpp>
@@ -49,6 +54,8 @@
 #include <nav2_msgs/action/spin.hpp>
 #include <nav2_msgs/srv/clear_entire_costmap.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -72,6 +79,7 @@
 #include "factrio_interfaces/srv/search_capture.hpp"
 
 using namespace std::chrono_literals;
+using FollowJointTrajectory = control_msgs::action::FollowJointTrajectory;
 using NavigateToPose = nav2_msgs::action::NavigateToPose;
 using Spin = nav2_msgs::action::Spin;
 using ComputePathToPose = nav2_msgs::action::ComputePathToPose;
@@ -95,6 +103,7 @@ public:
     dry_run_ = declare_parameter<bool>("dry_run", false);
 
     target_trash_count_ = declare_parameter<int>("target_trash_count", 3);
+    require_all_trash_types_ = declare_parameter<bool>("require_all_trash_types", true);
     max_retries_ = declare_parameter<int>("max_retries", 2);
     return_to_start_always_ = declare_parameter<bool>("return_to_start_always", true);
 
@@ -107,7 +116,7 @@ public:
       "extra_search_xyyaw_flat", std::vector<double>{0.120, -0.040, 1.5708, -0.440, 0.160, 2.20});
     enable_drop_leg_ = declare_parameter<bool>("enable_drop_leg", true);
 
-    holding_threshold_m_ = declare_parameter<double>("holding_threshold_m", -0.0034);
+    holding_threshold_m_ = declare_parameter<double>("holding_threshold_m", -0.0063);
     gripper_open_m_ = declare_parameter<double>("gripper_open_m", 0.0192);
     // carry squeeze target (gpt_action `gripper_close`): fingers stop on the item and keep pushing
     gripper_close_m_ = declare_parameter<double>("gripper_close_m", -0.0084);
@@ -274,9 +283,9 @@ public:
     // ---- exploration after the fixed scans (factrio_mission/viewpoint_planner_node): while fewer open targets
     // than still needed are known, drive to the next viewpoint over unseen floor and scan the frames it returns.
     explore_enabled_ = declare_parameter<bool>("explore_enabled", true);
-    explore_max_viewpoints_ = explore_max_viewpoints_param_ = declare_parameter<int>("explore_max_viewpoints", 6);
+    explore_max_viewpoints_ = explore_max_viewpoints_param_ = declare_parameter<int>("explore_max_viewpoints", 12);
     // per run, all explore legs (drop re-search and retry passes raise both for that run only)
-    explore_budget_s_ = explore_budget_s_param_ = declare_parameter<double>("explore_budget_s", 240.0);
+    explore_budget_s_ = explore_budget_s_param_ = declare_parameter<double>("explore_budget_s", 480.0);
     // blocked_until: a viewpoint / target Nav2 could not reach (box carried into the path, ...) is skipped for
     // blocked_retry_s, other work goes on, then it is tried again.
     blocked_retry_s_ = declare_parameter<double>("blocked_retry_s", 20.0);
@@ -284,7 +293,7 @@ public:
     blocked_max_waits_ = declare_parameter<int>("blocked_max_waits", 2);   // idle waits when only blocked work is left
     // 2 -> 1 (2026-12-08): the second visit repeated every approach angle and escape of the first (Isaac
     // 20261207-183018: target #0, 440 s, ~40 Nav2 goals, then skipped anyway)
-    target_block_max_ = declare_parameter<int>("target_block_max", 1);   // blocked approaches before `skipped`
+    target_block_max_ = declare_parameter<int>("target_block_max", 3);   // one Nav2 failure must not discard an item
     // failed viewpoints stay excluded within this radius for the rest of the explore() call (blocked_until alone
     // expired during the failed leg itself: x1..x6 all within 10 cm in the run above)
     explore_fail_radius_m_ = declare_parameter<double>("explore_fail_radius_m", 0.25);
@@ -304,18 +313,18 @@ public:
     // wait stuck_wait_s (dynamic obstacle leaves) + escape move / Nav2 Spin 90 deg; any arrived goal resets it
     stuck_levels_max_ = std::max(1, static_cast<int>(declare_parameter<int>("stuck_levels_max", 3)));
     // ---- retry pass: see start_retry_pass()
-    retry_passes_ = std::max(0, static_cast<int>(declare_parameter<int>("retry_passes", 1)));
+    retry_passes_ = std::max(0, static_cast<int>(declare_parameter<int>("retry_passes", 3)));
     pocket_exit_tries_ = std::max(1, static_cast<int>(declare_parameter<int>("pocket_exit_tries", 3)));
-    retry_explore_viewpoints_ = declare_parameter<int>("retry_explore_viewpoints", 3);
-    retry_explore_budget_s_ = declare_parameter<double>("retry_explore_budget_s", 120.0);
+    retry_explore_viewpoints_ = declare_parameter<int>("retry_explore_viewpoints", 6);
+    retry_explore_budget_s_ = declare_parameter<double>("retry_explore_budget_s", 240.0);
     retry_min_left_s_ = declare_parameter<double>("retry_min_left_s", 180.0);   // run budget left to start one
     stuck_wait_s_ = declare_parameter<double>("stuck_wait_s", 8.0);
     // ---- duplicate suspects: an open candidate whose footprint overlaps a target just picked (centres closer than
     // max(dup_min_m, half the longer footprint), <= dup_max_m; the registry merge gate) may be the same item split in
     // two (Isaac 20261207-183018: #0 43 mm from the picked PET #2, 440 s of failed legs). Never dropped unseen: it
     // goes last, with dup_nav_goals_max Nav2 goals / 1 approach angle, and the look re-check decides gone / there.
-    dup_min_m_ = declare_parameter<double>("dup_min_m", 0.06);
-    dup_max_m_ = declare_parameter<double>("dup_max_m", 0.15);
+    dup_min_m_ = declare_parameter<double>("dup_min_m", 0.11);
+    dup_max_m_ = declare_parameter<double>("dup_max_m", 0.16);
     dup_nav_goals_max_ = declare_parameter<int>("dup_nav_goals_max", 2);
     // ---- goal check vs known floor trash: Nav2 goals (viewpoints, approach points, bins, home) whose body would
     // sit on or rotate into another trash disc (TrashMarkLayer) cannot be reached without reversing. Such a goal
@@ -336,7 +345,7 @@ public:
     // /scan point; the band is re-checked on /scan every cycle while moving. Then the same goal is sent again.
     nav_reverse_recovery_ = declare_parameter<bool>("nav_reverse_recovery", true);
     nav_reverse_m_ = std::clamp(declare_parameter<double>("nav_reverse_m", 0.08), 0.0, 0.10);   // hard cap 10 cm
-    nav_reverse_speed_mps_ = std::clamp(declare_parameter<double>("nav_reverse_speed_mps", 0.04), 0.01, 0.08);
+    nav_reverse_speed_mps_ = std::clamp(declare_parameter<double>("nav_reverse_speed_mps", 0.08), 0.01, 0.10);   // 0.05 -> 0.08 (2026-12-11)
     nav_reverse_margin_m_ = declare_parameter<double>("nav_reverse_margin_m", 0.03);
     nav_reverse_max_per_leg_ = declare_parameter<int>("nav_reverse_max_per_leg", 1);
     // back out along the approach line after each look / pick (0 = off); same rear checks as the recovery
@@ -346,8 +355,23 @@ public:
     // only /scan is checked behind; with no trail the straight nav_reverse_m backup is used.
     trail_escape_m_ = std::clamp(declare_parameter<double>("trail_escape_m", 0.30), 0.0, 0.50);
     bin_exit_retrace_m_ = std::clamp(declare_parameter<double>("bin_exit_retrace_m", 0.60), 0.0, 1.0);
-    bin_exit_min_m_ = std::clamp(declare_parameter<double>("bin_exit_min_m", 0.10), 0.0, 1.0);
+    bin_exit_min_m_ = std::clamp(declare_parameter<double>("bin_exit_min_m", 0.16), 0.0, 1.0);
     depart_creep_max_m_ = std::clamp(declare_parameter<double>("depart_creep_max_m", 0.40), 0.0, 1.0);
+    // Pre-reverse Wrist-D435 rear clearance check (closes the 56 deg 144..200 deg 2D LiDAR arm-tower blind sector):
+    // empty-handed reverses >= rear_cam_min_dist_m rotate the tucked wrist camera backward (q_rear={+-3.00,-1.05,0.05,1.45}),
+    // verify 3D depth clearance behind rear_x=-0.200 m, cap or refuse reverse if an obstacle lies in the way, and fold back after.
+    rear_cam_check_enabled_ = declare_parameter<bool>("rear_cam_check_enabled", true);
+    rear_cam_min_dist_m_ = std::clamp(declare_parameter<double>("rear_cam_min_dist_m", 0.03), 0.01, 0.50);
+    rear_cam_stop_margin_m_ = std::clamp(declare_parameter<double>("rear_cam_stop_margin_m", 0.060), 0.02, 0.25);
+    rear_cam_min_pts_ = std::max(3, static_cast<int>(declare_parameter<int>("rear_cam_min_pts", 14)));
+    rear_cam_min_z_m_ = declare_parameter<double>("rear_cam_min_z_m", 0.024);
+    rear_cam_max_z_m_ = declare_parameter<double>("rear_cam_max_z_m", 0.360);
+    // Gemini (gemini_action_node) decides the rear check from the image with floor distance lines: clear -> full
+    // reverse, obstacle -> stop rear_vlm_stop_margin_m before it (Gemini already rounds down to the 5 cm lines);
+    // unclear / no answer -> the depth check decides
+    rear_vlm_check_ = declare_parameter<bool>("rear_vlm_check", true);
+    rear_vlm_timeout_s_ = declare_parameter<double>("rear_vlm_timeout_s", 8.0);
+    rear_vlm_stop_margin_m_ = std::clamp(declare_parameter<double>("rear_vlm_stop_margin_m", 0.03), 0.02, 0.20);
     // bin leg failed while holding: extra Nav2 tries, then set the item down here (back in the registry) and go
     // on with the next one; after bin_fail_max_items such items the run returns home (Isaac run 22: one failed
     // bin leg ended the run and the return home opened the gripper mid-floor)
@@ -360,6 +384,10 @@ public:
     // desired bin's box (+ place_inside_margin_m for the few-cm tag pose error); error_mm = item -> bin centre. No 3D point = unverified even when the image check says "in the bin".
     place_inside_margin_m_ = declare_parameter<double>("place_inside_margin_m", 0.02);
     // 2 -> 4 (2026-12-08): each failure now also forgets that bin's pose (read again next time)
+    bin_reread_skip_near_m_ = declare_parameter<double>("bin_reread_skip_near_m", 0.60);
+    trust_gripper_on_transparent_ = declare_parameter<bool>("trust_gripper_on_transparent", true);
+    transparent_hold_min_m_ = declare_parameter<double>("transparent_hold_min_m", 0.0010);
+    transparent_hold_max_m_ = declare_parameter<double>("transparent_hold_max_m", 0.0170);
     bin_fail_max_items_ = std::clamp(static_cast<int>(declare_parameter<int>("bin_fail_max_items", 4)), 1, 10);
     // carried item lost and not found near the drop point: this much floor around it becomes unseen again and
     // exploration gets this many extra viewpoints / seconds
@@ -371,6 +399,22 @@ public:
     // gpt_action's image grasp check (/gpt_action/grasp_check) after a pick: read after backing out, waiting at most
     // this long from the pick result; no answer -> the gripper position alone decides
     grasp_check_wait_s_ = declare_parameter<double>("grasp_check_wait_s", 5.0);
+    // gripper Present Current (real OpenCR, /joint_states effort, A) that a squeezed item keeps; below it a gripper
+    // inside the holding band counts as empty. 0 = only logged (threshold not measured yet)
+    // real 2026-12-10 (tools/gripper_current_test.py): empty close <= 0.011 A; paper -3.6 mm, can 2.8 mm, PET 6.6 mm
+    // all 0.213-0.215 A (goal current 80 x
+    // 2.69 mA saturates whenever an item stops the fingers short of the close target)
+    grasp_current_min_a_ = declare_parameter<double>("grasp_current_min_a", 0.10);
+    grasp_current_window_s_ = declare_parameter<double>("grasp_current_window_s", 0.3);
+    // Isaac-only wrist depth grasp check (see depth_grasp_check): used when there is no gripper current and no
+    // gpt_action image check
+    depth_grasp_check_ = declare_parameter<bool>("depth_grasp_check", true);
+    depth_grasp_window_s_ = declare_parameter<double>("depth_grasp_window_s", 2.5);
+    depth_grasp_body_mm_ = declare_parameter<double>("depth_grasp_body_mm", 55.0);   // nearer = gripper body
+    depth_grasp_near_mm_ = declare_parameter<double>("depth_grasp_near_mm", 200.0);
+    depth_grasp_held_min_ = declare_parameter<double>("depth_grasp_held_min", 0.20);
+    depth_grasp_empty_max_ = declare_parameter<double>("depth_grasp_empty_max", 0.10);
+    depth_grasp_min_frames_ = static_cast<int>(declare_parameter<int>("depth_grasp_min_frames", 4));
     axis_end_clearance_tie_m_ = declare_parameter<double>("axis_end_clearance_tie_m", 0.03);
     axis_end_detour_max_m_ = declare_parameter<double>("axis_end_detour_max_m", 0.6);
     scan_max_age_s_ = declare_parameter<double>("scan_max_age_s", 0.5);
@@ -383,12 +427,12 @@ public:
     min_clock_rate_ = declare_parameter<double>("min_clock_rate", 0.5);
     clock_wait_s_ = declare_parameter<double>("clock_wait_s", 30.0);   // re-measure that long before refusing
     nav_server_wait_s_ = declare_parameter<double>("nav_server_wait_s", 60.0);
-    // OpenCR battery (/battery_broadcaster/values = [voltage, percentage]). Below ~11.6 V the arm servos drop out
-    // under load (real run 20261208-223806: OpenCR feedback lost while turning with a bottle). START is refused below
-    // battery_min_start_v; during a run the 4 s median under battery_stop_v stops the run (0 = off).
-    battery_min_start_v_ = declare_parameter<double>("battery_min_start_v", 11.8);
-    battery_warn_v_ = declare_parameter<double>("battery_warn_v", 11.8);
-    battery_stop_v_ = declare_parameter<double>("battery_stop_v", 11.6);   // /navigate_to_pose discovery before START moves
+    // OpenCR battery (/battery_broadcaster/values = [voltage, percentage]). Below ~11.6 V the arm servos can drop out
+    // under load (real run 20261208-223806). START is refused below battery_min_start_v (11.7 V); during a run the 4 s
+    // median under battery_stop_v (11.6 V) stops the run (0 = off).
+    battery_min_start_v_ = declare_parameter<double>("battery_min_start_v", 11.7);
+    battery_warn_v_ = declare_parameter<double>("battery_warn_v", 11.7);
+    battery_stop_v_ = declare_parameter<double>("battery_stop_v", 11.6);
     // the same item lost after the lift / on the way / set down this often -> `failed` (no endless re-picks)
     target_pick_max_ = std::max(1, static_cast<int>(declare_parameter<int>("target_pick_max", 3)));
     // pick loop stops (-> home) after this much ROS time from the start (0 = off)
@@ -401,6 +445,12 @@ public:
     place_backend_ = declare_parameter<std::string>("place_backend", "mission");
     gpt_pick_instruction_ = declare_parameter<std::string>("gpt_pick_instruction", "바로 앞 바닥에 있는 쓰레기 하나를 집어");
     gpt_pick_timeout_s_ = declare_parameter<double>("gpt_pick_timeout_s", 120.0);
+    // send the gpt_action pick ({"hold": true}) when the first look re-check posture is reached, so GPT answers while
+    // the depth re-check runs; {"go"} releases it once that posture found the target, otherwise it is cancelled
+    // (real run 20261209-115209: re-check 1.6 s + 2.2 s arm re-send + 0.6 s sensor start, then GPT 4.2 s, in series)
+    gpt_prefetch_pick_ = declare_parameter<bool>("gpt_prefetch_pick", true);
+    // return_to_start_safely ends facing the way it came in (see there); false = the start yaw as before
+    home_free_yaw_ = declare_parameter<bool>("home_free_yaw", true);
     gpt_place_timeout_s_ = declare_parameter<double>("gpt_place_timeout_s", 150.0);
     // ---- bins at unknown positions: every front Pi-camera AprilTag (30/31/32) is put on the map (TF at the
     // frame stamp) and averaged. Delivery drives to bin_nav_standoff_m in front of the tag (along its normal);
@@ -445,8 +495,10 @@ public:
     bin_look_accept_m_ = declare_parameter<double>("bin_look_accept_m", 0.09);
     // tags read from > 0.65 m landed 15+ cm off (Isaac runs 10-23: 0.68-1.8 m) and skewed the averaged bin pose
     bin_max_tag_range_m_ = declare_parameter<double>("bin_max_tag_range_m", 0.65);
+    pi_cam_yaw_bias_rad_ = declare_parameter<double>("pi_cam_yaw_bias_deg", 0.0) * M_PI / 180.0;
+    bin_tag_max_wall_res_m_ = declare_parameter<double>("bin_tag_max_wall_residual_m", 0.020);
     bin_skip_radius_m_ = declare_parameter<double>("bin_skip_radius_m", 0.25);   // depth candidate = the bin itself
-    bin_skip_margin_m_ = declare_parameter<double>("bin_skip_margin_m", 0.04);   // around a read bin's box (bin_at)
+    bin_skip_margin_m_ = declare_parameter<double>("bin_skip_margin_m", 0.055);   // around a read bin's box (bin_at)
     // the 3 slots' tag poses (map x, y, inward yaw), same order as bin_look_xyyaw (= exclude_circles centres moved
     // 0.0965 m to the back wall). Two tags read in two slots fix the third bin in the remaining slot: no look leg
     // for it, and a look pose whose slot already holds a read bin is skipped. A tag read there always wins.
@@ -475,19 +527,52 @@ public:
     pocket_exit_drive_m_ = declare_parameter<double>("bin_pocket_exit_drive_m", 0.45);   // straight out after the turn
     // Nav2 missed the entry: drive straight in from where it stopped when within this of the turn point (line checked)
     pocket_direct_max_m_ = declare_parameter<double>("bin_pocket_direct_max_m", 1.0);
+    // Nav2 goal this far (+ up to 25 cm more) before the pocket entry on its axis; the rest straight with the
+    // approach controller. <= 0: Nav2 to the entry itself (old way)
+    pocket_stage_m_ = declare_parameter<double>("bin_pocket_stage_m", 0.20);
+    // legs shorter than this go straight with the approach controller instead of Nav2 (<= 0: always Nav2)
+    short_leg_direct_m_ = declare_parameter<double>("short_leg_direct_m", 0.50);  // 0.25 -> 0.50 (2026-12-09): real 20261209-200819 0.27 m leg + 60 deg turn took MPPI 52 s
+    // after the search: ask target_pose_gpt for every candidate's posture / long axis, wait at most this long
+    // (<= 0: do not ask; the stops are planned from the depth footprint). Off by default (2026-12-09): the search-time
+    // GPT axis picked side-reach stops the robot then stalled on (Isaac 20261209-174634: target_0 side yaw +36 deg,
+    // Nav2 stalled twice next to the start) and the look re-measured anyway; the look's gpt_action measurement stays.
+    target_pose_wait_s_ = declare_parameter<double>("target_pose_wait_s", 0.0);
+    // side reach (joint1 +-90 / +-66 deg beside the item) costs this much more than nose-on [m-equivalent]: nose-on
+    // stops in the open 22 cm in front of the item; side reach stops 27 cm beside it, often between the item and a
+    // wall (Isaac 20261209-152859: standing paper pack, side reach timed out, nose-on picked it)
+    side_reach_penalty_m_ = declare_parameter<double>("side_reach_penalty_m", 1.0);
+    // stop rank: + stop_room_weight * (stop_room_max_m - free room around the body at the Nav2 stop)
+    // 0.25 (was 0.20): at 0.20 the NW-corner stops 90 / 96 / 105 deg all hit the cap and tied; the turn terms took 96 deg
+    // next to 90 deg, which stalls 12 cm short (loopback drive bank), while 105 deg (230 mm room) arrives in 2.5 s
+    stop_room_max_m_ = declare_parameter<double>("stop_room_max_m", 0.25);
+    stop_room_weight_ = declare_parameter<double>("stop_room_weight", 4.0);
     bin_route_radius_m_ = declare_parameter<double>("bin_route_radius_m", 0.30);   // only trash right in the bin docking apron
     bin_direct_max_m_ = declare_parameter<double>("bin_direct_max_m", 1.0);   // approach controller straight to a bin stop
     // bin-route trash goes first only when its plan is at most this much longer than the shortest one (real
     // run_1796738109: 0.60 m / 0.45 m skipped #0 542 mm ahead for #1 1022 mm away, leaving #0 in the central corridor)
     bin_route_detour_max_m_ = declare_parameter<double>("bin_route_detour_max_m", 0.12);
     // empty-handed survey of unread bins right after the search (false: the bin is read when an item goes there)
-    bin_survey_at_start_ = declare_parameter<bool>("bin_survey_at_start", false);
+    bin_survey_at_start_ = declare_parameter<bool>("bin_survey_at_start", true);
     // carrying and the way to the bin is shut by other trash: set the item aside, clear the blocker first
     bin_block_line_m_ = declare_parameter<double>("bin_block_line_m", 0.45);
     bin_block_swap_max_ = std::clamp(static_cast<int>(declare_parameter<int>("bin_block_swap_max", 2)), 0, 10);
     // footprint padding for the swept-turn checks (the footprint rectangle is already 5 mm outside the URDF body)
     sweep_pad_m_ = declare_parameter<double>("sweep_pad_m", 0.01);
     pocket_open_side_ = declare_parameter<int>("bin_pocket_open_side", 1);   // +1: bay opens to the left of the tag view
+    // side-arm mouth dock: turn onto the dock yaw past this error; VLA bin place accepts this much off the dock yaw
+    side_align_min_rad_ = declare_parameter<double>("bin_side_align_min_deg", 8.0) * M_PI / 180.0;
+    // side-arm mouth dock: LiDAR body clearance wanted there, and how far back along the dock yaw it may retreat
+    side_dock_clear_m_ = declare_parameter<double>("bin_side_dock_clear_m", 0.025);
+    side_dock_retreat_max_m_ = declare_parameter<double>("bin_side_dock_retreat_max_m", 0.05);
+    side_dock_away_max_m_ = declare_parameter<double>("bin_side_dock_away_max_m", 0.04);
+    side_dock_min_clear_m_ = declare_parameter<double>("bin_side_dock_min_clear_m", 0.010);
+    // VLA place check (depth inside the bin box, base_footprint z): wall trim, z band, minimum points (every 2nd px)
+    bin_check_wall_m_ = declare_parameter<double>("bin_check_wall_m", 0.012);
+    bin_check_min_z_m_ = declare_parameter<double>("bin_check_min_z_m", 0.012);
+    bin_check_max_z_m_ = declare_parameter<double>("bin_check_max_z_m", 0.150);
+    bin_check_min_pts_ = declare_parameter<int>("bin_check_min_pts", 40);
+    place_does_tag_parking_ = declare_parameter<bool>("place_does_tag_parking", false);
+    vla_side_yaw_tol_rad_ = declare_parameter<double>("bin_vla_side_yaw_tol_deg", 40.0) * M_PI / 180.0;
     pocket_min_gap_m_ = declare_parameter<double>("bin_pocket_min_gap_m", 0.46);   // 430 mm swept width (253+177) + >=15 mm/side
     // turn point vs the middle of the measured gap (+ toward the bin): (0.253 - 0.177) / 2 = equal room both sides
     pocket_turn_bias_m_ = declare_parameter<double>("bin_pocket_turn_bias_m", 0.038);
@@ -496,7 +581,7 @@ public:
     // Configurable safe-corridor hubs [W_west_x, W_west_y, W_center_x, W_center_y, W_east_x, W_east_y, W_ne_x, W_ne_y]
     // keeping cross-arena routes centered in wide aisles away from the unmapped North/South central partitions.
     corridor_waypoints_enabled_ = declare_parameter<bool>("corridor_waypoints_enabled", true);
-    corridor_wp_handoff_m_ = std::clamp(declare_parameter<double>("corridor_wp_handoff_m", 0.20), 0.08, 0.45);
+    corridor_wp_handoff_m_ = std::clamp(declare_parameter<double>("corridor_wp_handoff_m", 0.16), 0.08, 0.45);
     corridor_hubs_xy_ = declare_parameter<std::vector<double>>(
       "corridor_hubs_xy", {-0.08, 0.30, 0.55, 0.28, 1.05, 0.30, 0.98, 0.78});
     // other slots: Nav2 straight to the stop; when it stalls within bin_finish_m (real run_1796620726: 9 bin legs, 0
@@ -519,7 +604,7 @@ public:
     // empty-handed, front Pi camera while carrying) is on only while an unclaimed slot's tag is within
     // transit_tag_range_m, inside +-transit_tag_fov_deg of the heading and seen from within transit_tag_view_deg of
     // its normal (off elsewhere: camera frames over Wi-Fi starved /odom and /scan, real run_1796620726)
-    transit_tag_read_ = declare_parameter<bool>("transit_tag_read", true);
+    transit_tag_read_ = declare_parameter<bool>("transit_tag_read", false);
     transit_tag_range_m_ = declare_parameter<double>("transit_tag_range_m", 1.0);
     transit_tag_fov_rad_ = declare_parameter<double>("transit_tag_fov_deg", 35.0) * M_PI / 180.0;
     transit_tag_view_rad_ = declare_parameter<double>("transit_tag_view_deg", 40.0) * M_PI / 180.0;
@@ -542,6 +627,10 @@ public:
     cmd_vel_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
     arm_pub_ = create_publisher<trajectory_msgs::msg::JointTrajectory>(
       "/arm_controller/joint_trajectory", 10);
+    arm_fjt_client_ = rclcpp_action::create_client<FollowJointTrajectory>(
+      this, "/arm_controller/follow_joint_trajectory");
+    gripper_fjt_client_ = rclcpp_action::create_client<FollowJointTrajectory>(
+      this, "/gripper_controller/follow_joint_trajectory");
     gripper_pub_ = create_publisher<trajectory_msgs::msg::JointTrajectory>(
       "/gripper_controller/joint_trajectory", 10);
     nav_client_ = rclcpp_action::create_client<NavigateToPose>(this, "/navigate_to_pose");
@@ -573,6 +662,23 @@ public:
         scan_ = msg;
         scan_rx_ = std::chrono::steady_clock::now();
       });
+    odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+      declare_parameter<std::string>("odom_topic", "/odom"), rclcpp::SensorDataQoS(),
+      [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(odom_twist_mutex_);
+        const bool vx_ok = std::isfinite(msg->twist.twist.linear.x);
+        const bool wz_ok = std::isfinite(msg->twist.twist.angular.z);
+        odom_twist_valid_ = vx_ok && wz_ok;
+        odom_vx_ = vx_ok ? msg->twist.twist.linear.x : 0.0;
+        odom_wz_ = wz_ok ? msg->twist.twist.angular.z : 0.0;
+        const auto now_tp = std::chrono::steady_clock::now();
+        if (odom_twist_valid_) {
+          odom_twist_rx_ = now_tp;
+        }
+        if (!odom_twist_valid_ || std::abs(odom_vx_) > 0.012 || std::abs(odom_wz_) > 0.05) {
+          last_base_motion_tp_ = now_tp;
+        }
+      });
     costmap_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       "/global_costmap/costmap", rclcpp::QoS(1).transient_local().reliable(),
       [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
@@ -596,10 +702,17 @@ public:
       "/mission/abort", 10,
       [this](std_msgs::msg::Empty::ConstSharedPtr) {
         abort_ = true;
+        {
+          std::lock_guard<std::mutex> lk(cand_check_mutex_);
+          active_cand_run_id_.clear();
+          pending_cand_keys_.clear();
+          cand_check_inbox_.clear();
+        }
+        cand_check_cv_.notify_all();
         publish_hold();
         stop_vla();
         stop_base();
-        RCLCPP_ERROR(get_logger(), "[SAFETY STOP] Manual abort requested!");
+        RCLCPP_ERROR(get_logger(), "[안전 정지] 수동 중단 요청을 받았습니다.");
       });
 
     battery_sub_ = create_subscription<control_msgs::msg::Float64Values>(
@@ -609,6 +722,10 @@ public:
     vla_done_sub_ = create_subscription<std_msgs::msg::String>(
       "/vla/done", 10,
       [this](std_msgs::msg::String::ConstSharedPtr) {vla_done_ = true;});
+
+    vla_rear_busy_sub_ = create_subscription<std_msgs::msg::Bool>(
+      "/vla/rear_guard_busy", rclcpp::QoS(1).transient_local().reliable(),
+      [this](std_msgs::msg::Bool::ConstSharedPtr msg) {vla_rear_guard_busy_ = msg->data;});
 
     vlm_sub_ = create_subscription<factrio_interfaces::msg::VlmDecision>(
       "/perception/vlm_decision", 10,
@@ -628,17 +745,129 @@ public:
         }
       });
 
+    cand_frame_meta_sub_ = create_subscription<sensor_msgs::msg::CompressedImage>(
+      "/trash_search_node/candidate_frame", 10,
+      [this](sensor_msgs::msg::CompressedImage::ConstSharedPtr msg) {
+        on_candidate_frame_meta(*msg);
+      });
+
+    cand_check_sub_ = create_subscription<std_msgs::msg::String>(
+      "/gpt_action/candidate_check", 10,
+      [this](std_msgs::msg::String::ConstSharedPtr msg) {
+        on_candidate_check_msg(msg->data);
+      });
+
     joint_sub_ = create_subscription<sensor_msgs::msg::JointState>(
       "/joint_states", rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::JointState::ConstSharedPtr msg) {
+        const auto rx_now = std::chrono::steady_clock::now();
+        const int64_t hdr_ns = static_cast<int64_t>(msg->header.stamp.sec) * 1000000000LL +
+          static_cast<int64_t>(msg->header.stamp.nanosec);
         std::lock_guard<std::mutex> lock(state_mutex_);
-        for (size_t i = 0; i < msg->name.size() && i < msg->position.size(); ++i) {
-          if (msg->name[i] == "gripper_left_joint") {
-            gripper_pos_m_ = msg->position[i];
-            gripper_seen_ = true;
+        unsigned arm_present_mask = 0;
+        unsigned arm_updated_mask = 0;
+        for (size_t i = 0; i < msg->name.size(); ++i) {
+          const bool has_finite_pos = (i < msg->position.size()) && std::isfinite(msg->position[i]);
+          const double pos = has_finite_pos ? msg->position[i] : 0.0;
+          if (msg->name[i] == "gripper_left_joint" && has_finite_pos) {
+            if (hdr_ns > gripper_stamp_ns_ || hdr_ns + 1000000000LL < gripper_stamp_ns_) {
+              gripper_stamp_ns_ = hdr_ns;
+              gripper_pos_m_ = pos;
+              gripper_seen_ = true;
+              gripper_current_ok_ = i < msg->effort.size() && std::isfinite(msg->effort[i]);
+              if (gripper_current_ok_) {
+                gripper_current_hist_.emplace_back(rx_now, std::abs(msg->effort[i]));
+                while (gripper_current_hist_.size() > 64) {gripper_current_hist_.pop_front();}
+              }
+              ++gripper_seq_;
+              gripper_rx_steady_ = rx_now;
+              if (fold_watch_active_) {
+                if (fold_watch_samples_ == 0) {
+                  fold_watch_min_m_ = pos;
+                  fold_watch_max_m_ = pos;
+                } else {
+                  fold_watch_min_m_ = std::min(fold_watch_min_m_, pos);
+                  fold_watch_max_m_ = std::max(fold_watch_max_m_, pos);
+                }
+                ++fold_watch_samples_;
+              }
+            }
           }
           for (size_t k = 0; k < 4; ++k) {
-            if (msg->name[i] == "joint" + std::to_string(k + 1)) {arm_q_[k] = msg->position[i];}
+            if (msg->name[i] == "joint" + std::to_string(k + 1)) {
+              arm_present_mask |= (1u << k);
+              if (has_finite_pos && (hdr_ns > arm_stamp_ns_[k] || hdr_ns + 1000000000LL < arm_stamp_ns_[k])) {
+                arm_stamp_ns_[k] = hdr_ns;
+                arm_q_[k] = pos;
+                ++arm_seq_[k];
+                arm_rx_steady_[k] = rx_now;
+                arm_updated_mask |= (1u << k);
+              }
+            }
+          }
+        }
+        if (arm_updated_mask == 0x0Fu && hdr_ns > 0) {
+          arm_pose_hist_.push_back({hdr_ns, rx_now, arm_q_});
+          while (arm_pose_hist_.size() > 160) {
+            arm_pose_hist_.pop_front();
+          }
+        }
+        if (release_watch_active_ && arm_present_mask != 0) {
+          const bool post_causal_valid = (arm_updated_mask == 0x0Fu) &&
+            (hdr_ns > release_watch_causal_floor_ns_) &&
+            (hdr_ns > release_watch_post_floor_ns_) &&
+            (rx_now >= release_watch_post_t0_);
+          if (!post_causal_valid) {
+            if (release_watch_hits_ > 0) {
+              release_watch_hits_ = 0;
+              release_watch_verified_ = false;
+            }
+          } else if (max_abs_diff(arm_q_, release_watch_target_q_) > 0.14) {
+            release_watch_hits_ = 0;
+            release_watch_verified_ = false;
+          } else if (release_watch_hits_ == 0) {
+            release_watch_hits_ = 1;
+            release_watch_verified_ = false;
+            release_watch_min_q_ = arm_q_;
+            release_watch_max_q_ = arm_q_;
+            release_watch_anchor_stamp_ns_ = hdr_ns;
+            release_watch_anchor_rx_ = rx_now;
+            release_watch_prev_stamp_ns_ = hdr_ns;
+            release_watch_prev_rx_ = rx_now;
+          } else {
+            const double rx_gap_s = std::chrono::duration<double>(rx_now - release_watch_prev_rx_).count();
+            const bool gap_too_wide = (hdr_ns - release_watch_prev_stamp_ns_ > 150000000LL) || (rx_gap_s > 0.15);
+            std::array<double, 4> next_min = release_watch_min_q_;
+            std::array<double, 4> next_max = release_watch_max_q_;
+            double p2p = 0.0;
+            for (size_t k = 0; k < 4; ++k) {
+              next_min[k] = std::min(next_min[k], arm_q_[k]);
+              next_max[k] = std::max(next_max[k], arm_q_[k]);
+              p2p = std::max(p2p, next_max[k] - next_min[k]);
+            }
+            if (gap_too_wide || p2p > 0.04) {
+              release_watch_hits_ = 1;
+              release_watch_verified_ = false;
+              release_watch_min_q_ = arm_q_;
+              release_watch_max_q_ = arm_q_;
+              release_watch_anchor_stamp_ns_ = hdr_ns;
+              release_watch_anchor_rx_ = rx_now;
+              release_watch_prev_stamp_ns_ = hdr_ns;
+              release_watch_prev_rx_ = rx_now;
+            } else {
+              release_watch_min_q_ = next_min;
+              release_watch_max_q_ = next_max;
+              release_watch_prev_stamp_ns_ = hdr_ns;
+              release_watch_prev_rx_ = rx_now;
+              ++release_watch_hits_;
+              const double rx_span_s = std::chrono::duration<double>(rx_now - release_watch_anchor_rx_).count();
+              if (release_watch_hits_ >= 3 &&
+                hdr_ns >= release_watch_anchor_stamp_ns_ + 80000000LL &&
+                rx_span_s >= 0.06)
+              {
+                release_watch_verified_ = true;
+              }
+            }
           }
         }
       });
@@ -660,15 +889,49 @@ public:
 
     gpt_inst_pub_ = create_publisher<std_msgs::msg::String>("/gpt_action/instruction", 10);
     gpt_cancel_pub_ = create_publisher<std_msgs::msg::Empty>("/gpt_action/cancel", 10);
+    rear_vlm_pub_ = create_publisher<sensor_msgs::msg::CompressedImage>("/gpt_action/rear_check_frame", 10);
+    rear_vlm_sub_ = create_subscription<std_msgs::msg::String>(
+      "/gpt_action/rear_check", 10,
+      [this](std_msgs::msg::String::ConstSharedPtr msg) {
+        try {
+          const auto j = nlohmann::json::parse(msg->data);
+          if (j.is_object() && j.contains("id") && j["id"].is_string()) {
+            std::lock_guard<std::mutex> lock(gpt_mutex_);
+            rear_vlm_by_id_[j["id"].get<std::string>()] = msg->data;
+            while (rear_vlm_by_id_.size() > 16) {rear_vlm_by_id_.erase(rear_vlm_by_id_.begin());}
+          }
+        } catch (const std::exception &) {}
+      });
     grasp_check_sub_ = create_subscription<std_msgs::msg::String>(
       "/gpt_action/grasp_check", 10,
       [this](std_msgs::msg::String::ConstSharedPtr msg) {
+        int64_t req_id = -1;
+        try {
+          const auto j = nlohmann::json::parse(msg->data);
+          if (j.is_object() && j.contains("req_id") && j["req_id"].is_number_integer()) {
+            req_id = j["req_id"].get<int64_t>();
+          }
+        } catch (const std::exception &) {}
         std::lock_guard<std::mutex> lock(gpt_mutex_);
-        grasp_check_raw_ = msg->data;
-        grasp_check_rx_ = std::chrono::steady_clock::now();
+        if (req_id >= 0) {
+          grasp_check_by_id_[req_id] = msg->data;
+          while (grasp_check_by_id_.size() > 16) {
+            grasp_check_by_id_.erase(grasp_check_by_id_.begin());
+          }
+        } else {
+          grasp_check_raw_ = msg->data;
+          grasp_check_rx_ = std::chrono::steady_clock::now();
+        }
       });
     // results carry the request id the mission sent: a late result of a cancelled / timed-out request (same
     // instruction text, e.g. every pick) must not answer the next one
+    pose_req_pub_ = create_publisher<std_msgs::msg::String>("/target_pose/request", 10);
+    pose_res_sub_ = create_subscription<std_msgs::msg::String>(
+      "/target_pose/result", 10,
+      [this](std_msgs::msg::String::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(pose_mutex_);
+        pose_results_.push_back(msg->data);
+      });
     gpt_result_sub_ = create_subscription<std_msgs::msg::String>(
       "/gpt_action/result", 10,
       [this](std_msgs::msg::String::ConstSharedPtr msg) {
@@ -682,16 +945,15 @@ public:
           gpt_result_rx_ = std::chrono::steady_clock::now();
         } else {
           gpt_other_result_ = true;   // an older request finished: gpt_action is free again
-          RCLCPP_WARN(get_logger(), "ignored /gpt_action/result for request %ld (waiting for %ld): %.120s",
+          RCLCPP_WARN(get_logger(), "[GPT 결과 무시] 요청 번호 불일치 | 수신=%ld, 대기=%ld | 내용=%.80s",
             static_cast<long>(id), static_cast<long>(gpt_expect_id_), msg->data.c_str());
         }
       });
 
     RCLCPP_INFO(
-      get_logger(),
-      "mission_node ready (mode=%s, target_trash=%d, max_retries=%d, return_to_start_always=%s)",
-      run_mode_.c_str(), target_trash_count_, max_retries_,
-      return_to_start_always_ ? "true" : "false");
+      get_logger(), "[준비 완료] 미션 노드 | 모드=%s | 처리 목표=%d종 | 재시도=%d회 | 시작 위치 복귀=%s",
+      (run_mode_ == "practice" ? "연습" : run_mode_ == "full_eval" ? "전체 평가" : run_mode_.c_str()),
+      target_trash_count_, max_retries_, return_to_start_always_ ? "예" : "아니오");
   }
 
   ~MissionNode() override
@@ -708,7 +970,7 @@ private:
   void publish_hold()
   {
     std_msgs::msg::Bool m;
-    m.data = abort_;
+    m.data = abort_.load() || uncertain_low_release_latched_.load();
     hold_pub_->publish(m);
   }
 
@@ -771,12 +1033,38 @@ private:
     ev.error_mm = error_mm;
     event_pub_->publish(ev);
 
-    // terminal colour after the "[Run ...]" prefix (log parsers keep matching it): failures bold red, successes bold
-    // blue, finds bold green; the /mission/events message itself stays plain
+    // Keep the complete original detail in /mission/events for review; terminal output is a short Korean summary.
     const char * col = event_colour(state, detail);
+    std::string state_ko = "진행";
+    std::string summary = "미션 단계 진행 중";
+    if (state == "START") {state_ko = "시작"; summary = "전체 미션을 시작합니다";}
+    else if (state == "SUCCESS") {state_ko = "완료"; summary = "미션 목표를 모두 처리했습니다";}
+    else if (state == "FAIL") {state_ko = "실패"; summary = "작업 실패 | 상세 원인은 이벤트 기록에 있습니다";}
+    else if (state == "HOLD_STOP") {state_ko = "대기"; summary = "안전 대기 또는 중단 | 상세 원인은 이벤트 기록에 있습니다";}
+    else if (state == "WARN") {state_ko = "주의"; summary = "확인이 필요한 상황 | 상세 원인은 이벤트 기록에 있습니다";}
+    else if (state == "NAV") {
+      state_ko = "이동";
+      summary = detail.find("failed") != std::string::npos || detail.find("unreachable") != std::string::npos ?
+        "목표 위치에 도달하지 못했습니다" : "목표 위치로 이동하거나 접근 중입니다";
+    } else if (state == "SEARCH") {
+      state_ko = "탐색";
+      summary = detail.find("not found") != std::string::npos ? "이번 탐색에서 대상을 찾지 못했습니다" :
+        detail.find("found") != std::string::npos ? "탐색 중 대상을 확인했습니다" : "대상 위치를 탐색 중입니다";
+    } else if (state == "LOC3D") {state_ko = "위치 확인"; summary = "태그와 물품 위치를 확인했습니다";}
+    else if (state == "PICK") {
+      state_ko = "조작";
+      summary = detail.find("placed") != std::string::npos ? "수거함 배치를 진행했습니다" :
+        detail.find("picked") != std::string::npos ? "물품 집기를 진행했습니다" : "집기 또는 배치 작업을 진행했습니다";
+    } else if (state == "VERIFY") {state_ko = "결과 확인"; summary = "새 관측으로 작업 결과를 확인했습니다";}
+    else if (state == "VLA_ACT") {state_ko = "모델 명령"; summary = "모델 명령을 전달하고 결과를 확인했습니다";}
+    for (const auto & item : std::array<std::pair<const char *, const char *>, 3>{
+      std::pair{"can", "캔"}, std::pair{"pet", "페트병"}, std::pair{"paper", "종이팩"}})
+    {
+      if (detail.find(item.first) != std::string::npos) {summary += " | 물품=" + std::string(item.second); break;}
+    }
     RCLCPP_INFO(
-      get_logger(), "[Run %s | %s] %s%s: %s%s",
-      current_run_id_.c_str(), run_mode_.c_str(), col, state.c_str(), detail.c_str(), *col ? "\033[0m" : "");
+      get_logger(), "[미션] 회차=%s | [%s] %s%s%s",
+      current_run_id_.c_str(), state_ko.c_str(), col, summary.c_str(), *col ? "\033[0m" : "");
   }
 
   static const char * event_colour(const std::string & state, const std::string & detail)
@@ -818,26 +1106,39 @@ private:
     const std::array<double, 4> & q, double grip_m, double duration_s)
   {
     if (dry_run_) {return;}
+    if (uncertain_low_release_latched_.load() ||
+      (arm_motion_inhibited_until_fjt_clear_.load() && !ensure_no_unresolved_arm_fjt(1.0)))
+    {
+      RCLCPP_WARN(get_logger(), "팔·그리퍼 동작 차단 | 놓기 상태 또는 이전 동작 미확인");
+      return;
+    }
     // Wait for any in-flight JTC spline to settle first: sending a new rest-to-rest quintic spline while the arm is
     // mid-swing (e.g. -378 deg/s near the goal) forces the polynomial to overshoot by 85 deg at >600 deg/s
     // (real bag real_1207_1417 t=1796620770: back-to-back stow_arm_home whipped joint1 -720 deg/s, joint4 -624 deg/s).
     wait_arm_still(1.8, 0.12, 0.004);
     const double arm_diff = max_abs_diff(arm_q(), q);
+    // "already there" uses move_arm_wait's reach tolerance: on the real arm gravity sag keeps the measured joints
+    // 0.025-0.045 rad off the command, so a 0.025 test re-sent the same pose as a 1.8 s trajectory before every
+    // pick (real run 20261209-115209: 2.2 s between the look re-check and the gpt_action request)
+    const double at_tol = get_parameter("use_sim_time").as_bool() ? 0.025 : 0.045;
     bool grip_already = false;
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       grip_already = gripper_seen_ && grip_m > gripper_close_m_ + 0.003 &&
         std::abs(gripper_pos_m_ - grip_m) < 0.002;
     }
-    if (arm_diff < 0.025 && grip_already) {
+    if (arm_diff < at_tol && grip_already) {
       return;
     }
-    // Scale duration by actual angular travel (~0.85 rad/s average -> peak quintic speed < 92 deg/s even on 120 deg moves)
-    const double eff_dur_s = arm_diff < 0.025 ? std::max(0.5, duration_s * 0.5) :
-      std::clamp(std::max(duration_s, arm_diff / 0.85 + 0.55), 0.6, 4.5);
+    // Scale duration by actual angular travel: empty-handed moves run briskly (~1.75 rad/s avg), while loaded carry
+    // moves (`holding_cmd`) keep gentle ~0.85 rad/s avg (< 92 deg/s quintic peak) so held items never drop!
+    const bool holding_cmd = (grip_m <= gripper_close_m_ + 0.002) && (carrying_ || is_physically_holding());
+    const double min_move_dur = holding_cmd ? (arm_diff / 0.85 + 0.55) : (arm_diff / 1.75 + 0.26);
+    const double eff_dur_s = arm_diff < at_tol ? std::max(0.45, duration_s * 0.5) :
+      std::clamp(std::max(duration_s, min_move_dur), holding_cmd ? 0.65 : 0.45, 4.5);
     const auto dur = rclcpp::Duration::from_seconds(eff_dur_s);
 
-    if (arm_diff >= 0.025) {
+    if (arm_diff >= at_tol) {
       trajectory_msgs::msg::JointTrajectory arm_t;
       arm_t.joint_names = {"joint1", "joint2", "joint3", "joint4"};
       trajectory_msgs::msg::JointTrajectoryPoint pt;
@@ -847,6 +1148,13 @@ private:
       pt.accelerations = {0.0, 0.0, 0.0, 0.0};
       pt.time_from_start = dur;
       arm_t.points.push_back(pt);
+      std::lock_guard<std::mutex> fjt_lk(arm_fjt_owner_mutex_);
+      if (uncertain_low_release_latched_.load() || active_arm_fjt_ != nullptr ||
+        arm_motion_inhibited_until_fjt_clear_.load())
+      {
+        RCLCPP_WARN(get_logger(), "팔 동작 전송 차단 | 이전 동작이 진행 중이거나 미완료");
+        return;
+      }
       arm_pub_->publish(arm_t);
     }
 
@@ -865,9 +1173,11 @@ private:
       gripper_pub_->publish(grip_t);
     }
 
-    sleep_ros(eff_dur_s + 0.15);
-    if (arm_diff >= 0.025) {
+    if (arm_diff >= at_tol) {
+      sleep_ros(eff_dur_s + 0.15);
       wait_arm_still(1.2, 0.10, 0.004);
+    } else {
+      wait_gripper_reached(grip_m, eff_dur_s + 0.15);   // gripper only: done when the fingers get there
     }
   }
 
@@ -891,33 +1201,69 @@ private:
   // Keeps all links and even a 170 mm vertical bottle >= 115 mm ABOVE the z=132 mm (142 mm footprint) 2D LiDAR plane
   // (0 deg LiDAR shadow!) AND +76 deg above the Front Pi Camera FoV (0% camera occlusion!).
   static constexpr std::array<double, 4> kCarryPose{0.0, -0.90, 0.25, 0.35};
+  // VLA start postures from the v6 synth data (learning/synth/generate_curobo_dataset.py place start poses): bin place
+  // starts tucked over the chassis (j2 -1.96..-1.68, j3 1.26..1.48, j4 0.42..0.68, middle here), floor set-down from
+  // the post-lift look-carry template. From kCarryPose the model jumped joint2 by 0.6-1.9 rad per step and the
+  // adapter refused every step (Isaac 20261209-175132).
+  static constexpr std::array<double, 4> kVlaBinPlaceStart{0.0, -1.82, 1.37, 0.55};
+  static constexpr std::array<double, 4> kVlaFloorPlaceStart{0.0, -0.76, 0.60, 0.72};
 
   void stow_arm_home(bool keep_gripper_closed = false)
   {
     double grip = gripper_open_m_;
+    const auto q_now = arm_q();
+    auto fast_dur = [](const std::array<double, 4> & a, const std::array<double, 4> & b, double min_s) {
+        return std::clamp(max_abs_diff(a, b) / 2.0 + 0.22, min_s, 1.25);
+      };
     if (keep_gripper_closed) {
       // keep commanding the close target: when lifting from a large side turret angle (|joint1| > 26 deg), tuck the arm
       // inward near the shoulder axis first (r=56 mm) BEFORE rotating joint1 -> 0 so centrifugal force is minimal!
       grip = gripper_close_m_;
-      const auto q_now = arm_q();
+      std::array<double, 4> q_cur = q_now;
       if (std::abs(q_now[0]) > 0.45) {
-        move_arm_and_gripper({q_now[0], kCarryPose[1], kCarryPose[2], kCarryPose[3]}, grip, 1.0);
+        const std::array<double, 4> q_tuck{q_now[0], kCarryPose[1], kCarryPose[2], kCarryPose[3]};
+        move_arm_and_gripper(q_tuck, grip, fast_dur(q_cur, q_tuck, 0.50));
+        q_cur = q_tuck;
       }
-      move_arm_and_gripper(kCarryPose, grip, 1.6);
+      move_arm_and_gripper(kCarryPose, grip, fast_dur(q_cur, kCarryPose, 0.55));
       return;
     }
-    move_arm_and_gripper({0.0, -1.0, 0.3, 0.7}, grip, 1.6);
+    const std::array<double, 4> q_home{0.0, -1.0, 0.3, 0.7};
+    move_arm_and_gripper(q_home, grip, fast_dur(q_now, q_home, 0.45));
   }
 
-  void recover_for_retry(
+  bool recover_for_retry(
     int retry_idx,
     const std::array<double, 4> & look_q = {0.0169, -0.9173, 0.5952, 0.9403})
   {
     const bool nose_on = std::abs(look_q[0]) < 0.40;
+    const auto gs = read_grip_snapshot();
+    if (!dry_run_ && (!gs.seen || !gs.fresh)) {
+      emit_event(
+        "VLA_ACT",
+        "retry_recovery #" + std::to_string(retry_idx) +
+        " blocked: gripper /joint_states missing or stale (" + format_grip_position(gs) +
+        ") -> keeping grip, 0 open commands sent");
+      return false;
+    }
+    const double empty_floor_m = std::min(holding_threshold_m_, gripper_close_m_ + 0.0015);
+    const bool mid_band_closed = !dry_run_ &&
+      gs.pos_m > empty_floor_m && gs.pos_m < (gripper_open_m_ - 0.0015);
     emit_event(
       "VLA_ACT",
-      "retry_recovery #" + std::to_string(retry_idx) + ": opening gripper, look pose" +
+      "retry_recovery #" + std::to_string(retry_idx) +
+      (mid_band_closed ? ": gentle low release first, then look pose" : ": opening gripper, look pose") +
       (nose_on && retreat_distance_m_ > 0.005 ? ", backing up " + std::to_string(retreat_distance_m_) + " m" : ""));
+    if (mid_band_closed) {
+      const bool released = gentle_release_and_stow(look_q[0]);
+      if (!released || abort_) {
+        emit_event(
+          "VLA_ACT",
+          "retry_recovery #" + std::to_string(retry_idx) +
+          " blocked: low release descent unverified -> keeping grip, 0 open commands sent");
+        return false;
+      }
+    }
     // 1. Open gripper & lift arm to calibrated look posture at the target's turret angle `look_q[0]`
     move_arm_and_gripper(
       {look_q[0], -0.9173, 0.5952, 0.9403}, gripper_open_m_, 1.8);
@@ -925,40 +1271,961 @@ private:
     if (nose_on && retreat_distance_m_ > 0.005 && retreat_speed_mps_ > 0.01) {
       drive_base_open_loop(-std::abs(retreat_speed_mps_), 0.0, retreat_distance_m_ / retreat_speed_mps_);
     }
+    return !abort_;
   }
 
-  // "gripper 9.2 mm (holding > -3.4 mm)" from the last /joint_states gripper_left_joint, for grasp events
-  std::string gripper_text()
+  struct GripSnapshot
   {
+    bool seen{false};
+    bool fresh{false};
+    double age_s{1e9};
+    double pos_m{0.0};
+    double effective_threshold_m{-0.0063};
+    bool in_holding_band{false};
+    bool has_current{false};   // gripper Present Current from /joint_states effort within active window
+    int current_window_samples{0};
+    double current_a{0.0};
+    bool current_low{false};   // has_current and |current| < grasp_current_min_a (> 0): no squeeze on an item
+  };
+
+  bool has_fresh_current_unlocked(double * min_current_out = nullptr, int * count_out = nullptr) const
+  {
+    if (!gripper_current_ok_ || gripper_current_hist_.empty()) {return false;}
+    const auto since = std::chrono::steady_clock::now() -
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+      std::chrono::duration<double>(grasp_current_window_s_));
+    double lo = 1e9;
+    int cnt = 0;
+    for (const auto & [t, a] : gripper_current_hist_) {
+      if (t >= since) {
+        lo = std::min(lo, a);
+        ++cnt;
+      }
+    }
+    if (cnt <= 0) {return false;}
+    if (min_current_out) {*min_current_out = lo;}
+    if (count_out) {*count_out = cnt;}
+    return true;
+  }
+
+  GripSnapshot read_grip_snapshot()
+  {
+    GripSnapshot s;
+    s.effective_threshold_m = holding_threshold_m_;
+    const double upper_m = gripper_open_m_ - 0.0015;
+    if (dry_run_) {
+      s.seen = true;
+      s.fresh = true;
+      s.age_s = 0.0;
+      s.pos_m = 0.5 * (holding_threshold_m_ + upper_m);
+      s.in_holding_band = true;
+      return s;
+    }
     std::lock_guard<std::mutex> lock(state_mutex_);
-    char buf[96];
-    if (!gripper_seen_) {
+    s.seen = gripper_seen_;
+    s.pos_m = gripper_pos_m_;
+    // Only trust current samples strictly inside the active grasp_current_window_s_ (never stale historical current).
+    s.has_current = has_fresh_current_unlocked(&s.current_a, &s.current_window_samples);
+    s.current_low = s.has_current && grasp_current_min_a_ > 0.0 && s.current_a < grasp_current_min_a_;
+    if (s.seen) {
+      s.age_s = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - gripper_rx_steady_).count();
+      s.fresh = (s.age_s <= 1.2);
+      if (s.has_current && grasp_current_min_a_ > 0.0) {
+        s.effective_threshold_m = gripper_close_m_ + 0.0015;
+        s.in_holding_band = s.fresh && !s.current_low && s.pos_m > s.effective_threshold_m && s.pos_m < upper_m;
+      } else {
+        s.effective_threshold_m = holding_threshold_m_;
+        s.in_holding_band = s.fresh && (s.pos_m > s.effective_threshold_m && s.pos_m < upper_m);
+      }
+    }
+    return s;
+  }
+
+  std::string format_grip_snapshot(const GripSnapshot & s) const
+  {
+    std::string cur;
+    if (s.has_current) {
+      char cbuf[112];
+      std::snprintf(cbuf, sizeof(cbuf), ", current %.3f A (min over %.1f s, n=%d)%s",
+        s.current_a, grasp_current_window_s_, s.current_window_samples,
+        s.current_low ? " LOW" : (grasp_current_min_a_ > 0.0 ? " ok" : ""));
+      cur = cbuf;
+    }
+    return format_grip_position(s) + cur;
+  }
+
+  std::string format_grip_position(const GripSnapshot & s) const
+  {
+    char buf[144];
+    if (!s.seen) {
       std::snprintf(buf, sizeof(buf), "gripper unknown (no /joint_states)");
+    } else if (!s.fresh) {
+      std::snprintf(buf, sizeof(buf), "gripper %.1f mm STALE (age %.2f s, holding %.1f..%.1f mm)",
+        s.pos_m * 1000.0, s.age_s, s.effective_threshold_m * 1000.0, (gripper_open_m_ - 0.0015) * 1000.0);
     } else {
-      std::snprintf(buf, sizeof(buf), "gripper %.1f mm (holding > %.1f mm)", gripper_pos_m_ * 1000.0,
-        holding_threshold_m_ * 1000.0);
+      std::snprintf(buf, sizeof(buf), "gripper %.1f mm (age %.2f s, holding %.1f..%.1f mm)",
+        s.pos_m * 1000.0, s.age_s, s.effective_threshold_m * 1000.0, (gripper_open_m_ - 0.0015) * 1000.0);
     }
     return buf;
   }
 
-  bool is_physically_holding()
+  // "gripper 9.2 mm (age 0.02 s, holding -6.3..17.7 mm)" from the last /joint_states gripper_left_joint
+  std::string gripper_text()
   {
-    if (dry_run_) {return true;}
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    if (!gripper_seen_) {
-      // If running in pure mock/bag test without /joint_states, allow progress
-      return skip_nav_;
-    }
-    return gripper_pos_m_ > holding_threshold_m_ && gripper_pos_m_ < (gripper_open_m_ - 0.0015);
+    return format_grip_snapshot(read_grip_snapshot());
   }
 
-  int target_tag_for_class(const std::string & cls_or_inst) const
+  // gripper position at or below which the fingers met nothing. Real gripper with fresh current feedback in the active
+  // window: only fully closed; else the position threshold. Caller holds state_mutex_.
+  double empty_below_m_unlocked() const
   {
-    if (cls_or_inst.find("can") != std::string::npos || cls_or_inst.find("캔") != std::string::npos) {
+    return has_fresh_current_unlocked() && grasp_current_min_a_ > 0.0 ?
+      (gripper_close_m_ + 0.0015) : holding_threshold_m_;
+  }
+
+  bool is_physically_holding()
+  {
+    return read_grip_snapshot().in_holding_band;
+  }
+
+  struct ActiveArmFjtOwner
+  {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool in_flight{false};
+    bool cancel_on_accept{false};
+    bool terminal_seen{false};
+    rclcpp_action::ResultCode result_code{rclcpp_action::ResultCode::UNKNOWN};
+    int32_t error_code{-999};
+    rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::SharedPtr gh;
+    int64_t max_fb_stamp_ns{0};
+    std::array<double, 4> last_actual{};
+    unsigned seen_mask{0};
+    uint64_t fb_count{0};
+  };
+
+  struct ArmPoseSample
+  {
+    int64_t stamp_ns{0};
+    std::chrono::steady_clock::time_point rx_steady{};
+    std::array<double, 4> q{};
+  };
+
+  bool verify_fresh_arm_pose(
+    const std::array<double, 4> & q_target,
+    double pos_tol_rad,
+    std::chrono::steady_clock::time_point min_rx_steady,
+    double max_age_s = 0.35,
+    int64_t min_stamp_ns = 0)
+  {
+    if (dry_run_) {return true;}
+    const bool sim_clock = get_parameter("use_sim_time").as_bool();
+    const auto now_st = std::chrono::steady_clock::now();
+    const int64_t now_ros_ns = now().nanoseconds();
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    for (size_t k = 0; k < 4; ++k) {
+      if (arm_seq_[k] == 0 || !std::isfinite(arm_q_[k])) {return false;}
+      if (arm_rx_steady_[k] < min_rx_steady) {return false;}
+      if (std::chrono::duration<double>(now_st - arm_rx_steady_[k]).count() > max_age_s) {return false;}
+      if (arm_stamp_ns_[k] <= 0) {return false;}
+      if (sim_clock) {
+        if (arm_stamp_ns_[k] <= min_stamp_ns) {return false;}
+        const double src_age_s = (now_ros_ns - arm_stamp_ns_[k]) * 1e-9;
+        if (src_age_s < -0.05 || src_age_s > max_age_s + 0.05) {return false;}
+      }
+      if (std::abs(arm_q_[k] - q_target[k]) > pos_tol_rad) {return false;}
+    }
+    return true;
+  }
+
+  bool wait_arm_pose_sample_at_or_after(int64_t target_stamp_ns, double max_wait_s = 0.090)
+  {
+    if (dry_run_) {return true;}
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!abort_) {
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (!arm_pose_hist_.empty() && arm_pose_hist_.back().stamp_ns >= target_stamp_ns) {
+          return true;
+        }
+      }
+      if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= max_wait_s) {
+        return false;
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    return false;
+  }
+
+  bool verify_arm_pose_at_stamp(
+    const std::array<double, 4> & q_target,
+    double pos_tol_rad,
+    int64_t exposure_stamp_ns,
+    double max_bracket_s = 0.22)
+  {
+    if (dry_run_) {return true;}
+    if (exposure_stamp_ns <= 0) {return false;}
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (arm_pose_hist_.empty()) {return false;}
+    const ArmPoseSample * exact = nullptr;
+    const ArmPoseSample * before = nullptr;
+    const ArmPoseSample * after = nullptr;
+    for (const auto & s : arm_pose_hist_) {
+      if (s.stamp_ns == exposure_stamp_ns) {
+        exact = &s;
+      }
+      if (s.stamp_ns < exposure_stamp_ns) {
+        before = &s;
+      }
+      if (s.stamp_ns > exposure_stamp_ns && after == nullptr) {
+        after = &s;
+      }
+    }
+    if (exact != nullptr) {
+      return max_abs_diff(exact->q, q_target) <= pos_tol_rad;
+    }
+    if (before == nullptr || after == nullptr) {
+      return false;
+    }
+    const double dt_before_s = (exposure_stamp_ns - before->stamp_ns) * 1e-9;
+    const double dt_after_s = (after->stamp_ns - exposure_stamp_ns) * 1e-9;
+    const double span_s = (after->stamp_ns - before->stamp_ns) * 1e-9;
+    if (dt_before_s < 0.0 || dt_after_s < 0.0 ||
+      dt_before_s > max_bracket_s || dt_after_s > max_bracket_s || span_s > max_bracket_s)
+    {
+      return false;
+    }
+    return (max_abs_diff(before->q, q_target) <= pos_tol_rad) &&
+           (max_abs_diff(after->q, q_target) <= pos_tol_rad);
+  }
+
+  bool wait_fresh_arm_still(double timeout_s, double still_s, double p2p_tol_rad, int64_t min_stamp_ns = 0)
+  {
+    if (dry_run_) {return true;}
+    const bool sim_clock = get_parameter("use_sim_time").as_bool();
+    const auto min_rx0 = std::chrono::steady_clock::now();
+    const int64_t floor_ns = std::max<int64_t>(min_stamp_ns, now().nanoseconds() - 10000000LL);
+    std::array<uint64_t, 4> seq_anchor{0, 0, 0, 0};
+    std::array<int64_t, 4> stamp_anchor{0, 0, 0, 0};
+    std::array<double, 4> q_min{}, q_max{};
+    bool anchored = false;
+    double anchor_elapsed = 0.0;
+    const auto timer = ros_timer();
+    while (!abort_ && !timer.expired(timeout_s)) {
+      std::this_thread::sleep_for(25ms);
+      const auto now_st = std::chrono::steady_clock::now();
+      const int64_t now_ros_ns = now().nanoseconds();
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      bool all_fresh = true;
+      for (size_t k = 0; k < 4; ++k) {
+        const double src_age_s = (now_ros_ns - arm_stamp_ns_[k]) * 1e-9;
+        const bool cross_clock_bad = sim_clock &&
+          (arm_stamp_ns_[k] <= floor_ns || src_age_s < -0.05 || src_age_s > 0.40);
+        if (arm_seq_[k] == 0 || !std::isfinite(arm_q_[k]) || arm_rx_steady_[k] < min_rx0 ||
+          arm_stamp_ns_[k] <= 0 || cross_clock_bad ||
+          std::chrono::duration<double>(now_st - arm_rx_steady_[k]).count() > 0.35)
+        {
+          all_fresh = false;
+          break;
+        }
+      }
+      if (!all_fresh) {
+        anchored = false;
+        continue;
+      }
+      if (!anchored) {
+        q_min = arm_q_;
+        q_max = arm_q_;
+        seq_anchor = arm_seq_;
+        stamp_anchor = arm_stamp_ns_;
+        anchor_elapsed = timer.elapsed();
+        anchored = true;
+        continue;
+      }
+      double p2p = 0.0;
+      bool all_advanced = true;
+      for (size_t k = 0; k < 4; ++k) {
+        q_min[k] = std::min(q_min[k], arm_q_[k]);
+        q_max[k] = std::max(q_max[k], arm_q_[k]);
+        p2p = std::max(p2p, q_max[k] - q_min[k]);
+        if (arm_seq_[k] <= seq_anchor[k] || arm_stamp_ns_[k] <= stamp_anchor[k]) {all_advanced = false;}
+      }
+      if (p2p > p2p_tol_rad) {
+        q_min = arm_q_;
+        q_max = arm_q_;
+        seq_anchor = arm_seq_;
+        stamp_anchor = arm_stamp_ns_;
+        anchor_elapsed = timer.elapsed();
+        continue;
+      }
+      if (all_advanced && (timer.elapsed() - anchor_elapsed) >= still_s) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool wait_fresh_arm_pose_and_still(
+    const std::array<double, 4> & q_target,
+    double pos_tol_rad,
+    std::chrono::steady_clock::time_point min_rx_steady,
+    double timeout_s,
+    double still_s = 0.12,
+    int64_t min_stamp_ns = 0)
+  {
+    if (dry_run_) {return true;}
+    const auto timer = ros_timer();
+    while (!abort_ && !timer.expired(timeout_s)) {
+      if (verify_fresh_arm_pose(q_target, pos_tol_rad, min_rx_steady, 0.35, min_stamp_ns)) {
+        const double rem_s = std::max(still_s + 0.25, timeout_s - timer.elapsed());
+        if (wait_fresh_arm_still(rem_s, still_s, 0.010, min_stamp_ns) &&
+          verify_fresh_arm_pose(q_target, pos_tol_rad, min_rx_steady, 0.35, min_stamp_ns))
+        {
+          return true;
+        }
+      }
+      std::this_thread::sleep_for(25ms);
+    }
+    return false;
+  }
+
+  void set_arm_fjt_inhibited_for_owner(const std::shared_ptr<ActiveArmFjtOwner> & owner)
+  {
+    std::lock_guard<std::mutex> lk(arm_fjt_owner_mutex_);
+    if (active_arm_fjt_ == owner && owner != nullptr) {
+      arm_motion_inhibited_until_fjt_clear_.store(true);
+    }
+  }
+
+  void retire_arm_fjt_owner(const std::shared_ptr<ActiveArmFjtOwner> & owner)
+  {
+    std::lock_guard<std::mutex> lk(arm_fjt_owner_mutex_);
+    if (active_arm_fjt_ == owner && owner != nullptr) {
+      active_arm_fjt_.reset();
+      arm_motion_inhibited_until_fjt_clear_.store(false);
+    }
+  }
+
+  bool ensure_no_unresolved_arm_fjt(double wait_s = 2.0)
+  {
+    std::shared_ptr<ActiveArmFjtOwner> owner;
+    {
+      std::lock_guard<std::mutex> lk(arm_fjt_owner_mutex_);
+      owner = active_arm_fjt_;
+      if (!owner) {
+        // Never clear `arm_motion_inhibited_until_fjt_clear_` without retiring a matching owner!
+        return !arm_motion_inhibited_until_fjt_clear_.load();
+      }
+    }
+    rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::SharedPtr gh_to_cancel;
+    bool already_terminal = false;
+    {
+      std::lock_guard<std::mutex> lk(owner->mu);
+      owner->cancel_on_accept = true;
+      already_terminal = owner->terminal_seen;
+      gh_to_cancel = owner->gh;
+    }
+    if (!already_terminal && gh_to_cancel) {
+      arm_fjt_client_->async_cancel_goal(gh_to_cancel);
+    }
+    if (!already_terminal && wait_s > 0.0) {
+      std::unique_lock<std::mutex> lk(owner->mu);
+      owner->cv.wait_for(lk, std::chrono::duration<double>(wait_s), [&owner]() {return owner->terminal_seen;});
+      already_terminal = owner->terminal_seen;
+    }
+    if (!already_terminal) {
+      set_arm_fjt_inhibited_for_owner(owner);
+      return false;
+    }
+    if (!wait_fresh_arm_still(1.2, 0.12, 0.010)) {
+      set_arm_fjt_inhibited_for_owner(owner);
+      return false;
+    }
+    {
+      std::lock_guard<std::mutex> lk(arm_fjt_owner_mutex_);
+      if (active_arm_fjt_ == owner) {
+        active_arm_fjt_.reset();
+        arm_motion_inhibited_until_fjt_clear_.store(false);
+        return true;
+      }
+      // Owner changed concurrently: leave flag untouched and succeed only if no owner/inhibition remains active.
+      return (active_arm_fjt_ == nullptr) && !arm_motion_inhibited_until_fjt_clear_.load();
+    }
+  }
+
+  // Executes an arm trajectory via `/arm_controller/follow_joint_trajectory` with persistent goal ownership,
+  // automatic late-acceptance handle cancellation, terminal result confirmation, and 3-sample causal post-arrival
+  // `/joint_states` verification.
+  bool execute_verified_arm_fjt(
+    const std::string & ctx,
+    const std::array<double, 4> & target_q,
+    double min_dur_s,
+    double pos_tol_rad,
+    int64_t & causal_sensor_floor_ns_out,
+    bool allow_while_low_release_latched = false)
+  {
+    causal_sensor_floor_ns_out = 0;
+    if (dry_run_) {return true;}
+    if (abort_ || (uncertain_low_release_latched_.load() && !allow_while_low_release_latched)) {return false;}
+    if (!ensure_no_unresolved_arm_fjt(2.5)) {
+      emit_event("WARN", ctx + ": unresolved prior FollowJointTrajectory goal still active -> arm motion inhibited");
+      return false;
+    }
+    if (!arm_fjt_client_->wait_for_action_server(2s)) {
+      emit_event("WARN", ctx + ": /arm_controller/follow_joint_trajectory unavailable");
+      return false;
+    }
+    if (abort_) {return false;}
+
+    const double est_diff = max_abs_diff(arm_q(), target_q);
+    const double eff_dur_s = std::clamp(std::max(min_dur_s, est_diff / 0.85 + 0.55), min_dur_s, 4.5);
+
+    FollowJointTrajectory::Goal fjt_goal;
+    fjt_goal.trajectory.joint_names = {"joint1", "joint2", "joint3", "joint4"};
+    trajectory_msgs::msg::JointTrajectoryPoint pt;
+    pt.positions = {target_q[0], target_q[1], target_q[2], target_q[3]};
+    pt.velocities = {0.0, 0.0, 0.0, 0.0};
+    pt.accelerations = {0.0, 0.0, 0.0, 0.0};
+    pt.time_from_start = rclcpp::Duration::from_seconds(eff_dur_s);
+    fjt_goal.trajectory.points.push_back(pt);
+    fjt_goal.goal_time_tolerance = rclcpp::Duration::from_seconds(1.5);
+    for (size_t k = 0; k < 4; ++k) {
+      control_msgs::msg::JointTolerance tol;
+      tol.name = "joint" + std::to_string(k + 1);
+      tol.position = pos_tol_rad;
+      tol.velocity = 0.25;
+      fjt_goal.goal_tolerance.push_back(tol);
+    }
+
+    auto owner = std::make_shared<ActiveArmFjtOwner>();
+    owner->in_flight = true;
+    {
+      std::lock_guard<std::mutex> lk(arm_fjt_owner_mutex_);
+      if (active_arm_fjt_ != nullptr || arm_motion_inhibited_until_fjt_clear_.load()) {
+        emit_event("WARN", ctx + ": concurrent FollowJointTrajectory owner active -> arm motion inhibited");
+        return false;
+      }
+      active_arm_fjt_ = owner;
+      arm_motion_inhibited_until_fjt_clear_.store(true);
+    }
+
+    rclcpp_action::Client<FollowJointTrajectory>::SendGoalOptions send_opts;
+    send_opts.goal_response_callback =
+      [this, owner](rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::SharedPtr gh)
+      {
+        bool should_cancel_now = false;
+        {
+          std::lock_guard<std::mutex> lk(owner->mu);
+          if (!gh) {
+            owner->in_flight = false;
+            owner->terminal_seen = true;
+          } else {
+            owner->gh = gh;
+            should_cancel_now = owner->cancel_on_accept;
+          }
+        }
+        owner->cv.notify_all();
+        if (should_cancel_now && gh) {
+          arm_fjt_client_->async_cancel_goal(gh);
+        }
+      };
+    send_opts.feedback_callback =
+      [owner](
+      rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::SharedPtr,
+      const std::shared_ptr<const FollowJointTrajectory::Feedback> fb)
+      {
+        if (!fb) {return;}
+        const int64_t fb_ns = static_cast<int64_t>(fb->header.stamp.sec) * 1000000000LL +
+          static_cast<int64_t>(fb->header.stamp.nanosec);
+        std::array<double, 4> q_fb{};
+        unsigned mask = 0;
+        for (size_t i = 0; i < fb->joint_names.size() && i < fb->actual.positions.size(); ++i) {
+          const double p = fb->actual.positions[i];
+          if (!std::isfinite(p)) {continue;}
+          for (size_t k = 0; k < 4; ++k) {
+            if (fb->joint_names[i] == "joint" + std::to_string(k + 1)) {
+              q_fb[k] = p;
+              mask |= (1u << k);
+            }
+          }
+        }
+        std::lock_guard<std::mutex> lk(owner->mu);
+        if (fb_ns > owner->max_fb_stamp_ns) {owner->max_fb_stamp_ns = fb_ns;}
+        if ((mask & 0x0Fu) == 0x0Fu) {
+          owner->last_actual = q_fb;
+          owner->seen_mask = mask;
+        }
+        ++owner->fb_count;
+      };
+    send_opts.result_callback =
+      [owner](const rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::WrappedResult & res)
+      {
+        {
+          std::lock_guard<std::mutex> lk(owner->mu);
+          owner->result_code = res.code;
+          owner->error_code = res.result ? res.result->error_code : -999;
+          owner->in_flight = false;
+          owner->terminal_seen = true;
+        }
+        owner->cv.notify_all();
+      };
+
+    const auto post_send_t0 = std::chrono::steady_clock::now();
+    const int64_t post_send_ros_ns = now().nanoseconds();
+    (void)arm_fjt_client_->async_send_goal(fjt_goal, send_opts);
+
+    auto cancel_and_finalize = [&](const std::string & reason_prefix) -> bool {
+        rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::SharedPtr gh_now;
+        bool term_ok = false;
+        {
+          std::lock_guard<std::mutex> lk(owner->mu);
+          owner->cancel_on_accept = true;
+          gh_now = owner->gh;
+          term_ok = owner->terminal_seen;
+        }
+        if (!term_ok && gh_now) {
+          arm_fjt_client_->async_cancel_goal(gh_now);
+        }
+        if (!term_ok) {
+          std::unique_lock<std::mutex> lk(owner->mu);
+          owner->cv.wait_for(lk, 2500ms, [&owner]() {return owner->terminal_seen;});
+          term_ok = owner->terminal_seen;
+        }
+        const bool still_ok = term_ok && wait_fresh_arm_still(1.2, 0.12, 0.010, post_send_ros_ns);
+        if (term_ok && still_ok) {
+          retire_arm_fjt_owner(owner);
+          if (!abort_) {
+            emit_event("WARN", ctx + ": " + reason_prefix + " (cancelled; terminal result and stillness confirmed)");
+          }
+        } else {
+          set_arm_fjt_inhibited_for_owner(owner);
+          emit_event(
+            "WARN",
+            ctx + ": " + reason_prefix +
+            " (cancellation UNRESOLVED: terminal=" + std::string(term_ok ? "true" : "false") +
+            ", still=" + std::string(still_ok ? "true" : "false") + " -> subsequent arm motion inhibited)");
+        }
+        return false;
+      };
+
+    {
+      std::unique_lock<std::mutex> lk(owner->mu);
+      owner->cv.wait_for(lk, 3000ms, [&owner, this]() {
+          return owner->gh != nullptr || owner->terminal_seen || abort_.load();
+        });
+      if (abort_ || (!owner->gh && !owner->terminal_seen)) {
+        lk.unlock();
+        return cancel_and_finalize("FollowJointTrajectory goal acceptance timeout/abort");
+      }
+      if (!owner->gh && owner->terminal_seen) {
+        lk.unlock();
+        retire_arm_fjt_owner(owner);
+        emit_event("WARN", ctx + ": FollowJointTrajectory goal rejected by controller");
+        return false;
+      }
+    }
+
+    const double fjt_budget_s = eff_dur_s + 3.0;
+    const auto fjt_timer = ros_timer();
+    const auto fjt_wall_t0 = std::chrono::steady_clock::now();
+    bool fjt_done = false;
+    while (!fjt_timer.expired(fjt_budget_s) &&
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - fjt_wall_t0).count() <
+      (fjt_budget_s * sim_wall_cap_factor_ + 2.0) &&
+      !abort_)
+    {
+      std::unique_lock<std::mutex> lk(owner->mu);
+      if (owner->cv.wait_for(lk, 25ms, [&owner]() {return owner->terminal_seen;})) {
+        fjt_done = true;
+        break;
+      }
+    }
+    if (!fjt_done || abort_) {
+      return cancel_and_finalize("FollowJointTrajectory execution timeout/abort");
+    }
+
+    rclcpp_action::ResultCode rcode = rclcpp_action::ResultCode::UNKNOWN;
+    int32_t ecode = -999;
+    int64_t causal_floor_ns = 0;
+    bool fb_pose_ok = false;
+    {
+      std::lock_guard<std::mutex> lk(owner->mu);
+      rcode = owner->result_code;
+      ecode = owner->error_code;
+      causal_floor_ns = owner->max_fb_stamp_ns;
+      fb_pose_ok = ((owner->seen_mask & 0x0Fu) == 0x0Fu) &&
+        (max_abs_diff(owner->last_actual, target_q) <= pos_tol_rad);
+    }
+    const int64_t req_stamp_floor = std::max<int64_t>(post_send_ros_ns, causal_floor_ns - 1);
+    const bool still_ok = wait_fresh_arm_pose_and_still(
+      target_q, pos_tol_rad, post_send_t0, 1.2, 0.10, req_stamp_floor);
+    if (!still_ok) {
+      set_arm_fjt_inhibited_for_owner(owner);
+      emit_event("WARN", ctx + ": terminal result received without fresh stationary 4-joint arrival -> arm motion inhibited");
+      return false;
+    }
+    retire_arm_fjt_owner(owner);
+    if (rcode != rclcpp_action::ResultCode::SUCCEEDED || ecode != FollowJointTrajectory::Result::SUCCESSFUL) {
+      emit_event("WARN", ctx + ": FollowJointTrajectory did not succeed");
+      return false;
+    }
+    if (causal_floor_ns <= 0 || !fb_pose_ok) {
+      emit_event("WARN", ctx + ": missing causal action feedback at target pose");
+      return false;
+    }
+    causal_sensor_floor_ns_out = causal_floor_ns;
+    return true;
+  }
+
+  // Gripper-only open via `/gripper_controller/follow_joint_trajectory` (unique 128-bit GoalUUID round-trip to
+  // ros2_control gripper_controller), establishing controller acknowledgment AND a causal controller-clock timestamp
+  // floor before checking `/joint_states` open arrival within 2 mm.
+  bool execute_verified_gripper_open(const std::string & ctx, double open_dur_s = 0.60)
+  {
+    if (dry_run_) {return true;}
+    if (abort_) {return false;}
+    if (!gripper_fjt_client_->wait_for_action_server(2s)) {
+      emit_event("WARN", ctx + ": /gripper_controller/follow_joint_trajectory unavailable -> open unconfirmed");
+      return false;
+    }
+    int64_t pre_send_grip_stamp_ns = 0;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      pre_send_grip_stamp_ns = gripper_stamp_ns_;
+    }
+    const auto pre_send_steady = std::chrono::steady_clock::now();
+
+    FollowJointTrajectory::Goal g_goal;
+    g_goal.trajectory.joint_names = {"gripper_left_joint"};
+    trajectory_msgs::msg::JointTrajectoryPoint gpt;
+    gpt.positions = {gripper_open_m_};
+    gpt.velocities = {0.0};
+    gpt.accelerations = {0.0};
+    gpt.time_from_start = rclcpp::Duration::from_seconds(open_dur_s);
+    g_goal.trajectory.points.push_back(gpt);
+    g_goal.goal_time_tolerance = rclcpp::Duration::from_seconds(1.2);
+    control_msgs::msg::JointTolerance gtol;
+    gtol.name = "gripper_left_joint";
+    gtol.position = 0.0022;
+    gtol.velocity = 0.15;
+    g_goal.goal_tolerance.push_back(gtol);
+
+    struct GripFjtState
+    {
+      std::mutex mu;
+      std::condition_variable cv;
+      bool cancel_on_accept{false};
+      bool terminal_seen{false};
+      rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::SharedPtr gh;
+      rclcpp_action::ResultCode result_code{rclcpp_action::ResultCode::UNKNOWN};
+      int32_t error_code{-999};
+      int64_t max_fb_stamp_ns{0};
+      double last_pos_m{-1.0};
+      bool pos_seen{false};
+    };
+    auto g_state = std::make_shared<GripFjtState>();
+    rclcpp_action::Client<FollowJointTrajectory>::SendGoalOptions g_opts;
+    g_opts.goal_response_callback =
+      [this, g_state](rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::SharedPtr gh)
+      {
+        bool cancel_now = false;
+        {
+          std::lock_guard<std::mutex> lk(g_state->mu);
+          if (!gh) {
+            g_state->terminal_seen = true;
+          } else {
+            g_state->gh = gh;
+            cancel_now = g_state->cancel_on_accept;
+          }
+        }
+        g_state->cv.notify_all();
+        if (cancel_now && gh) {
+          gripper_fjt_client_->async_cancel_goal(gh);
+        }
+      };
+    g_opts.feedback_callback =
+      [g_state](
+      rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::SharedPtr,
+      const std::shared_ptr<const FollowJointTrajectory::Feedback> fb)
+      {
+        if (!fb) {return;}
+        const int64_t fb_ns = static_cast<int64_t>(fb->header.stamp.sec) * 1000000000LL +
+          static_cast<int64_t>(fb->header.stamp.nanosec);
+        for (size_t i = 0; i < fb->joint_names.size() && i < fb->actual.positions.size(); ++i) {
+          if (fb->joint_names[i] == "gripper_left_joint" && std::isfinite(fb->actual.positions[i])) {
+            std::lock_guard<std::mutex> lk(g_state->mu);
+            if (fb_ns >= g_state->max_fb_stamp_ns) {
+              g_state->max_fb_stamp_ns = fb_ns;
+              g_state->last_pos_m = fb->actual.positions[i];
+              g_state->pos_seen = true;
+            }
+          }
+        }
+      };
+    g_opts.result_callback =
+      [g_state](const rclcpp_action::ClientGoalHandle<FollowJointTrajectory>::WrappedResult & res)
+      {
+        {
+          std::lock_guard<std::mutex> lk(g_state->mu);
+          g_state->result_code = res.code;
+          g_state->error_code = res.result ? res.result->error_code : -999;
+          g_state->terminal_seen = true;
+        }
+        g_state->cv.notify_all();
+      };
+
+    (void)gripper_fjt_client_->async_send_goal(g_goal, g_opts);
+    {
+      std::unique_lock<std::mutex> lk(g_state->mu);
+      g_state->cv.wait_for(lk, 2500ms, [&g_state, this]() {
+          return g_state->gh != nullptr || g_state->terminal_seen || abort_.load();
+        });
+      if (abort_ || !g_state->gh) {
+        g_state->cancel_on_accept = true;
+        auto gh_c = g_state->gh;
+        lk.unlock();
+        if (gh_c) {gripper_fjt_client_->async_cancel_goal(gh_c);}
+        return false;
+      }
+    }
+    const auto g_timer = ros_timer();
+    while (!g_timer.expired(open_dur_s + 2.0) && !abort_) {
+      std::unique_lock<std::mutex> lk(g_state->mu);
+      if (g_state->cv.wait_for(lk, 25ms, [&g_state]() {return g_state->terminal_seen;})) {
+        break;
+      }
+    }
+    int64_t causal_grip_floor_ns = 0;
+    double fb_actual_pos_m = -1.0;
+    std::string goal_uuid_hex;
+    bool grip_ctrl_ok = false;
+    {
+      std::lock_guard<std::mutex> lk(g_state->mu);
+      if (!g_state->terminal_seen) {
+        g_state->cancel_on_accept = true;
+        if (g_state->gh) {gripper_fjt_client_->async_cancel_goal(g_state->gh);}
+        return false;
+      }
+      if (g_state->gh) {
+        char hx[33];
+        const auto & gid = g_state->gh->get_goal_id();
+        for (size_t bi = 0; bi < gid.size() && bi < 16; ++bi) {
+          std::snprintf(hx + 2 * bi, 3, "%02x", static_cast<unsigned int>(gid[bi]));
+        }
+        hx[32] = '\0';
+        goal_uuid_hex = hx;
+      }
+      causal_grip_floor_ns = g_state->max_fb_stamp_ns;
+      fb_actual_pos_m = g_state->last_pos_m;
+      const bool sim_clock = get_parameter("use_sim_time").as_bool();
+      const bool fb_ok = !sim_clock ||
+        (g_state->pos_seen && (causal_grip_floor_ns > 0) &&
+        (std::abs(g_state->last_pos_m - gripper_open_m_) < 0.0032));
+      grip_ctrl_ok = (g_state->result_code == rclcpp_action::ResultCode::SUCCEEDED) &&
+        (g_state->error_code == FollowJointTrajectory::Result::SUCCESSFUL) &&
+        fb_ok;
+    }
+    if (!grip_ctrl_ok) {
+      return false;
+    }
+    const bool sim_clock_js = get_parameter("use_sim_time").as_bool();
+    const int64_t min_grip_stamp_ns = sim_clock_js ?
+      std::max(pre_send_grip_stamp_ns, causal_grip_floor_ns) : pre_send_grip_stamp_ns;
+    const auto js_timer = ros_timer();
+    while (!abort_ && !js_timer.expired(1.0)) {
+      int64_t confirm_js_stamp_ns = 0;
+      double confirm_js_pos_m = 0.0;
+      bool confirmed = false;
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        const auto now_st = std::chrono::steady_clock::now();
+        if (gripper_seen_ &&
+          gripper_stamp_ns_ >= min_grip_stamp_ns &&
+          gripper_stamp_ns_ > pre_send_grip_stamp_ns &&
+          gripper_rx_steady_ >= pre_send_steady &&
+          std::chrono::duration<double>(now_st - gripper_rx_steady_).count() <= 0.35 &&
+          std::abs(gripper_pos_m_ - gripper_open_m_) < 0.0028)
+        {
+          confirm_js_stamp_ns = gripper_stamp_ns_;
+          confirm_js_pos_m = gripper_pos_m_;
+          confirmed = true;
+        }
+      }
+      if (confirmed) {
+        nlohmann::json audit = {
+          {"goal_uuid", goal_uuid_hex},
+          {"goal_grip_m", gripper_open_m_},
+          {"pre_send_js_stamp_ns", pre_send_grip_stamp_ns},
+          {"feedback_stamp_ns", causal_grip_floor_ns},
+          {"feedback_actual_pos_m", fb_actual_pos_m},
+          {"confirm_js_stamp_ns", confirm_js_stamp_ns},
+          {"confirm_js_pos_m", confirm_js_pos_m}
+        };
+        emit_event("VERIFY", ctx + ": gripper_open_verified | grip_open_audit=" + audit.dump());
+        return true;
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+    return false;
+  }
+
+  // Lower arm close to the floor AND verify fresh post-command arrival on all 4 joints before opening when physical
+  // jaws stopped mid-band but visual verification rejected the grasp, so an item is never dropped from z=377 mm.
+  bool gentle_release_and_stow(double turret_j1_rad = 0.0)
+  {
+    if (dry_run_) {return true;}
+    if (abort_ || uncertain_low_release_latched_.load()) {return false;}
+    const double j1 = std::clamp(turret_j1_rad, -1.60, 1.60);
+    const std::array<double, 4> low_q{j1, 0.88, -0.22, -0.35};
+    constexpr double kLowerDurS = 1.30;
+
+    if (!ensure_no_unresolved_arm_fjt(2.0)) {
+      emit_event("WARN", "gentle_release_and_stow: unresolved prior FollowJointTrajectory -> keeping gripper closed");
+      return false;
+    }
+    wait_arm_still(1.8, 0.12, 0.004);
+    if (abort_) {return false;}
+
+    // Keep squeeze torque commanded while descending via FollowJointTrajectory action
+    {
+      trajectory_msgs::msg::JointTrajectory grip_t;
+      grip_t.joint_names = {"gripper_left_joint"};
+      trajectory_msgs::msg::JointTrajectoryPoint gpt;
+      gpt.positions = {gripper_close_m_};
+      gpt.time_from_start = rclcpp::Duration::from_seconds(is_physically_holding() ? 0.08 : 0.65);
+      grip_t.points.push_back(gpt);
+      gripper_pub_->publish(grip_t);
+    }
+
+    int64_t causal_sensor_floor_ns = 0;
+    if (!execute_verified_arm_fjt("gentle_release_and_stow", low_q, kLowerDurS, 0.14, causal_sensor_floor_ns)) {
+      return false;
+    }
+
+    // Require >= 3 truly consecutive post-goal 4-joint samples with strictly monotonic timestamps > causal_sensor_floor_ns
+    const auto post_t0 = std::chrono::steady_clock::now();
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      int64_t max_after_ns = 0;
+      for (size_t k = 0; k < 4; ++k) {max_after_ns = std::max(max_after_ns, arm_stamp_ns_[k]);}
+      release_watch_causal_floor_ns_ = causal_sensor_floor_ns;
+      release_watch_post_floor_ns_ = max_after_ns;
+      release_watch_post_t0_ = post_t0;
+      release_watch_target_q_ = low_q;
+      release_watch_hits_ = 0;
+      release_watch_verified_ = false;
+      release_watch_active_ = true;
+    }
+    struct ReleaseWatchGuard
+    {
+      MissionNode * self;
+      ~ReleaseWatchGuard()
+      {
+        std::lock_guard<std::mutex> lk(self->state_mutex_);
+        self->release_watch_active_ = false;
+      }
+    } release_guard{this};
+
+    bool low_pose_verified = false;
+    const auto verify_timer = ros_timer();
+    while (!verify_timer.expired(0.80) &&
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - post_t0).count() < (0.80 * sim_wall_cap_factor_ + 1.0) &&
+      !abort_)
+    {
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        const auto now_st = std::chrono::steady_clock::now();
+        if (!abort_ && release_watch_verified_) {
+          bool still_fresh = (max_abs_diff(arm_q_, low_q) <= 0.14);
+          for (size_t k = 0; k < 4 && still_fresh; ++k) {
+            if (std::chrono::duration<double>(now_st - arm_rx_steady_[k]).count() > 0.25) {
+              still_fresh = false;
+            }
+          }
+          if (still_fresh) {
+            low_pose_verified = true;
+            release_watch_active_ = false;
+            break;
+          }
+        }
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    if (!low_pose_verified) {
+      if (!abort_) {
+        emit_event("WARN", "gentle_release_and_stow: arm did not freshly confirm low release pose -> keeping gripper closed");
+      }
+      return false;
+    }
+    if (!execute_verified_gripper_open("gentle_release_and_stow", 0.55)) {
+      uncertain_low_release_latched_.store(true);
+      stop_base();
+      if (!abort_) {
+        emit_event("WARN", "gentle_release_and_stow: controller-acknowledged gripper-open unconfirmed -> latching low hold");
+      }
+      return false;
+    }
+    if (abort_) {return false;}
+    stow_arm_home(false);
+    return true;
+  }
+
+  static std::string ascii_lower(const std::string & s)
+  {
+    std::string out = s;
+    for (char & ch : out) {
+      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+  }
+
+  static bool has_ascii_word(const std::string & lower, std::string_view word)
+  {
+    size_t pos = 0;
+    while ((pos = lower.find(word, pos)) != std::string::npos) {
+      const bool left_ok = (pos == 0) || !std::isalnum(static_cast<unsigned char>(lower[pos - 1]));
+      const size_t end = pos + word.size();
+      const bool right_ok = (end >= lower.size()) || !std::isalnum(static_cast<unsigned char>(lower[end]));
+      if (left_ok && right_ok) {return true;}
+      pos = end;
+    }
+    return false;
+  }
+
+  int target_tag_for_class(const std::string & cls_or_inst, const std::string & width_class = "") const
+  {
+    // 1st priority: structured `/gpt_action/result` `object.width_class` (`carton` / `can` / `pet_*`)
+    const std::string wc = ascii_lower(width_class);
+    if (wc == "carton") {return tag_paper_;}
+    if (wc == "can" || wc == "can_body") {return tag_can_;}
+    if (wc == "pet_body" || wc == "pet_neck" || wc == "bottle_neck") {return tag_pet_;}
+
+    // 2nd priority: case-insensitive `target_name` / `target_class` / prompt keywords
+    const std::string s = ascii_lower(cls_or_inst);
+    if (s.find("carton") != std::string::npos || s.find("paper") != std::string::npos ||
+      s.find("pack") != std::string::npos || has_ascii_word(s, "pak") ||
+      s.find("tetra") != std::string::npos || s.find("cardboard") != std::string::npos ||
+      has_ascii_word(s, "box") || s.find("종이") != std::string::npos || s.find("팩") != std::string::npos)
+    {
+      return tag_paper_;
+    }
+    if (has_ascii_word(s, "pet") || s.find("plastic") != std::string::npos ||
+      s.find("bottle") != std::string::npos || s.find("페트") != std::string::npos ||
+      s.find("플라스틱") != std::string::npos || s.find("병") != std::string::npos)
+    {
+      return tag_pet_;
+    }
+    if (has_ascii_word(s, "can") || has_ascii_word(s, "cans") || has_ascii_word(s, "canned") ||
+      s.find("cola") != std::string::npos || s.find("coke") != std::string::npos ||
+      s.find("soda") != std::string::npos || s.find("pepsi") != std::string::npos ||
+      s.find("sprite") != std::string::npos || s.find("캔") != std::string::npos)
+    {
       return tag_can_;
     }
-    if (cls_or_inst.find("paper") != std::string::npos || cls_or_inst.find("pack") != std::string::npos ||
-      cls_or_inst.find("종이") != std::string::npos)
+    // Secondary beverage hints when no explicit container noun (`can`/`bottle`/`carton`) was present
+    if (s.find("milk") != std::string::npos || s.find("juice") != std::string::npos ||
+      s.find("우유") != std::string::npos)
     {
       return tag_paper_;
     }
@@ -1087,20 +2354,174 @@ private:
 
   // ------------------------------------------------------------------ bins on the map (front Pi camera tags)
 
+  void correct_pi_cam_base_xy(double & xb, double & yb) const
+  {
+    if (std::abs(pi_cam_yaw_bias_rad_) <= 1e-6) {return;}
+    // Rotate around Front Pi-Camera optical center in base_link (0.0764, 0.0) m by -pi_cam_yaw_bias_rad_
+    constexpr double kPiCamXBaseM = 0.0764;
+    const double dx = xb - kPiCamXBaseM;
+    const double dy = yb;
+    const double cb = std::cos(-pi_cam_yaw_bias_rad_), sb = std::sin(-pi_cam_yaw_bias_rad_);
+    xb = kPiCamXBaseM + cb * dx - sb * dy;
+    yb = sb * dx + cb * dy;
+  }
+
+  bool is_base_settled(double min_still_s = 0.45)
+  {
+    if (transit_active_) {return false;}
+    if (dry_run_) {return true;}
+    std::lock_guard<std::mutex> lk(odom_twist_mutex_);
+    const auto now_tp = std::chrono::steady_clock::now();
+    if (!odom_twist_valid_ || odom_twist_rx_.time_since_epoch().count() == 0 ||
+      std::chrono::duration<double>(now_tp - odom_twist_rx_).count() > 0.60)
+    {
+      return false;
+    }
+    if (std::abs(odom_vx_) > 0.012 || std::abs(odom_wz_) > 0.05) {return false;}
+    if (last_base_motion_tp_.time_since_epoch().count() == 0) {return true;}
+    return std::chrono::duration<double>(now_tp - last_base_motion_tp_).count() >= min_still_s;
+  }
+
+  // Max of global median & worst directional wall-sector median distance (m) from live `/scan` arena-wall points
+  // (excluding the dynamic East bin apron) to static `/map`. Returns -1.0 when `/scan` or `/map` is unavailable so
+  // missing wall evidence never masquerades as 0 mm perfect alignment; sector medians catch single-axis carpet slip
+  // (e.g. 57 mm South-wall error in run 20261211-092530 t=8856 even when East/West rays are 11 mm aligned).
+  double scan_map_wall_residual_m()
+  {
+    if (dry_run_) {return 0.0;}
+    const auto pts = scan_points_map();
+    if (pts.size() < 24) {return -1.0;}
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    if (!map_) {return -1.0;}
+    const auto & info = map_->info;
+    const double res = info.resolution;
+    if (res <= 1e-4) {return -1.0;}
+    const double mox = info.origin.position.x, moy = info.origin.position.y;
+    const double myaw = yaw_of(info.origin.orientation), cm = std::cos(myaw), sm = std::sin(myaw);
+    const int w = static_cast<int>(info.width), h = static_cast<int>(info.height);
+    const int r_cells = std::max(1, static_cast<int>(std::ceil(0.20 / res)));
+    std::vector<double> dists;
+    std::array<std::vector<double>, 4> sector_dists;   // 0=West, 1=East, 2=South, 3=North
+    dists.reserve(pts.size() / 2);
+    const size_t stride = std::max<size_t>(1, pts.size() / 140);
+    for (size_t idx = 0; idx < pts.size(); idx += stride) {
+      const double wx = pts[idx][0], wy = pts[idx][1];
+      // Exclude protruding white bins along the East apron (bins are not in static `/map`)
+      if (wx >= 1.42 && wx <= 1.70 && wy >= -0.46 && wy <= 1.06) {continue;}
+      const double gx = cm * (wx - mox) + sm * (wy - moy);
+      const double gy = -sm * (wx - mox) + cm * (wy - moy);
+      const int ci0 = static_cast<int>(std::floor(gx / res)), cj0 = static_cast<int>(std::floor(gy / res));
+      double best_d2 = 1e9;
+      for (int dj = -r_cells; dj <= r_cells; ++dj) {
+        const int cj = cj0 + dj;
+        if (cj < 0 || cj >= h) {continue;}
+        for (int di = -r_cells; di <= r_cells; ++di) {
+          const int ci = ci0 + di;
+          if (ci < 0 || ci >= w) {continue;}
+          if (map_->data[static_cast<size_t>(cj) * w + ci] >= 65) {
+            const double cx = (ci + 0.5) * res, cy = (cj + 0.5) * res;
+            const double d2 = (gx - cx) * (gx - cx) + (gy - cy) * (gy - cy);
+            if (d2 < best_d2) {best_d2 = d2;}
+          }
+        }
+      }
+      if (best_d2 <= 0.20 * 0.20) {
+        const double d = std::sqrt(best_d2);
+        dists.push_back(d);
+        if (wx < -0.20) {sector_dists[0].push_back(d);}
+        else if (wx > 1.55) {sector_dists[1].push_back(d);}
+        if (wy < -0.42) {sector_dists[2].push_back(d);}
+        else if (wy > 1.08) {sector_dists[3].push_back(d);}
+      }
+    }
+    if (dists.size() < 12) {return -1.0;}
+    auto med_of = [](std::vector<double> & v) {
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        return v[v.size() / 2];
+      };
+    double res_m = med_of(dists);
+    for (auto & sv : sector_dists) {
+      if (sv.size() >= 6) {
+        // Scale sector median by 0.72 so a single 35+ mm shifted wall trips the 20 mm threshold (> 28 mm sector median)
+        res_m = std::max(res_m, 0.72 * med_of(sv));
+      }
+    }
+    return res_m;
+  }
+
+  struct BinSample
+  {
+    double mx{0.0}, my{0.0}, myaw{0.0}, range{0.5};
+    bool settled{false};
+    std::chrono::steady_clock::time_point rx{};
+  };
+  struct BinSum
+  {
+    int n{0};
+    uint64_t total_accepts{0};
+    double sx{0}, sy{0}, sc{0}, ss{0};   // map position sums, inward heading as unit-vector sums
+    std::deque<BinSample> samples;
+  };
+  struct DockUBoxEntry
+  {
+    double x{0.0}, y{0.0}, yaw{0.0};
+  };
+
+  static void recompute_bin_sum_unlocked(BinSum & b)
+  {
+    if (b.samples.empty()) {
+      b.n = 0;
+      b.sx = b.sy = b.sc = b.ss = 0.0;
+      return;
+    }
+    double wx = 0.0, wy = 0.0, wc = 0.0, ws = 0.0, wsum = 0.0;
+    for (const auto & smp : b.samples) {
+      const double w = (smp.settled ? 3.5 : 0.5) / std::max(0.08, smp.range * smp.range);
+      wx += w * smp.mx;
+      wy += w * smp.my;
+      wc += w * std::cos(smp.myaw);
+      ws += w * std::sin(smp.myaw);
+      wsum += w;
+    }
+    b.n = static_cast<int>(b.samples.size());
+    const double inv = (wsum > 1e-9) ? (static_cast<double>(b.n) / wsum) : 0.0;
+    b.sx = wx * inv;
+    b.sy = wy * inv;
+    b.sc = wc * inv;
+    b.ss = ws * inv;
+  }
+
+  // Stores dock-verified physical U-box geometry separately from visual tag accumulator `bins_` so U-box geometry
+  // updates `known_bin` (costmap marks, nav goal, post-drop box verification) without EVER fabricating a visual
+  // `CLOSE_READ`, clearing `bin_needs_close_read_`, or serving as its own tag evidence in `visually_read_bin`.
+  void set_bin_dock_ubox_pose(int tid, double back_mx, double back_my, double myaw)
+  {
+    std::lock_guard<std::mutex> lock(bin_mutex_);
+    bin_ubox_poses_[tid] = {back_mx, back_my, myaw};
+  }
+
   // Spin thread: tag pose (base_link, Pi frame stamp) -> map. The RPi clock can run ahead of the PC (TF
   // "extrapolation into the future"), then the latest TF is used: tags are read while the base stands still.
-  void register_bin_tag(int tid, const factrio_interfaces::msg::ObjectPose & msg, double max_range = -1.0)
+  void register_bin_tag(
+    int tid, const factrio_interfaces::msg::ObjectPose & msg, double max_range = -1.0, uint64_t expected_gen = 0)
   {
-    const auto & p = msg.pose.pose.position;
-    const double range = std::hypot(p.x, p.y);
+    const bool from_pi = (msg.camera_point.header.frame_id == "pi_camera_optical_frame");
+    double px = msg.pose.pose.position.x;
+    double py = msg.pose.pose.position.y;
+    double tag_yaw_base = yaw_of(msg.pose.pose.orientation);
+    if (from_pi) {
+      correct_pi_cam_base_xy(px, py);
+      tag_yaw_base = std::remainder(tag_yaw_base - pi_cam_yaw_bias_rad_, 2.0 * M_PI);
+    }
+    const double range = std::hypot(px, py);
     const bool far = range > (max_range > 0.0 ? max_range : bin_max_tag_range_m_);
-    if (far && (range > bin_far_max_range_m_ || std::abs(std::atan2(p.y, p.x)) > bin_far_max_bearing_rad_)) {return;}
+    if (far && (range > bin_far_max_range_m_ || std::abs(std::atan2(py, px)) > bin_far_max_bearing_rad_)) {return;}
     geometry_msgs::msg::TransformStamped t;
     try {
       t = tf_buffer_->lookupTransform("map", "base_link", msg.header.stamp);
     } catch (const tf2::TransformException &) {
-      // the latest TF is only right while the base stands still
-      if (transit_active_) {return;}
+      // Only substitute latest TF if the base has been genuinely stationary across the observation!
+      if (!is_base_settled(0.35)) {return;}
       try {
         t = tf_buffer_->lookupTransform("map", "base_link", tf2::TimePointZero);
       } catch (const tf2::TransformException &) {
@@ -1108,56 +2529,91 @@ private:
       }
     }
     if (transit_active_ && transit_turning_) {return;}
+    const double wall_res = scan_map_wall_residual_m();
+    const bool wall_aligned = (wall_res >= 0.0 && wall_res <= bin_tag_max_wall_res_m_);
+    const bool settled = is_base_settled(0.45) && wall_aligned;
     const double ryaw = yaw_of(t.transform.rotation), c = std::cos(ryaw), s = std::sin(ryaw);
     if (far) {
-      // slot whose tag plane the ray through the tag hits closest (in y)
-      const double ang = ryaw + std::atan2(p.y, p.x), rx = t.transform.translation.x, ry = t.transform.translation.y;
+      // Reject far-read ray accumulation when wall alignment is unavailable or misaligned
+      if (!wall_aligned) {return;}
+      std::vector<double> slots_snap;
+      {
+        std::lock_guard<std::mutex> slk(slot_mutex_);
+        slots_snap = bin_slots_flat_;
+      }
+      // Extrapolate from actual camera optical origin along camera->tag ray in map frame
+      const double cam_xb = from_pi ? 0.0764 : 0.0;
+      const double rx = t.transform.translation.x + c * cam_xb;
+      const double ry = t.transform.translation.y + s * cam_xb;
+      const double ang = ryaw + std::atan2(py, px - cam_xb);
       int best = -1;
       double best_dy = bin_far_slot_dy_m_, best_hy = 0.0;
-      for (size_t i = 0; i + 2 < bin_slots_flat_.size() && std::cos(ang) > 0.2; i += 3) {
-        const double hy = ry + (bin_slots_flat_[i] - rx) * std::tan(ang);
-        const double dy = std::abs(hy - bin_slots_flat_[i + 1]);
+      for (size_t i = 0; i + 2 < slots_snap.size() && std::cos(ang) > 0.2; i += 3) {
+        const double hy = ry + (slots_snap[i] - rx) * std::tan(ang);
+        const double dy = std::abs(hy - slots_snap[i + 1]);
         if (dy < best_dy) {best_dy = dy; best = static_cast<int>(i / 3); best_hy = hy;}
       }
       if (best < 0) {return;}
       std::lock_guard<std::mutex> lock(bin_mutex_);
+      if (locked_bin_tags_.count(tid)) {return;}
+      if (expected_gen != 0 && expected_gen != bin_forget_gen_[tid]) {return;}
       auto & v = far_votes_[tid];
-      if (v.empty()) {v.assign(bin_slots_flat_.size() / 3, 0);}
-      // the tag sits on the bin's inner back wall and the bins stand against the wall: the ray meets the slot's tag
-      // plane at the tag's real y (the bearing is exact, only the PnP range is off at 1-2 m)
+      if (v.empty()) {v.assign(slots_snap.size() / 3, 0);}
       auto & ys = far_y_[tid];
-      if (ys.empty()) {ys.assign(bin_slots_flat_.size() / 3, {0.0, 0});}
+      if (ys.empty()) {ys.assign(slots_snap.size() / 3, {0.0, 0});}
       ys[best].first += best_hy;
       ys[best].second += 1;
-      if (++v[best] == bin_far_min_frames_) {
-        RCLCPP_INFO(get_logger(), "\033[1;32mbin tag %d far read: slot %d (%.0f mm away, ray %.0f mm off the slot)\033[0m", tid, best,
+      if (++v[best] >= bin_far_min_frames_) {
+        locked_bin_tags_.insert(tid);
+        RCLCPP_INFO(get_logger(), "\033[1;32m수거함 태그 %d 원거리 확인 | 위치=%d | 거리=%.0fmm | 위치 오차=%.0fmm\033[0m", tid, best,
           range * 1000, best_dy * 1000);
       }
       return;
     }
-    const double mx = t.transform.translation.x + c * p.x - s * p.y;
-    const double my = t.transform.translation.y + s * p.x + c * p.y;
-    const double myaw = ryaw + yaw_of(msg.pose.pose.orientation);   // inward bin heading (robot faces the tag)
+    const double mx = t.transform.translation.x + c * px - s * py;
+    const double my = t.transform.translation.y + s * px + c * py;
+    const double myaw = ryaw + tag_yaw_base;   // inward bin heading (robot faces the tag)
     // on the move: only tags seen near head-on (obliquely the side wall cuts the tag, PnP yaw drifts)
-    if (transit_active_ && std::abs(std::remainder(ryaw + std::atan2(p.y, p.x) - myaw, 2.0 * M_PI)) >
+    if (transit_active_ && std::abs(std::remainder(ryaw + std::atan2(py, px) - myaw, 2.0 * M_PI)) >
       transit_tag_view_rad_)
     {
       return;
     }
+    const auto rx_tp = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(bin_mutex_);
+    if (locked_bin_tags_.count(tid)) {return;}
+    if (expected_gen != 0 && expected_gen != bin_forget_gen_[tid]) {return;}
     auto & b = bins_[tid];
-    if (b.n == 0) {
-      RCLCPP_INFO(get_logger(), "\033[1;32mbin tag %d first seen at map (%.0f, %.0f) mm, %.0f mm away\033[0m", tid, mx * 1000,
-        my * 1000, std::hypot(p.x, p.y) * 1000);
+    bool has_settled = false;
+    for (const auto & smp : b.samples) {
+      if (smp.settled) {has_settled = true; break;}
     }
-    ++b.n;
-    b.sx += mx;
-    b.sy += my;
-    b.sc += std::cos(myaw);
-    b.ss += std::sin(myaw);
+    if (!wall_aligned || (!settled && has_settled)) {
+      return;
+    }
+    if (b.n == 0) {
+      RCLCPP_INFO(get_logger(), "\033[1;32m수거함 태그 %d 최초 확인 | 지도=(%.0f, %.0f)mm | 거리=%.0fmm | 정착=%s | 벽 보정=%.0fmm\033[0m",
+        tid, mx * 1000, my * 1000, range * 1000, settled ? "yes" : "no", wall_res * 1000);
+    }
+    if (settled) {
+      b.samples.erase(
+        std::remove_if(b.samples.begin(), b.samples.end(), [&](const BinSample & old_s) {
+            if (!old_s.settled) {return true;}
+            const double age_s = std::chrono::duration<double>(rx_tp - old_s.rx).count();
+            return (range <= 0.58 && age_s > 3.0) || (old_s.range > range + 0.12 && age_s > 1.5);
+          }),
+        b.samples.end());
+    }
+    b.samples.push_back({mx, my, myaw, range, settled, rx_tp});
+    while (b.samples.size() > 10) {b.samples.pop_front();}
+    ++b.total_accepts;
+    recompute_bin_sum_unlocked(b);
+    bin_needs_close_read_.erase(tid);
+    if (settled && b.total_accepts >= 3) {locked_bin_tags_.insert(tid);}
   }
 
-  struct BinPose {double x, y, yaw; int n;};
+  enum class BinSource {CLOSE_READ, FAR_VOTE, INFERRED};
+  struct BinPose {double x, y, yaw; int n; BinSource src{BinSource::INFERRED};};
 
   // bin footprint centre = tag (inner back wall) moved bin_center_from_tag_m toward the opening
   void publish_bin_marks()
@@ -1179,14 +2635,15 @@ private:
       t.width_m = bin_box_depth_m_;
       t.height_m = 0.16;
       t.yaw_rad = std::remainder(b->yaw + M_PI / 2.0, M_PI);
-      t.n_obs = b->n;   // > 0: tag read up close (trash_search_node then uses this box instead of its slot circle)
+      t.n_obs = b->n;   // >= 2: settled close reads replace the 0.22 m slot circle in trash_search_node
       m.targets.push_back(t);
     }
     if (m.targets.size() == last_bin_marks_ && !m.targets.empty()) {
       bool same = last_bin_n_.size() == m.targets.size();
       for (size_t i = 0; same && i < m.targets.size(); ++i) {
         same = std::hypot(m.targets[i].position.x - last_bin_xy_[i][0],
-          m.targets[i].position.y - last_bin_xy_[i][1]) < 0.01 && (m.targets[i].n_obs > 0) == (last_bin_n_[i] > 0);
+          m.targets[i].position.y - last_bin_xy_[i][1]) < 0.01 &&
+          (m.targets[i].n_obs >= 2) == (last_bin_n_[i] >= 2);
       }
       if (same) {return;}
     }
@@ -1201,55 +2658,88 @@ private:
     bin_marks_pub_->publish(m);
   }
 
-  // drop everything known about one bin (close reads, far-read votes): find_bin() reads its tag again. The slot left
-  // over by the other two (inferred_bin) would name the same place again, so from now on only a read counts for it
+  // Tags are read once per mission. Keep the initial tag pose after delivery trouble; later local dock geometry may
+  // refine the delivery, but must not trigger a second AprilTag survey.
   void forget_bin(int tid, const std::string & why)
   {
     if (tid < 0) {return;}
     const auto before = known_bin(tid);
     {
       std::lock_guard<std::mutex> lock(bin_mutex_);
-      bins_.erase(tid);
-      far_votes_.erase(tid);
-      far_y_.erase(tid);
+      bin_ubox_poses_.erase(tid);   // discard only local dock geometry; preserve the one-time visual tag pose
     }
-    bin_needs_read_.insert(tid);
-    char buf[200];
-    std::snprintf(buf, sizeof(buf), "bin tag %d forgotten (%s), was (%.0f, %.0f) mm: read again before the next place",
-      tid, why.c_str(), before ? before->x * 1000 : -1.0, before ? before->y * 1000 : -1.0);
-    emit_event("LOC3D", buf);   // bin_marks_timer_ republishes the costmap boxes within 1 s
+    emit_event("LOC3D", "bin tag " + std::to_string(tid) + " retained after " + why +
+      " (one-read-per-mission; cached pose " + (before ? "available" : "unavailable") + ")");
   }
 
-  // known_bin() for find_bin(): a forgotten bin counts only once its tag is read again (no far slot / leftover guess)
-  std::optional<BinPose> usable_bin(int tid)
-  {
-    if (bin_needs_read_.count(tid)) {return read_bin(tid);}
-    return known_bin(tid);
-  }
-
-  // read bin, else its far-read slot, else the slot left over by the other two (both n = 0)
-  std::optional<BinPose> known_bin(int tid)
+  // Direct visual bin pose (close read, else multi-frame far AprilTag read on the slot plane), excluding leftover-slot inference.
+  std::optional<BinPose> visually_read_bin(int tid)
   {
     if (auto b = read_bin(tid)) {return b;}
     const int k = far_slot(tid);
     if (k >= 0) {
-      // slot plane x, the measured y along it (clamped within +-30 mm of the slot centre so a 1.8 m far ray cannot
-      // shift initial pocket entry off the bay centre before the close Pi-camera stop read)
-      const double slot_y = bin_slots_flat_[3 * k + 1];
-      double y = slot_y;
+      double sx = 0.0, sy = 0.0, syaw = 0.0;
+      bool lidar_refined = false;
       {
+        std::lock_guard<std::mutex> slk(slot_mutex_);
+        if (static_cast<size_t>(3 * k + 2) >= bin_slots_flat_.size()) {return std::nullopt;}
+        sx = bin_slots_flat_[3 * k];
+        sy = bin_slots_flat_[3 * k + 1];
+        syaw = bin_slots_flat_[3 * k + 2];
+        lidar_refined = static_cast<size_t>(k) < slot_lidar_refined_.size() && slot_lidar_refined_[k];
+      }
+      double y = sy;
+      if (!lidar_refined) {
+        // Allow up to +-140 mm real tag shift along the wall (was +-30 mm, which clamped real 87 mm South bin shifts!)
         std::lock_guard<std::mutex> lock(bin_mutex_);
         const auto it = far_y_.find(tid);
         if (it != far_y_.end() && static_cast<size_t>(k) < it->second.size() && it->second[k].second > 0) {
-          y = std::clamp(it->second[k].first / it->second[k].second, slot_y - 0.030, slot_y + 0.030);
+          y = std::clamp(it->second[k].first / it->second[k].second, sy - 0.140, sy + 0.140);
         }
       }
-      return BinPose{bin_slots_flat_[3 * k], y, bin_slots_flat_[3 * k + 2], 0};
+      return BinPose{sx, y, syaw, 0, BinSource::FAR_VOTE};
     }
-    return inferred_bin(tid);
+    return std::nullopt;
+  }
+
+  // known_bin() for find_bin(): a forgotten bin counts once its tag is directly seen again (close read or fresh
+  // multi-frame far read after forget_bin wiped prior votes), blocking only blind inferred_bin leftover guesses.
+  std::optional<BinPose> usable_bin(int tid)
+  {
+    return known_bin(tid);
+  }
+
+  // read bin, else its far-read slot, else the slot left over by the other two (both n = 0);
+  // refines (x, y, yaw) with dock-verified U-box geometry in the SAME slot while keeping visual `n` and `src` pure.
+  std::optional<BinPose> known_bin(int tid)
+  {
+    std::optional<BinPose> base = visually_read_bin(tid);
+    if (!base) {base = inferred_bin(tid);}
+    if (!base) {return std::nullopt;}
+    DockUBoxEntry ub;
+    bool have_ub = false;
+    {
+      std::lock_guard<std::mutex> lock(bin_mutex_);
+      const auto it = bin_ubox_poses_.find(tid);
+      if (it != bin_ubox_poses_.end()) {
+        ub = it->second;
+        have_ub = true;
+      }
+    }
+    if (have_ub) {
+      const int k_base = slot_of(base->x, base->y);
+      const int k_ub = slot_of(ub.x, ub.y);
+      if (k_base < 0 || k_ub == k_base) {
+        base->x = ub.x;
+        base->y = ub.y;
+        base->yaw = ub.yaw;
+      }
+    }
+    return base;
   }
 
   // slot voted by >= bin_far_min_frames far reads, clearly ahead of other slots and not claimed by another tag
+  // (close read of another tag in that slot always overrides far votes).
   int far_slot(int tid)
   {
     std::lock_guard<std::mutex> lock(bin_mutex_);
@@ -1268,8 +2758,14 @@ private:
     const auto it = far_votes_.find(tid);
     if (it == far_votes_.end()) {return -1;}
     const int k = pick(it->second);
+    if (k < 0) {return -1;}
+    for (const auto & [other, b] : bins_) {
+      if (other != tid && b.n > 0 && slot_of(b.sx / b.n, b.sy / b.n) == k) {
+        return -1;   // another tag was already close-read in slot k: close read takes priority
+      }
+    }
     for (const auto & [other, v] : far_votes_) {
-      if (other != tid && k >= 0 && pick(v) == k) {return -1;}   // two tags in one slot: trust neither
+      if (other != tid && pick(v) == k) {return -1;}   // two tags far-voted into one slot: trust neither
     }
     return k;
   }
@@ -1522,31 +3018,19 @@ private:
     if (transit_cam_ == 'w' && !transit_turning_) {new_wrist_frame_tags(transit_frames_, transit_sightings_);}
   }
 
-  // tags read for `s` seconds while standing: true when `tid` got a new (in-range) reading
-  bool tag_read_now(int tid, double s)
-  {
-    auto count = [this, tid]() {
-        std::lock_guard<std::mutex> lock(bin_mutex_);
-        const auto it = bins_.find(tid);
-        return it == bins_.end() ? 0 : it->second.n;
-      };
-    const int n0 = count();
-    read_bin_tags(s);
-    return count() > n0;
-  }
-
   std::optional<BinPose> read_bin(int tid)
   {
     std::lock_guard<std::mutex> lock(bin_mutex_);
     const auto it = bins_.find(tid);
     if (it == bins_.end() || it->second.n == 0) {return std::nullopt;}
     const auto & b = it->second;
-    return BinPose{b.sx / b.n, b.sy / b.n, std::atan2(b.ss, b.sc), b.n};
+    return BinPose{b.sx / b.n, b.sy / b.n, std::atan2(b.ss, b.sc), b.n, BinSource::CLOSE_READ};
   }
 
   // slot index whose tag pose is within bin_slot_match_m of (x, y), or -1
   int slot_of(double x, double y)
   {
+    std::lock_guard<std::mutex> slk(slot_mutex_);
     for (size_t i = 0; i + 2 < bin_slots_flat_.size(); i += 3) {
       if (std::hypot(x - bin_slots_flat_[i], y - bin_slots_flat_[i + 1]) < bin_slot_match_m_) {
         return static_cast<int>(i / 3);
@@ -1557,7 +3041,12 @@ private:
 
   std::optional<BinPose> inferred_bin(int tid)
   {
-    const int nslots = static_cast<int>(bin_slots_flat_.size() / 3);
+    std::vector<double> slots_snap;
+    {
+      std::lock_guard<std::mutex> slk(slot_mutex_);
+      slots_snap = bin_slots_flat_;
+    }
+    const int nslots = static_cast<int>(slots_snap.size() / 3);
     if (nslots != 3) {return std::nullopt;}
     std::vector<bool> used(nslots, false);
     for (int other : {tag_can_, tag_pet_, tag_paper_}) {
@@ -1568,7 +3057,8 @@ private:
     }
     for (int k = 0; k < nslots; ++k) {
       if (!used[k]) {
-        return BinPose{bin_slots_flat_[3 * k], bin_slots_flat_[3 * k + 1], bin_slots_flat_[3 * k + 2], 0};
+        return BinPose{slots_snap[3 * k], slots_snap[3 * k + 1], slots_snap[3 * k + 2], 0,
+          BinSource::INFERRED};
       }
     }
     return std::nullopt;
@@ -1709,6 +3199,11 @@ private:
   std::optional<BinPose> find_bin(int tid)
   {
     if (auto b = usable_bin(tid)) {return b;}
+    if (bin_survey_complete_) {
+      emit_event("LOC3D", "bin tag " + std::to_string(tid) +
+        " has no pose from the one-time survey; refusing a second tag search | bins: " + bins_text());
+      return std::nullopt;
+    }
     struct PiOff {MissionNode * n; ~PiOff() {n->set_pi_tags(false);}} pi_off{this};
     // relay start on the first subscriber: discovery + sensor + first frames at 3 Hz
     auto read_tags = [this](double s) {read_bin_tags(s);};
@@ -1846,15 +3341,58 @@ private:
     gpt_object_ = nlohmann::json::object();
     gpt_place_check_ = nlohmann::json::object();
     gpt_reject_reason_.clear();
-    if (gpt_inst_pub_->get_subscription_count() == 0) {
-      emit_event("FAIL", "gpt_action_node not running (no /gpt_action/instruction subscriber)");
+    if (!gpt_action_running()) {
+      emit_event("FAIL", "gpt_action_node not running (no /gpt_action/result publisher)");
       return "unavailable";
     }
+    int64_t prefetch_id = -1;
+    {
+      std::lock_guard<std::mutex> lock(gpt_mutex_);
+      prefetch_id = gpt_prefetch_id_;
+    }
+    const bool use_prefetch = prefetch_id >= 0 && instruction == gpt_pick_instruction_ && !straight_trim_only &&
+      !gpt_place_xy_;
+    if (prefetch_id >= 0 && !use_prefetch) {gpt_prefetch_drop("another gpt_action request: '" + instruction + "'");}
     std::string raw;
     bool cancelled = false;
     // a second send only when gpt_action answered "busy" (still finishing an older, cancelled request)
-    for (int send = 0; send < 2 && raw.empty(); ++send) {
+    for (int send = 0; send < (use_prefetch ? 3 : 2) && raw.empty(); ++send) {
       int64_t id = 0;
+      if (send == 0 && use_prefetch) {
+        // the held request already has GPT's answer (or is about to): release it; an early result (error /
+        // hold timeout) is already in gpt_result_ under the same id
+        {
+          std::lock_guard<std::mutex> lock(gpt_mutex_);
+          gpt_prefetch_id_ = -1;
+          id = gpt_expect_id_ = prefetch_id;
+        }
+        std_msgs::msg::String go;
+        go.data = nlohmann::json{{"go", id}}.dump();
+        gpt_inst_pub_->publish(go);
+        emit_event("VLA_ACT", "gpt_action go -> request " + std::to_string(id) + " (held during the re-check)");
+        const auto timer = ros_timer();
+        while (raw.empty()) {
+          if ((abort_ || timer.expired(timeout_s)) && !cancelled) {
+            gpt_cancel_pub_->publish(std_msgs::msg::Empty());
+            cancelled = true;
+          }
+          if (cancelled && timer.expired(timeout_s + 10.0)) {break;}
+          if (abort_ && cancelled && timer.wall() > 5.0) {break;}
+          std::this_thread::sleep_for(100ms);
+          std::lock_guard<std::mutex> lock(gpt_mutex_);
+          raw = gpt_result_;
+        }
+        if (raw.empty() || cancelled || abort_) {break;}
+        std::string r;
+        try {
+          r = nlohmann::json::parse(raw).value("result", "");
+        } catch (const std::exception &) {}
+        if (r != "busy" && r != "cancelled") {break;}
+        // busy (an older request was still running) or released by its hold timeout: send it the normal way
+        emit_event("VLA_ACT", "held request " + std::to_string(id) + " answered '" + r + "' -> sending it again");
+        raw.clear();
+        continue;
+      }
       {
         std::lock_guard<std::mutex> lock(gpt_mutex_);
         gpt_result_.clear();
@@ -1863,7 +3401,12 @@ private:
       }
       std_msgs::msg::String m;
       nlohmann::json req{{"id", id}, {"text", instruction}};
+      if (instruction == gpt_pick_instruction_) {
+        req["mission_pick"] = true;
+        req["cut_off_ok"] = gpt_cut_off_ok_;
+      }
       if (straight_trim_only) {req["straight_trim_only"] = true;}
+      if (gpt_reposition_ok_ && instruction == gpt_pick_instruction_) {req["reposition_ok"] = true;}
       if (gpt_place_xy_) {req["place_base_xy"] = {(*gpt_place_xy_)[0], (*gpt_place_xy_)[1]};}
       m.data = req.dump();
       gpt_inst_pub_->publish(m);
@@ -1902,6 +3445,7 @@ private:
     }
     {
       std::lock_guard<std::mutex> lock(gpt_mutex_);
+      gpt_last_completed_id_ = gpt_expect_id_;
       gpt_expect_id_ = -1;   // anything arriving now is late
     }
     if (raw.empty()) {
@@ -1922,14 +3466,98 @@ private:
     return cancelled ? "timeout" : result;
   }
 
+  // Held gpt_action pick at the first look re-check posture q (gpt_prefetch_pick): GPT answers while the depth
+  // re-check runs; run_gpt_action releases it, gpt_prefetch_drop cancels it. Nothing moves until the release.
+  void gpt_prefetch_pick(const std::array<double, 4> & q)
+  {
+    if (!gpt_prefetch_pick_ || pick_backend_ != "gpt_action" || !gpt_action_running()) {return;}
+    int64_t id = 0;
+    {
+      std::lock_guard<std::mutex> lock(gpt_mutex_);
+      if (gpt_prefetch_id_ >= 0) {return;}
+      gpt_result_.clear();
+      gpt_other_result_ = false;
+      id = gpt_expect_id_ = gpt_prefetch_id_ = ++gpt_next_id_;
+    }
+    gpt_prefetch_q_ = q;
+    std_msgs::msg::String m;
+    nlohmann::json req{{"id", id}, {"text", gpt_pick_instruction_}, {"hold", true}, {"mission_pick", true},
+      {"cut_off_ok", gpt_cut_off_ok_}};
+    if (gpt_reposition_ok_) {req["reposition_ok"] = true;}
+    m.data = req.dump();
+    gpt_inst_pub_->publish(m);
+    emit_event("VLA_ACT", "gpt_action <- '" + gpt_pick_instruction_ + "' [held until the depth re-check] (request " +
+      std::to_string(id) + ")");
+  }
+
+  // Cancel a held pick request that will not be used; waits (<= 10 s) for its result so gpt_action is free again.
+  void gpt_prefetch_drop(const std::string & why)
+  {
+    int64_t id = -1;
+    {
+      std::lock_guard<std::mutex> lock(gpt_mutex_);
+      id = gpt_prefetch_id_;
+      gpt_prefetch_id_ = -1;
+    }
+    if (id < 0) {return;}
+    gpt_cancel_pub_->publish(std_msgs::msg::Empty());
+    std::string raw;
+    const auto timer = ros_timer();
+    while (raw.empty() && !timer.expired(10.0) && timer.wall() < 10.0) {
+      std::this_thread::sleep_for(50ms);
+      std::lock_guard<std::mutex> lock(gpt_mutex_);
+      raw = gpt_result_;
+    }
+    std::string r = "no result within 10 s";
+    try {
+      if (!raw.empty()) {r = nlohmann::json::parse(raw).value("result", "?");}
+    } catch (const std::exception &) {}
+    {
+      std::lock_guard<std::mutex> lock(gpt_mutex_);
+      gpt_expect_id_ = -1;
+    }
+    emit_event("VLA_ACT", "held gpt_action request " + std::to_string(id) + " cancelled (" + why + "): " + r);
+  }
+
+  // gripper position within 2 mm of grip_m; when require_fresh=true, requires a post-command /joint_states sample
+  bool wait_gripper_reached(
+    double grip_m, double timeout_s, bool require_fresh = false, uint64_t min_seq_exclusive = 0)
+  {
+    if (dry_run_) {return true;}
+    uint64_t seq_floor = min_seq_exclusive;
+    if (require_fresh && seq_floor == 0) {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      seq_floor = gripper_seq_;
+    }
+    const auto timer = ros_timer();
+    while (!abort_ && !timer.expired(timeout_s)) {
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (!require_fresh && !gripper_seen_) {return true;}
+        if (gripper_seen_ && (!require_fresh || gripper_seq_ > seq_floor) &&
+          std::abs(gripper_pos_m_ - grip_m) < 0.002)
+        {
+          return true;
+        }
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+    return false;
+  }
+
   // gpt_action pick mapped onto run_vla_phase's outcomes (DONE / HOLD / ABORT / anything else = retry)
   std::string run_gpt_pick()
   {
     std::string target_name;
     const std::string r = run_gpt_action(gpt_pick_instruction_, gpt_pick_timeout_s_, target_name);
-    if (!target_name.empty()) {
+    {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      latest_detected_class_ = target_name;
+      if (!target_name.empty()) {
+        latest_detected_class_ = target_name;
+      }
+      if (r == "picked" && gpt_object_.is_object()) {
+        latest_gpt_width_class_ = gpt_object_.value("width_class", "");
+      }
     }
     if (r == "aborted") {return "ABORT";}
     if (r == "picked") {return "DONE";}
@@ -1986,23 +3614,59 @@ private:
           tid = tag_paper_;
         }
         if (tid > 0) {
+          uint64_t cur_gen = 0;
+          {
+            std::lock_guard<std::mutex> lock(bin_mutex_);
+            cur_gen = ++bin_forget_gen_[tid] - 1;
+            --bin_forget_gen_[tid];
+            if (cur_gen == 0) {
+              bin_forget_gen_[tid] = 1;
+              cur_gen = 1;
+            }
+          }
+          double xb = msg->pose.pose.position.x;
+          double yb = msg->pose.pose.position.y;
+          if (msg->camera_point.header.frame_id == "pi_camera_optical_frame") {
+            correct_pi_cam_base_xy(xb, yb);
+          }
+          bool have_od = false;
+          std::array<double, 2> pos_od{0.0, 0.0};
+          try {
+            const auto t_ob = tf_buffer_->lookupTransform("odom", "base_link", msg->header.stamp);
+            const double oyaw = yaw_of(t_ob.transform.rotation);
+            pos_od[0] = t_ob.transform.translation.x + std::cos(oyaw) * xb - std::sin(oyaw) * yb;
+            pos_od[1] = t_ob.transform.translation.y + std::sin(oyaw) * xb + std::cos(oyaw) * yb;
+            have_od = true;
+          } catch (const tf2::TransformException &) {
+            double ox = 0.0, oy = 0.0, oyaw = 0.0;
+            if (is_base_settled(0.25) && odom_pose(ox, oy, oyaw)) {
+              pos_od[0] = ox + std::cos(oyaw) * xb - std::sin(oyaw) * yb;
+              pos_od[1] = oy + std::sin(oyaw) * xb + std::cos(oyaw) * yb;
+              have_od = true;
+            }
+          }
           {
             std::lock_guard<std::mutex> lock(pi_tag_mutex_);
             latest_pi_tags_[tid] = {
-              {msg->pose.pose.position.x, msg->pose.pose.position.y, msg->pose.pose.position.z},
+              {xb, yb, msg->pose.pose.position.z},
+              pos_od,
+              have_od,
+              cur_gen,
               std::chrono::steady_clock::now()};
           }
-          register_bin_tag(tid, *msg);
+          register_bin_tag(tid, *msg, -1.0, cur_gen);
         }
       });
   }
 
-  void align_and_drop_into_bin(int desired_tag_id)
+  bool align_and_drop_into_bin(
+    int desired_tag_id,
+    const std::optional<std::array<double, 2>> & bin_place_xy,
+    rclcpp::Time & release_done_stamp_out)
   {
     set_pi_tags(true);
-    set_rgbd(true);   // wrist tag fallback (detect_apriltag_in_base) + verify_with_fresh_observation
     // the relay opens the sensor on this subscription: discovery + device start + first frame at 3 Hz
-    sleep_ros(1.5);
+    sleep_ros(1.2);
 
     auto query_tag = [this, desired_tag_id]() -> std::optional<std::array<double, 3>> {
         auto pi_obs = detect_pi_bin_tag_in_base(desired_tag_id);
@@ -2011,16 +3675,18 @@ private:
       };
 
     std::optional<std::array<double, 3>> tag_pos = query_tag();
-    // If tag not immediately visible, scan left/right gently with unobstructed Front Pi Camera
-    const std::array<double, 3> scan_wz{0.35, -0.35, 0.35};
-    const std::array<double, 3> scan_dur{1.1, 2.2, 1.1};
-    for (size_t s = 0; s < scan_wz.size() && !tag_pos.has_value() && !abort_; ++s) {
-      drive_base_open_loop(0.0, scan_wz[s], scan_dur[s]);
-      sleep_ros(0.25);
-      tag_pos = query_tag();
+    // If tag not immediately visible and dock arrival wasn't already confirmed, scan gently only outside narrow pockets
+    if (!tag_pos.has_value() && pocket_ctx_.state == PocketState::OUTSIDE) {
+      const std::array<double, 3> scan_wz{0.35, -0.35, 0.35};
+      const std::array<double, 3> scan_dur{1.1, 2.2, 1.1};
+      for (size_t s = 0; s < scan_wz.size() && !tag_pos.has_value() && !abort_; ++s) {
+        drive_base_open_loop(0.0, scan_wz[s], scan_dur[s]);
+        sleep_ros(0.25);
+        tag_pos = query_tag();
+      }
     }
 
-    if (tag_pos.has_value()) {
+    if (tag_pos.has_value() && pocket_ctx_.state == PocketState::OUTSIDE) {
       for (int pass = 0; pass < 2 && tag_pos.has_value() && !abort_; ++pass) {
         const double yaw_err = std::atan2(tag_pos.value()[1], std::max(0.15, tag_pos.value()[0]));
         if (std::abs(yaw_err) > 0.03) {
@@ -2039,36 +3705,210 @@ private:
         }
         tag_pos = query_tag();
       }
-    } else {
-      emit_event(
-        "LOC3D",
-        "AprilTag id=" + std::to_string(desired_tag_id) + " not in view; using nominal bin drop pose");
     }
 
-    // Graceful over-lip bin placement -> gentle stationary release -> retract to `pose_look` for unobstructed verify!
+    // Require measured dock arrival + joint-1 radial reachability `[0.17, 0.345] m` before releasing item!
+    double drop_j1 = 0.0;
+    bool dock_reachable = false;
+    if (tag_pos.has_value() && tag_pos->at(0) >= 0.22 && tag_pos->at(0) <= 0.44 && std::abs(tag_pos->at(1)) <= 0.12) {
+      const double bx_c = tag_pos->at(0) - bin_center_from_tag_m_;
+      const double by_c = tag_pos->at(1);
+      const double rx_j1 = bx_c - arm_joint1_x_m_;
+      const double r_j1 = std::hypot(rx_j1, by_c);
+      const double y_j1 = std::atan2(by_c, rx_j1);
+      if (r_j1 >= 0.17 && r_j1 <= 0.345 && std::abs(y_j1) <= 1.85) {
+        drop_j1 = y_j1;
+        dock_reachable = true;
+      }
+    } else if (deliver_reached_bin_slot_) {
+      if (bin_place_xy.has_value()) {
+        const double rx_j1 = (*bin_place_xy)[0] - arm_joint1_x_m_;
+        const double ry_j1 = (*bin_place_xy)[1];
+        const double r_j1 = std::hypot(rx_j1, ry_j1);
+        const double y_j1 = std::atan2(ry_j1, rx_j1);
+        if (r_j1 >= 0.17 && r_j1 <= 0.345 && std::abs(y_j1) <= 1.85) {
+          drop_j1 = y_j1;
+          dock_reachable = true;
+        }
+      } else if (const auto b = known_bin(desired_tag_id)) {
+        double rx = 0.0, ry = 0.0, ryaw = 0.0;
+        if (map_pose(rx, ry, ryaw)) {
+          const double cx = b->x - bin_center_from_tag_m_ * std::cos(b->yaw);
+          const double cy = b->y - bin_center_from_tag_m_ * std::sin(b->yaw);
+          const double dx = cx - rx, dy = cy - ry;
+          const double bx_c = std::cos(ryaw) * dx + std::sin(ryaw) * dy;
+          const double by_c = -std::sin(ryaw) * dx + std::cos(ryaw) * dy;
+          const double r_j1 = std::hypot(bx_c - arm_joint1_x_m_, by_c);
+          const double y_j1 = std::atan2(by_c, bx_c - arm_joint1_x_m_);
+          if (r_j1 >= 0.17 && r_j1 <= 0.345 && std::abs(y_j1) <= 1.85) {
+            drop_j1 = y_j1;
+            dock_reachable = true;
+          }
+        }
+      }
+    }
+
+    if (!dock_reachable && !dry_run_) {
+      set_pi_tags(false);
+      emit_event(
+        "FAIL",
+        "mission bin place tag=" + std::to_string(desired_tag_id) +
+        " refused: dock arrival / arm reachability unconfirmed -> keeping item held");
+      return false;
+    }
+
+    // Graceful over-lip bin placement -> verified FJT arrival at low release pose -> gripper-only FJT open -> settle!
     emit_event("PICK", "graceful over-lip place into bin (tag=" + std::to_string(desired_tag_id) + ")");
-    const double held_grip = gripper_close_m_;   // keep squeezing (a contact-width goal lets the item slip)
-    move_arm_and_gripper({0.0, -0.18, 0.42, 0.56}, held_grip, 0.85);   // high dome clearing 25 mm front lip
-    move_arm_and_gripper({0.0, 0.24, 0.14, 0.52}, held_grip, 0.80);    // soft vertical descent inside bin well
-    move_arm_and_gripper({0.0, 0.24, 0.14, 0.52}, gripper_open_m_, 0.70);  // stationary gentle release
-    move_arm_and_gripper({0.0, -0.18, 0.42, 0.56}, gripper_open_m_, 0.75); // vertical liftoff out of bin well
+    if (!dry_run_) {
+      // Keep squeeze torque commanded during dome & low-well approach
+      trajectory_msgs::msg::JointTrajectory grip_t;
+      grip_t.joint_names = {"gripper_left_joint"};
+      trajectory_msgs::msg::JointTrajectoryPoint gpt;
+      gpt.positions = {gripper_close_m_};
+      gpt.time_from_start = rclcpp::Duration::from_seconds(0.08);
+      grip_t.points.push_back(gpt);
+      gripper_pub_->publish(grip_t);
+
+      int64_t dome_floor_ns = 0;
+      const std::array<double, 4> q_dome{drop_j1, -0.18, 0.42, 0.56};
+      if (!execute_verified_arm_fjt("mission_bin_high_dome", q_dome, 0.85, 0.14, dome_floor_ns)) {
+        set_pi_tags(false);
+        emit_event(
+          "FAIL",
+          "mission bin place tag=" + std::to_string(desired_tag_id) +
+          " refused: high-dome over-lip arrival unconfirmed -> keeping item held");
+        return false;
+      }
+      int64_t well_floor_ns = 0;
+      const std::array<double, 4> q_well{drop_j1, 0.24, 0.14, 0.52};
+      if (!execute_verified_arm_fjt("mission_bin_low_well", q_well, 0.80, 0.12, well_floor_ns)) {
+        set_pi_tags(false);
+        int64_t rec_dome_ns = 0;
+        int64_t rec_carry_ns = 0;
+        const bool safe_retract =
+          !arm_motion_inhibited_until_fjt_clear_.load() &&
+          execute_verified_arm_fjt("mission_bin_abort_retract_dome", q_dome, 0.85, 0.14, rec_dome_ns) &&
+          execute_verified_arm_fjt("mission_bin_abort_retract_carry", kCarryPose, 0.95, 0.14, rec_carry_ns);
+        if (!safe_retract) {
+          uncertain_low_release_latched_.store(true);
+          abort_ = true;
+          publish_hold();
+          stop_base();
+          emit_event(
+            "HOLD_STOP",
+            "mission bin place tag=" + std::to_string(desired_tag_id) +
+            " low-well descent failed without confirmed retreat-safe carry pose -> holding arm and base");
+          return false;
+        }
+        emit_event(
+          "FAIL",
+          "mission bin place tag=" + std::to_string(desired_tag_id) +
+          " refused: low-well release pose arrival unconfirmed (retracted safely to carry, keeping item held)");
+        return false;
+      }
+      if (!execute_verified_gripper_open("mission_bin_release", 0.60)) {
+        set_pi_tags(false);
+        uncertain_low_release_latched_.store(true);
+        abort_ = true;
+        publish_hold();
+        stop_base();
+        emit_event(
+          "HOLD_STOP",
+          "mission bin place tag=" + std::to_string(desired_tag_id) +
+          " uncertain release: controller-acknowledged gripper-open unconfirmed at low well -> holding arm and base");
+        return false;
+      }
+    }
+    carrying_ = false;
+    sleep_ros(0.30);   // let released item settle on bin floor before stamping release completion!
+    release_done_stamp_out = now();
+    set_rgbd(true);
+    move_arm_and_gripper({drop_j1, -0.18, 0.42, 0.56}, gripper_open_m_, 0.75); // vertical liftoff out of bin well
     move_arm_and_gripper({0.0169, -0.9173, 0.5952, 0.9403}, gripper_open_m_, 0.90);  // unobstructed `pose_look`!
     set_pi_tags(false);
+    return true;
+  }
+
+  // Requires verified retreat-safe vertical extraction out of the bin well + verified stationary arrival at
+  // `kCarryPose` before `uncertain_low_release_latched_` can EVER be cleared on a subsequent `/mission/start`.
+  // Keeping `/mission/hold == true` throughout prevents any base reverse or Nav2 motion while the arm is in/near the bin.
+  bool recover_from_uncertain_low_release_hold()
+  {
+    if (dry_run_) {
+      uncertain_low_release_latched_.store(false);
+      publish_hold();
+      return true;
+    }
+    stop_base();
+    publish_hold();
+    if (!ensure_no_unresolved_arm_fjt(2.5)) {
+      emit_event(
+        "HOLD_STOP",
+        "mission restart blocked: prior FollowJointTrajectory goal still unresolved -> keeping low-well hold latched");
+      return false;
+    }
+    const auto check_t0 = std::chrono::steady_clock::now();
+    const int64_t check_floor_ns = now().nanoseconds() - 50000000LL;
+    if (!wait_fresh_arm_still(0.90, 0.12, 0.010, check_floor_ns)) {
+      emit_event(
+        "HOLD_STOP",
+        "mission restart blocked: fresh stationary 4-joint reading unavailable -> keeping low-well hold latched");
+      return false;
+    }
+    const auto q_cur = arm_q();
+    const std::array<double, 4> kLookPose{0.0169, -0.9173, 0.5952, 0.9403};
+    const bool already_retreat_safe =
+      (q_cur[1] <= -0.55) &&
+      ((max_abs_diff(q_cur, kCarryPose) <= 0.14 &&
+      verify_fresh_arm_pose(kCarryPose, 0.14, check_t0, 0.35, check_floor_ns)) ||
+      (max_abs_diff(q_cur, kLookPose) <= 0.14 &&
+      verify_fresh_arm_pose(kLookPose, 0.14, check_t0, 0.35, check_floor_ns)));
+    if (!already_retreat_safe) {
+      const double safe_j1 = std::clamp(q_cur[0], -1.85, 1.85);
+      const std::array<double, 4> q_dome{safe_j1, -0.18, 0.42, 0.56};
+      int64_t dome_ns = 0;
+      int64_t carry_ns = 0;
+      const bool extracted_ok =
+        execute_verified_arm_fjt("mission_low_well_restart_recover_dome", q_dome, 0.85, 0.14, dome_ns, true) &&
+        execute_verified_arm_fjt("mission_low_well_restart_recover_carry", kCarryPose, 0.95, 0.14, carry_ns, true);
+      if (!extracted_ok) {
+        stop_base();
+        publish_hold();
+        emit_event(
+          "HOLD_STOP",
+          "mission restart blocked: retreat-safe carry extraction from low-well hold failed -> keeping arm and base held");
+        return false;
+      }
+    }
+    uncertain_low_release_latched_.store(false);
+    publish_hold();
+    emit_event("VERIFY", "mission restart: retreat-safe carry pose confirmed -> low-well hold released");
+    return true;
   }
 
   void on_start(const std::string & instruction)
   {
     if (busy_.exchange(true)) {
-      RCLCPP_WARN(get_logger(), "Mission already running; ignoring /mission/start.");
+      RCLCPP_WARN(get_logger(), "미션 실행 중 | 중복 시작 요청을 무시합니다.");
       return;
     }
     if (worker_.joinable()) {worker_.join();}
     abort_ = false;
+    // Never clear `uncertain_low_release_latched_` here; if latched, keep `/mission/hold == true` until the worker
+    // completes verified retreat-safe extraction to `kCarryPose` via `recover_from_uncertain_low_release_hold()`!
     publish_hold();
     vla_hold_ = false;
     vla_done_ = false;
 
     worker_ = std::thread([this, instruction]() {
+        if (uncertain_low_release_latched_.load() && !recover_from_uncertain_low_release_hold()) {
+          abort_ = true;
+          publish_hold();
+          stop_base();
+          busy_ = false;
+          return;
+        }
+        publish_hold();
         run_mission_loop(instruction);
         busy_ = false;
       });
@@ -2271,6 +4111,16 @@ private:
 
   // turn by dyaw where the swept footprint is clear: the mission's own odometry turn (Nav2 Spin's collision look-ahead
   // refused turns the robot makes); false when the sweep is blocked or the turn did not finish
+  // short leg by the approach controller: it turns in place at the start (onto the point) and at the end (onto the
+  // goal yaw); both sweeps must be clear, otherwise Nav2 plans the leg
+  bool short_leg_turns_clear(double x, double y, double yaw, const std::vector<double> & goal)
+  {
+    const double d = std::hypot(goal[0] - x, goal[1] - y);
+    const double head = d > 0.03 ? std::atan2(goal[1] - y, goal[0] - x) : yaw;
+    return sweep_clear(x, y, yaw, std::remainder(head - yaw, 2.0 * M_PI), sweep_pad_m_) &&
+           sweep_clear(goal[0], goal[1], head, std::remainder(goal[2] - head, 2.0 * M_PI), sweep_pad_m_);
+  }
+
   bool checked_turn(double dyaw)
   {
     double x = 0, y = 0, yaw = 0;
@@ -2552,7 +4402,7 @@ private:
     if (!carrying_ || dropped_) {return;}
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      if (!gripper_seen_ || gripper_pos_m_ > holding_threshold_m_) {return;}
+      if (!gripper_seen_ || gripper_pos_m_ > empty_below_m_unlocked()) {return;}
     }
     double x = 0, y = 0, yaw = 0;
     map_pose(x, y, yaw);
@@ -2768,7 +4618,9 @@ private:
       // footprint (no "Start occupied" from our own item, Isaac 20261208-120724) and of walls / bins / other trash
       const double r = std::max(0.5 * std::max(t.length_m, t.width_m), goal_trash_min_radius_m_) + goal_trash_padding_m_ +
         0.02;
+      // gpt_action only: the VLA's set-down data places ahead, it takes no joint1 target
       for (double deg : {90.0, -90.0, 75.0, -75.0}) {
+        if (place_backend_ == "vla") {break;}
         const double j1 = deg * M_PI / 180.0;
         const double bx = kJoint1X + kAsideReach * std::cos(j1), by = kAsideReach * std::sin(j1);
         // distance from the spot to the footprint rectangle (base_link)
@@ -2793,7 +4645,8 @@ private:
     }
     carrying_ = false;
     std::string unused;
-    const std::string r = run_gpt_action("바로 앞 바닥에 조심히 내려놔", gpt_place_timeout_s_, unused);
+    const std::string r = place_backend_ == "vla" ? vla_set_down(label) :
+      run_gpt_action("바로 앞 바닥에 조심히 내려놔", gpt_place_timeout_s_, unused);
     double x = 0, y = 0, yaw = 0;
     map_pose(x, y, yaw);
     drop_x_ = x + 0.21 * std::cos(yaw);   // GENTLE_FLOOR places at ~+0.205 m ahead of base_footprint
@@ -2909,7 +4762,9 @@ private:
     std::lock_guard<std::mutex> lock(trail_mutex_);
     if (!trail_.empty() && std::hypot(x - trail_.back()[0], y - trail_.back()[1]) < trail_step_m_) {return;}
     trail_.push_back({x, y});
+    trail_pose_meta_.push_back({x, y, yaw, std::chrono::steady_clock::now()});
     while (trail_.size() > 2 && trail_.size() * trail_step_m_ > trail_keep_m_) {trail_.pop_front();}
+    while (trail_pose_meta_.size() > trail_.size()) {trail_pose_meta_.pop_front();}
   }
 
   // after backing up: trail points now in front of the robot (it backed over them) are no longer behind it
@@ -2922,7 +4777,625 @@ private:
       (trail_.back()[0] - x) * std::cos(yaw) + (trail_.back()[1] - y) * std::sin(yaw) > trail_step_m_)
     {
       trail_.pop_back();
+      if (!trail_pose_meta_.empty()) {trail_pose_meta_.pop_back();}
     }
+  }
+
+  // Pre-reverse Wrist-D435 3D clearance check right before backing up (closes the 56 deg 144..200 deg 2D LiDAR arm-tower
+  // blind spot!). When empty-handed and reversing >= rear_cam_min_dist_m_:
+  //   1) Tucks the wrist inside the +-155 mm chassis footprint and rotates joint1 to +-3.00 rad (~172 deg, rear-facing,
+  //      q_rear = {+-3.00, -1.05, 0.05, 1.45} -> x_tip = -165 mm inside -200 mm rear bumper, z_tip = 300 mm above LiDAR,
+  //      downward pitch = 55.8 deg viewing +7 mm .. +500 mm behind the rear bumper!).
+  //   2) Captures 1 fresh stationary /rgbd/frame, transforms valid 16UC1 depth pixels into base_footprint, and checks
+  //      the rear corridor (x < rear_x - 15 mm, |y| <= half_y + 20 mm, z in [24, 360] mm).
+  //   3) Caps `allowed_dist_m` to `d_obs - rear_cam_stop_margin_m_` or refuses the reverse (< 25 mm) if blocked!
+  //   4) RearLookGuard folds the arm back cleanly inside the footprint as soon as the reverse stops.
+  struct RearLookGuard
+  {
+    MissionNode * self{nullptr};
+    bool active{false};
+    bool paused_gaze{false};
+    ~RearLookGuard()
+    {
+      if (!self) {return;}
+      if (active && !self->abort_ && !self->dry_run_ && !self->carrying_ && !self->is_physically_holding()) {
+        self->move_arm_wait({0.0, -1.0, 0.3, 0.7});
+      }
+      if (paused_gaze) {
+        std::lock_guard<std::mutex> glk(self->gaze_arm_pub_mutex_);
+        self->target_gaze_paused_ = false;
+      }
+    }
+  };
+
+  // Draws the rear bumper (red, 0 cm), floor lines every 5 cm to 30 cm and the swept width onto the rear wrist
+  // image, sends it to gemini_action_node and waits for its answer. false = no usable answer (status "unclear").
+  bool rear_vlm_ask(
+    const factrio_interfaces::msg::RgbdFrame & f, const double (&R)[3][3], const geometry_msgs::msg::Vector3 & tr,
+    double rear_x, double half_y, const std::string & label, std::string & status, double & gap_m, std::string & raw)
+  {
+    status = "unclear";
+    gap_m = -1.0;
+    raw.clear();
+    cv::Mat cb(1, static_cast<int>(f.color.data.size()), CV_8UC1, const_cast<unsigned char *>(f.color.data.data()));
+    cv::Mat img = cv::imdecode(cb, cv::IMREAD_COLOR);
+    if (img.empty()) {
+      raw = "color decode failed";
+      return false;
+    }
+    const auto & K = f.camera_info.k;
+    const double sx = f.camera_info.width > 0 ? static_cast<double>(img.cols) / f.camera_info.width : 1.0;
+    const double sy = f.camera_info.height > 0 ? static_cast<double>(img.rows) / f.camera_info.height : 1.0;
+    auto project = [&](double bx, double by, cv::Point & px) -> bool {
+        const double dx = bx - tr.x, dy = by - tr.y, dz = 0.0 - tr.z;
+        const double Xc = R[0][0] * dx + R[1][0] * dy + R[2][0] * dz;
+        const double Yc = R[0][1] * dx + R[1][1] * dy + R[2][1] * dz;
+        const double Zc = R[0][2] * dx + R[1][2] * dy + R[2][2] * dz;
+        if (Zc < 0.05) {return false;}
+        px = cv::Point(static_cast<int>(std::lround((K[0] * Xc / Zc + K[2]) * sx)),
+          static_cast<int>(std::lround((K[4] * Yc / Zc + K[5]) * sy)));
+        return true;
+      };
+    const cv::Scalar yellow(0, 230, 255), red(0, 0, 255);
+    for (int cm = 0; cm <= 30; cm += 5) {
+      cv::Point a, b;
+      const double bx = rear_x - cm * 0.01;
+      if (!project(bx, half_y, a) || !project(bx, -half_y, b)) {continue;}
+      cv::line(img, a, b, cm == 0 ? red : yellow, cm == 0 ? 2 : 1, cv::LINE_AA);
+      if (cm > 0) {
+        for (const auto & p : {a, b}) {
+          cv::putText(img, std::to_string(cm), p + cv::Point(3, -3), cv::FONT_HERSHEY_SIMPLEX, 0.4, yellow, 1,
+            cv::LINE_AA);
+        }
+      }
+    }
+    for (const double y : {half_y, -half_y}) {
+      cv::Point a, b;
+      if (project(rear_x, y, a) && project(rear_x - 0.30, y, b)) {cv::line(img, a, b, yellow, 1, cv::LINE_AA);}
+    }
+    sensor_msgs::msg::CompressedImage out;
+    out.header.stamp = f.header.stamp;
+    out.header.frame_id = "rear_" + label + "_" + std::to_string(now().nanoseconds()) + "_" +
+      std::to_string(++rear_vlm_seq_);
+    out.format = "jpeg";
+    std::vector<uchar> enc;
+    cv::imencode(".jpg", img, enc, {cv::IMWRITE_JPEG_QUALITY, 88});
+    out.data.assign(enc.begin(), enc.end());
+    const std::string id = out.header.frame_id;
+    rear_vlm_pub_->publish(out);
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!abort_ && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < rear_vlm_timeout_s_)
+    {
+      {
+        std::lock_guard<std::mutex> lock(gpt_mutex_);
+        const auto it = rear_vlm_by_id_.find(id);
+        if (it != rear_vlm_by_id_.end()) {
+          raw = it->second;
+          break;
+        }
+      }
+      std::this_thread::sleep_for(30ms);
+    }
+    if (raw.empty()) {
+      raw = "no answer in " + std::to_string(static_cast<int>(rear_vlm_timeout_s_)) + " s";
+      return false;
+    }
+    try {
+      const auto j = nlohmann::json::parse(raw);
+      if (j.contains("status") && j["status"].is_string()) {status = j["status"].get<std::string>();}
+      if (j.contains("nearest_obstacle_cm") && j["nearest_obstacle_cm"].is_number()) {
+        gap_m = j["nearest_obstacle_cm"].get<double>() * 0.01;
+      }
+    } catch (const std::exception &) {
+      status = "unclear";
+    }
+    if (status == "obstacle" && gap_m < 0.0) {status = "unclear";}
+    return status == "clear" || status == "obstacle";
+  }
+
+  bool check_rear_depth_clearance(
+    const std::string & label, const std::string & what, double want_dist_m,
+    double & allowed_dist_m, RearLookGuard & guard)
+  {
+    allowed_dist_m = want_dist_m;
+    guard.self = this;
+    if (!rear_cam_check_enabled_ || dry_run_ || want_dist_m < rear_cam_min_dist_m_) {
+      return true;
+    }
+    if (carrying_ || is_physically_holding()) {
+      emit_event("VERIFY", what + " at " + label +
+        ": rear camera check skipped (holding item; map + /scan rear check active)");
+      return true;
+    }
+    // Fail-safe default until a poll positively verifies CLEAR or CAPPED:
+    allowed_dist_m = 0.0;
+    if (target_gaze_run_) {
+      std::lock_guard<std::mutex> glk(gaze_arm_pub_mutex_);
+      target_gaze_paused_ = true;
+      guard.paused_gaze = true;
+    }
+    bool was_on = false;
+    {
+      std::lock_guard<std::mutex> lock(pi_sub_mutex_);
+      was_on = static_cast<bool>(frame_sub_);
+    }
+    set_rgbd(true);
+    auto restore_rgbd = [&]() {
+        if (!was_on) {set_rgbd(false);}
+      };
+
+    const auto q_now = arm_q();
+    // Single URDF raycast-verified rear camera posture inside real XM430 joint1 limits [-3.0732, +3.0686] rad:
+    // q_rear = {+3.04, -0.82, 0.52, 1.03} cancels D435's +15 mm lateral optical offset on link5 and views +5..+285 mm
+    // behind the rear bumper continuously across ALL 3 bands (left wheel track, center, right wheel track).
+    const std::array<double, 4> q_rear{3.04, -0.82, 0.52, 1.03};
+    // Tuck inside the +-155 mm chassis footprint first before swinging toward +3.04 rad
+    if (std::abs(q_now[0] - q_rear[0]) > 0.45) {
+      const auto tuck_cmd_t0 = std::chrono::steady_clock::now();
+      const int64_t tuck_cmd_ns = now().nanoseconds();
+      const std::array<double, 4> q_tuck{std::clamp(q_now[0], -3.04, 3.04), -1.05, 0.05, 1.45};
+      if (!move_arm_wait(q_tuck) || !verify_fresh_arm_pose(q_tuck, 0.12, tuck_cmd_t0, 0.35, tuck_cmd_ns)) {
+        stop_base();
+        restore_rgbd();
+        emit_event("FAIL", "rear camera check before " + what + " at " + label +
+          ": pre-swing tuck pose fresh arrival unconfirmed -> reverse refused");
+        return false;
+      }
+    }
+    if (abort_) {
+      restore_rgbd();
+      return false;
+    }
+    guard.active = true;
+    // Require fresh post-boundary 4-joint measurement stamps & stationary settling at `q_rear` on BOTH paths!
+    {
+      const auto rear_check_t0 = std::chrono::steady_clock::now();
+      const int64_t rear_check_ns = now().nanoseconds();
+      bool rear_pose_ready = false;
+      if (wait_fresh_arm_pose_and_still(q_rear, 0.08, rear_check_t0, 0.45, 0.12, rear_check_ns))
+      {
+        rear_pose_ready = true;
+      } else {
+        const auto rear_move_t0 = std::chrono::steady_clock::now();
+        const int64_t rear_move_ns = now().nanoseconds();
+        rear_pose_ready = move_arm_wait(q_rear) &&
+          wait_fresh_arm_pose_and_still(q_rear, 0.08, rear_move_t0, 1.6, 0.12, rear_move_ns);
+      }
+      if (!rear_pose_ready) {
+        stop_base();
+        restore_rgbd();
+        emit_event("FAIL", "rear camera check before " + what + " at " + label +
+          ": rear camera pose fresh 4-joint arrival unconfirmed -> reverse refused");
+        return false;
+      }
+    }
+    if (abort_) {
+      restore_rgbd();
+      return false;
+    }
+
+    const rclcpp::Time rear_settled_stamp = now();
+    int64_t last_used_frame_stamp_ns = rear_settled_stamp.nanoseconds();
+
+    const int max_polls = 12;   // 1 Hz re-check up to 12 s while rear path is blocked or unknown
+    for (int poll = 0; poll < max_polls && !abort_; ++poll) {
+      const auto poll_t0 = std::chrono::steady_clock::now();
+      allowed_dist_m = 0.0;   // reset per poll so no stale value can leak across polls!
+      auto sleep_paced_1hz = [&]() {
+          const double spent_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - poll_t0).count();
+          sleep_abortable(std::max(0.05, 1.0 - spent_s));
+        };
+      auto handle_unknown = [&](const std::string & why) -> bool {
+          stop_base();
+          char ubuf[300];
+          if (poll + 1 < max_polls) {
+            std::snprintf(
+              ubuf, sizeof(ubuf),
+              "rear camera check before %s at %s: UNKNOWN (%s) -> holding 0 m/s & retrying at 1.0 Hz (%d/%d)",
+              what.c_str(), label.c_str(), why.c_str(), poll + 1, max_polls);
+            emit_event("WARN", ubuf);
+            sleep_paced_1hz();
+            return true;   // continue polling
+          }
+          restore_rgbd();
+          std::snprintf(
+            ubuf, sizeof(ubuf),
+            "rear camera check before %s at %s: UNKNOWN after %d x 1Hz polls (%s) -> reverse refused",
+            what.c_str(), label.c_str(), max_polls, why.c_str());
+          emit_event("FAIL", ubuf);
+          return false;
+        };
+
+      uint64_t seq0 = 0;
+      {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        seq0 = latest_frame_seq_;
+      }
+      factrio_interfaces::msg::RgbdFrame::ConstSharedPtr f;
+      const auto timer = ros_timer();
+      const double frame_wait_s = 0.85;   // bounded <= 0.85 s on every poll so 1.0 Hz retry pacing is preserved!
+      while (!timer.expired(frame_wait_s) && !abort_) {
+        {
+          std::lock_guard<std::mutex> lock(frame_mutex_);
+          if (latest_frame_seq_ > seq0 && latest_frame_) {
+            const int64_t f_ns = rclcpp::Time(latest_frame_->header.stamp).nanoseconds();
+            if (f_ns > rear_settled_stamp.nanoseconds() && f_ns > last_used_frame_stamp_ns) {
+              f = latest_frame_;
+              last_used_frame_stamp_ns = f_ns;
+              break;
+            }
+          }
+        }
+        sleep_ros(0.03);
+      }
+      if (abort_) {
+        restore_rgbd();
+        return false;
+      }
+      if (!f || f->depth.data.empty() || f->camera_info.k[0] < 1.0) {
+        if (handle_unknown("no post-arrival /rgbd/frame")) {continue;}
+        return false;
+      }
+      const int64_t f_stamp_ns = rclcpp::Time(f->header.stamp).nanoseconds();
+      (void)wait_arm_pose_sample_at_or_after(f_stamp_ns, 0.090);
+      if (!verify_arm_pose_at_stamp(q_rear, 0.10, f_stamp_ns, 0.22) ||
+        !verify_fresh_arm_pose(q_rear, 0.10, std::chrono::steady_clock::now() - 350ms, 0.35, rear_settled_stamp.nanoseconds() - 1))
+      {
+        if (handle_unknown("rear arm pose not verified at exposure timestamp")) {continue;}
+        return false;
+      }
+
+      geometry_msgs::msg::Transform tf_bc = f->base_to_camera.transform;
+      if (f->base_to_camera.child_frame_id.empty()) {
+        try {
+          const rclcpp::Time f_stamp(f->header.stamp);
+          if (f_stamp.nanoseconds() <= rear_settled_stamp.nanoseconds()) {
+            if (handle_unknown("frame header timestamp not after settled rear arrival")) {continue;}
+            return false;
+          }
+          const auto tf_pt = tf2::TimePoint(std::chrono::nanoseconds(f_stamp.nanoseconds()));
+          tf_bc = tf_buffer_->lookupTransform("base_footprint", f->header.frame_id, tf_pt, 150ms).transform;
+        } catch (const tf2::TransformException &) {
+          if (handle_unknown("base->camera TF unavailable at frame timestamp")) {continue;}
+          return false;
+        }
+      }
+
+      cv::Mat db(1, static_cast<int>(f->depth.data.size()), CV_8UC1, const_cast<unsigned char *>(f->depth.data.data()));
+      const cv::Mat depth = cv::imdecode(db, cv::IMREAD_UNCHANGED);
+      if (depth.empty() || depth.type() != CV_16UC1) {
+        if (handle_unknown("depth decode failed")) {continue;}
+        return false;
+      }
+
+      const double fx = f->camera_info.k[0], fy = f->camera_info.k[4];
+      const double ppx = f->camera_info.k[2], ppy = f->camera_info.k[5];
+      const auto & qr = tf_bc.rotation;
+      const auto & tr = tf_bc.translation;
+      const double ww = qr.w, xx = qr.x, yy = qr.y, zz = qr.z;
+      const double R[3][3] = {
+        {1 - 2 * (yy * yy + zz * zz), 2 * (xx * yy - zz * ww), 2 * (xx * zz + yy * ww)},
+        {2 * (xx * yy + zz * ww), 1 - 2 * (xx * xx + zz * zz), 2 * (yy * zz - xx * ww)},
+        {2 * (xx * zz - yy * ww), 2 * (yy * zz + xx * ww), 1 - 2 * (xx * xx + yy * yy)}};
+
+      const double rear_x = footprint_.size() >= 4 ? footprint_[0] : -0.200;
+      const double half_y = std::max(
+        0.194,
+        (footprint_.size() >= 4 ? std::max(std::abs(footprint_[2]), std::abs(footprint_[3])) : 0.174) + 0.020);
+      // TurtleBot3 Waffle wheel centers sit at y = +-144 mm (tire track +-105..+-183 mm, padded outer +-194 mm):
+      // left_track = [+track_inner_y, +half_y], center = (-track_inner_y, +track_inner_y), right_track = [-half_y, -track_inner_y]
+      const double track_inner_y = std::clamp(half_y - 0.089, 0.085, 0.105);
+      const double look_back_m = std::max(0.28, want_dist_m + rear_cam_stop_margin_m_ + 0.08);
+
+      // Gemini decides first (rear image + floor distance lines): clear -> the full reverse, obstacle -> up to
+      // rear_vlm_stop_margin_m before it; unclear / no answer -> the depth check below.
+      if (rear_vlm_check_ && rear_vlm_pub_->get_subscription_count() > 0) {
+        std::string vst, vraw;
+        double vgap_m = -1.0;
+        const bool vok = rear_vlm_ask(*f, R, tr, rear_x, half_y, label, vst, vgap_m, vraw);
+        if (abort_) {
+          restore_rgbd();
+          return false;
+        }
+        char vbuf[400];
+        if (vok && vst == "clear") {
+          allowed_dist_m = want_dist_m;
+          restore_rgbd();
+          std::snprintf(vbuf, sizeof(vbuf), "rear camera check before %s at %s: Gemini CLEAR -> granted %.0f mm | %s",
+            what.c_str(), label.c_str(), allowed_dist_m * 1000.0, vraw.c_str());
+          emit_event("VERIFY", vbuf);
+          return true;
+        }
+        if (vok && vst == "obstacle") {
+          const double cap_m = vgap_m - rear_vlm_stop_margin_m_;
+          if (cap_m >= 0.025) {
+            allowed_dist_m = std::min(want_dist_m, cap_m);
+            restore_rgbd();
+            std::snprintf(vbuf, sizeof(vbuf),
+              "rear camera check before %s at %s: Gemini obstacle %.0f mm behind -> granted %.0f / want %.0f mm | %s",
+              what.c_str(), label.c_str(), vgap_m * 1000.0, allowed_dist_m * 1000.0, want_dist_m * 1000.0,
+              vraw.c_str());
+            emit_event("VERIFY", vbuf);
+            return true;
+          }
+          stop_base();
+          std::snprintf(vbuf, sizeof(vbuf),
+            "rear camera check before %s at %s: Gemini BLOCKED (obstacle %.0f mm behind, stop margin %.0f mm) (%d/%d) | %s",
+            what.c_str(), label.c_str(), vgap_m * 1000.0, rear_vlm_stop_margin_m_ * 1000.0, poll + 1, max_polls,
+            vraw.c_str());
+          emit_event("VERIFY", vbuf);
+          if (poll + 1 < max_polls) {
+            sleep_paced_1hz();
+            continue;
+          }
+          restore_rgbd();
+          emit_event("FAIL", "rear camera check before " + what + " at " + label +
+            ": Gemini BLOCKED after " + std::to_string(max_polls) + " polls -> reverse refused");
+          return false;
+        }
+        std::snprintf(vbuf, sizeof(vbuf), "rear camera check before %s at %s: Gemini %s -> depth check decides | %s",
+          what.c_str(), label.c_str(), vst.c_str(), vraw.c_str());
+        emit_event("WARN", vbuf);
+      }
+
+      // Consecutive 40 mm longitudinal slabs `[0.005, 0.045], [0.045, 0.085], ...` (merging trailing <8 mm remainder):
+      // supported travel stops at the FIRST slab where ANY of left wheel track, center, or right wheel track lacks floor returns!
+      constexpr double kSlabStartM = 0.005;
+      constexpr double kSlabStepM = 0.040;
+      std::vector<std::pair<double, double>> slabs;
+      for (double s0 = kSlabStartM; s0 < look_back_m - 1e-6; ) {
+        double s1 = std::min(look_back_m, s0 + kSlabStepM);
+        if (look_back_m - s1 < 0.008) {s1 = look_back_m;}
+        slabs.emplace_back(s0, s1);
+        s0 = s1;
+      }
+      std::vector<int> slab_left(slabs.size(), 0), slab_center(slabs.size(), 0), slab_right(slabs.size(), 0);
+      std::vector<int> slab_obs(slabs.size(), 0);
+
+      std::vector<double> obs_dists;
+      obs_dists.reserve(256);
+      int scene_pts = 0;
+      int left_band_pts = 0, center_band_pts = 0, right_band_pts = 0;
+      for (int r = 0; r < depth.rows; r += 2) {
+        const auto * row = depth.ptr<uint16_t>(r);
+        for (int c = 0; c < depth.cols; c += 2) {
+          const double d = row[c] * 0.001;
+          if (d < 0.12 || d > 0.95) {continue;}
+          const double X = (c - ppx) / fx * d, Y = (r - ppy) / fy * d, Z = d;
+          const double px = R[0][0] * X + R[0][1] * Y + R[0][2] * Z + tr.x;
+          const double py = R[1][0] * X + R[1][1] * Y + R[1][2] * Z + tr.y;
+          const double pz = R[2][0] * X + R[2][1] * Y + R[2][2] * Z + tr.z;
+          if (px > rear_x - 0.005) {continue;}   // ignore own chassis inside rear bumper
+          const double behind_m = rear_x - px;
+          // Ignore elevated open gripper jaws at q_rear while keeping floor obstacles (z <= 82 mm).
+          // Band follows the camera y: real 20261211-113519 saw the right jaw at y -95..-115 mm (camera y -20 mm,
+          // z 87..103 mm, 17..26 mm behind) just outside a fixed |y| < 95 mm and refused every pocket exit.
+          if (behind_m < 0.145 && pz > 0.082 && std::abs(py - tr.y) < 0.115) {continue;}
+          ++scene_pts;
+          if (behind_m >= kSlabStartM && behind_m <= look_back_m && std::abs(py) <= half_y) {
+            size_t si = slabs.size();
+            for (size_t k = 0; k < slabs.size(); ++k) {
+              if (behind_m >= slabs[k].first && behind_m <= slabs[k].second) {
+                si = k;
+                break;
+              }
+            }
+            if (pz <= rear_cam_min_z_m_ + 0.008) {
+              if (py >= track_inner_y) {
+                ++left_band_pts;
+                if (si < slabs.size()) {++slab_left[si];}
+              } else if (py <= -track_inner_y) {
+                ++right_band_pts;
+                if (si < slabs.size()) {++slab_right[si];}
+              } else {
+                ++center_band_pts;
+                if (si < slabs.size()) {++slab_center[si];}
+              }
+            }
+            if (pz >= rear_cam_min_z_m_ && pz <= rear_cam_max_z_m_) {
+              obs_dists.push_back(behind_m);
+              if (si < slabs.size()) {++slab_obs[si];}
+            }
+          }
+        }
+      }
+
+      // Multi-evidence near-bumper stereo-margin bridge for `slab 0` (`behind <= 60 mm` only, real D435 424x240):
+      // Real D435 aligned-depth-to-color (424x240 at Z~0.33 m) has a 50 mm IR stereo baseline invalid left margin
+      // (`u_px < fx*0.050/Z + 64`), which at `q_rear` projects onto the rear-right bumper corner (`5..50 mm`).
+      // An unobserved outer track in `slab 0` is bridged ONLY if ALL 4 independent evidences hold simultaneously:
+      //   (a) All 4 corners of the missing outer-track `slab 0` patch project inside the real D435 frame height and
+      //       within D435's left stereo-disparity invalid band,
+      //   (b) Timestamped odom swept-footprint check confirms the full outer wheel track covered `slabs[0].second`
+      //       along the inbound forward leg with tight lateral (<= 30 mm) and heading (<= 15 deg) alignment,
+      //   (c) `slab 0` has `obs == 0` & center observed (`>= 4`), AND adjacent `slab 1 [45..85 mm]` has `>= 12` floor pts
+      //       in that same outer track with `obs == 0`,
+      //   (d) Fresh 2D `/scan` covers the rear sector (>= 6 valid rear rays) and has 0 hits across full `[-half_y, +half_y]`.
+      const bool real_d435_profile = (depth.cols == 424 && depth.rows == 240);
+      auto patch_in_d435_stereo_blind_margin = [&](double b0, double b1, double y0, double y1) -> bool {
+          if (!real_d435_profile) {return false;}
+          const std::array<std::pair<double, double>, 4> corners{{{b0, y0}, {b0, y1}, {b1, y0}, {b1, y1}}};
+          for (const auto & [bm, yr] : corners) {
+            const double dx = (rear_x - bm) - tr.x;
+            const double dy = yr - tr.y;
+            const double dz = 0.0 - tr.z;
+            const double Xc = R[0][0] * dx + R[1][0] * dy + R[2][0] * dz;
+            const double Yc = R[0][1] * dx + R[1][1] * dy + R[2][1] * dz;
+            const double Zc = R[0][2] * dx + R[1][2] * dy + R[2][2] * dz;
+            if (Zc <= 0.15) {return false;}
+            const double u_px = fx * (Xc / Zc) + ppx;
+            const double v_px = fy * (Yc / Zc) + ppy;
+            // Below row 170 on 424x240 at `q_rear`, the open right gripper jaw (<10 cm min-Z) + left IR baseline
+            // blanks cols 0..175 (`u_px = 45..132` on right slab 0), while center (`u_px ~ 228`) & slab 1 (`v_px <= 166`)
+            // remain directly observed.
+            const double stereo_invalid_u = (v_px >= 170.0) ? 165.0 : ((fx * 0.050 / Zc) + 76.0);
+            if (u_px < -12.0 || u_px >= stereo_invalid_u || v_px < 0.0 || v_px > static_cast<double>(depth.rows) + 12.0) {
+              return false;
+            }
+          }
+          return true;
+        };
+      const double slab0_end = slabs.empty() ? 0.045 : slabs[0].second;
+      bool rear_strip_swept = false;
+      {
+        double cur_ox = 0.0, cur_oy = 0.0, cur_oyaw = 0.0;
+        if (odom_pose(cur_ox, cur_oy, cur_oyaw)) {
+          const double co = std::cos(cur_oyaw), so = std::sin(cur_oyaw);
+          if (pocket_ctx_.state != PocketState::OUTSIDE) {
+            const double dx_e = cur_ox - pocket_ctx_.entry_ox;
+            const double dy_e = cur_oy - pocket_ctx_.entry_oy;
+            const double cin = std::cos(pocket_ctx_.yaw_in_odom), sin_v = std::sin(pocket_ctx_.yaw_in_odom);
+            const double fwd_along_in = dx_e * cin + dy_e * sin_v;
+            const double lat_off_in = std::abs(-dx_e * sin_v + dy_e * cin);
+            const double yaw_diff = std::abs(std::remainder(cur_oyaw - pocket_ctx_.yaw_in_odom, 2.0 * M_PI));
+            if (fwd_along_in >= slab0_end + 0.040 && lat_off_in <= 0.035 && yaw_diff <= 0.26) {
+              rear_strip_swept = true;
+            }
+          }
+          if (!rear_strip_swept) {
+            const auto now_tp = std::chrono::steady_clock::now();
+            std::lock_guard<std::mutex> tlk(trail_mutex_);
+            for (auto it = trail_pose_meta_.rbegin(); it != trail_pose_meta_.rend(); ++it) {
+              if (std::chrono::duration<double>(now_tp - it->rx).count() > 30.0) {break;}
+              const double dxo = it->x - cur_ox, dyo = it->y - cur_oy;
+              const double lon = dxo * co + dyo * so;
+              const double lat = -dxo * so + dyo * co;
+              const double dyaw = std::abs(std::remainder(it->yaw - cur_oyaw, 2.0 * M_PI));
+              if (lon <= -(slab0_end + 0.015) && lon >= -(slab0_end + 0.24) &&
+                std::abs(lat) <= 0.030 && dyaw <= 0.22)
+              {
+                rear_strip_swept = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      const Band near_bumper_scan{rear_x - 0.085, rear_x - 0.005, -half_y, half_y};
+      const Band far_rear_coverage{rear_x - 2.50, rear_x - 0.05, -0.45, 0.45};
+      const bool scan_near_rear_clear =
+        (scan_points_in(near_bumper_scan) == 0) && (scan_points_in(far_rear_coverage) >= 6);
+
+      double cont_3band_m = 0.0;
+      bool stereo_near_bridged = false;
+      int direct_3band_slabs = 0;
+      for (size_t k = 0; k < slabs.size(); ++k) {
+        if (slab_obs[k] != 0) {break;}
+        bool l_ok = (slab_left[k] >= 3);
+        const bool c_ok = (slab_center[k] >= 4);
+        bool r_ok = (slab_right[k] >= 3);
+        if (k == 0 && slabs[0].second <= 0.060 && c_ok && (!l_ok || !r_ok) && (l_ok || r_ok) &&
+          slabs.size() >= 2 && slab_obs[1] == 0 && rear_strip_swept && scan_near_rear_clear)
+        {
+          if (!l_ok && slab_left[1] >= 12 &&
+            patch_in_d435_stereo_blind_margin(slabs[0].first, slabs[0].second, track_inner_y, half_y))
+          {
+            l_ok = true;
+            stereo_near_bridged = true;
+          }
+          if (!r_ok && slab_right[1] >= 12 &&
+            patch_in_d435_stereo_blind_margin(slabs[0].first, slabs[0].second, -half_y, -track_inner_y))
+          {
+            r_ok = true;
+            stereo_near_bridged = true;
+          }
+        }
+        if (l_ok && c_ok && r_ok) {
+          cont_3band_m = slabs[k].second;
+          if (k > 0 || !stereo_near_bridged) {++direct_3band_slabs;}
+        } else {
+          break;
+        }
+      }
+      if (stereo_near_bridged && direct_3band_slabs < 2) {
+        // Never allow stereo-bridged slab 0 alone without >= 2 directly observed downstream 3-band slabs!
+        cont_3band_m = 0.0;
+      }
+      const double supported_3band_travel_m = std::max(0.0, cont_3band_m - 0.020);
+
+      char buf[320];
+      // Nearest supported 3D obstacle cluster (never a global percentile that lets 1,000 far points mask 16 close points!)
+      double d_obs = -1.0;
+      size_t cluster_support = 0;
+      if (static_cast<int>(obs_dists.size()) >= rear_cam_min_pts_) {
+        std::sort(obs_dists.begin(), obs_dists.end());
+        const int req_pts = std::max(4, rear_cam_min_pts_);
+        for (size_t i = 0; i + static_cast<size_t>(req_pts) <= obs_dists.size(); ++i) {
+          size_t j = i;
+          while (j < obs_dists.size() && obs_dists[j] - obs_dists[i] <= 0.050) {++j;}
+          if (static_cast<int>(j - i) >= req_pts) {
+            const size_t k_edge = std::min(j - 1, i + 2);
+            d_obs = obs_dists[k_edge];
+            cluster_support = j - i;
+            break;
+          }
+        }
+      }
+
+      if (d_obs >= 0.0) {
+        const double obs_cap_m = std::max(0.0, d_obs - rear_cam_stop_margin_m_);
+        if (obs_cap_m < 0.025) {
+          stop_base();
+          if (poll + 1 < max_polls) {
+            std::snprintf(
+              buf, sizeof(buf),
+              "rear camera check before %s at %s: BLOCKED (nearest 3D cluster %.0f mm behind bumper, %zu cluster pts / %zu total, want %.0f mm) -> holding 0 m/s & re-checking at 1.0 Hz (%d/%d)",
+              what.c_str(), label.c_str(), d_obs * 1000.0, cluster_support, obs_dists.size(), want_dist_m * 1000.0, poll + 1, max_polls);
+            emit_event("VERIFY", buf);
+            sleep_paced_1hz();
+            continue;
+          }
+          restore_rgbd();
+          std::snprintf(
+            buf, sizeof(buf),
+            "rear camera check before %s at %s: BLOCKED after %d x 1Hz polls (obstacle %.0f mm behind bumper) -> reverse refused",
+            what.c_str(), label.c_str(), max_polls, d_obs * 1000.0);
+          emit_event("VERIFY", buf);
+          return false;
+        }
+        // Preserve obstacle cap AND require continuous 3-band floor support across the granted travel (never fall through!)
+        const double granted_m = std::min({want_dist_m, obs_cap_m, supported_3band_travel_m});
+        if (scene_pts < 40 || granted_m < 0.025) {
+          if (handle_unknown("insufficient continuous 3-band floor coverage ahead of obstacle")) {continue;}
+          return false;
+        }
+        allowed_dist_m = granted_m;
+        restore_rgbd();
+        std::snprintf(
+          buf, sizeof(buf),
+          "rear camera check before %s at %s: %s (3D obstacle %.0f mm, %zu cluster pts, 3band_clear=%.0f mm -> granted %.0f / want %.0f mm)",
+          what.c_str(), label.c_str(), (allowed_dist_m < want_dist_m - 1e-4) ? "CAPPED" : "CLEAR_AHEAD_OF_OBS",
+          d_obs * 1000.0, cluster_support, cont_3band_m * 1000.0, allowed_dist_m * 1000.0, want_dist_m * 1000.0);
+        emit_event("VERIFY", buf);
+        return true;
+      }
+
+      // Require continuous 3-band rear corridor floor coverage across swept travel + 20 mm stopping margin!
+      const double req_3band_m = std::min(0.24, want_dist_m + 0.020);
+      if (scene_pts < 60 || cont_3band_m < req_3band_m || supported_3band_travel_m < 0.025) {
+        char why_buf[180];
+        std::snprintf(
+          why_buf, sizeof(why_buf),
+          "insufficient continuous 3-band rear floor coverage (scene=%d, L/C/R=%d/%d/%d, cont_3band=%.0fmm < %.0fmm)",
+          scene_pts, left_band_pts, center_band_pts, right_band_pts, cont_3band_m * 1000.0, req_3band_m * 1000.0);
+        if (handle_unknown(why_buf)) {continue;}
+        return false;
+      }
+
+      allowed_dist_m = std::min(want_dist_m, supported_3band_travel_m);
+      restore_rgbd();
+      std::snprintf(
+        buf, sizeof(buf),
+        "rear camera check before %s at %s: CLEAR (granted %.0f / want %.0f mm, cont_3band=%.0f mm%s, L/C/R=%d/%d/%d floor pts)",
+        what.c_str(), label.c_str(), allowed_dist_m * 1000.0, want_dist_m * 1000.0,
+        cont_3band_m * 1000.0, stereo_near_bridged ? " [slab0_stereo_swept]" : "",
+        left_band_pts, center_band_pts, right_band_pts);
+      emit_event("VERIFY", buf);
+      return true;
+    }
+    allowed_dist_m = 0.0;
+    restore_rgbd();
+    return false;
   }
 
   // Back out along the recorded trail (reverse pure pursuit, lookahead 8 cm) up to trail_escape_m: the robot
@@ -2935,15 +5408,21 @@ private:
   // until the bay mouth)
   int trail_retrace(const std::string & label, double max_m, const std::string & what, bool until_turnable = false)
   {
+    if (abort_ || uncertain_low_release_latched_.load() ||
+      (arm_motion_inhibited_until_fjt_clear_.load() && !ensure_no_unresolved_arm_fjt(0.5)))
+    {
+      stop_base();
+      return 0;
+    }
     if (max_m < 0.01) {return -1;}
     std::vector<std::array<double, 2>> pts;   // newest first, back along the trail
+    double avail_m = 0.0;
     {
       std::lock_guard<std::mutex> lock(trail_mutex_);
-      double len = 0.0;
       for (auto it = trail_.rbegin(); it != trail_.rend(); ++it) {
-        if (!pts.empty()) {len += std::hypot((*it)[0] - pts.back()[0], (*it)[1] - pts.back()[1]);}
+        if (!pts.empty()) {avail_m += std::hypot((*it)[0] - pts.back()[0], (*it)[1] - pts.back()[1]);}
         pts.push_back(*it);
-        if (len >= max_m) {break;}
+        if (avail_m >= max_m) {break;}
       }
     }
     if (pts.size() < 3) {return -1;}
@@ -2951,6 +5430,11 @@ private:
     struct Resume {MissionNode * n; ~Resume() {n->trail_paused_ = false;}} resume{this};
     double sx, sy, syaw;
     if (!odom_pose(sx, sy, syaw)) {return -1;}
+    RearLookGuard rear_guard;
+    double allowed_m = std::min(max_m, std::max(0.03, avail_m));
+    if (!check_rear_depth_clearance(label, what, allowed_m, allowed_m, rear_guard)) {
+      return 0;
+    }
     size_t i = 0;
     double moved = 0.0;
     std::string stop = "done";
@@ -2960,13 +5444,22 @@ private:
       double x, y, yaw;
       if (!odom_pose(x, y, yaw)) {stop = "odom TF lost"; break;}
       moved = std::hypot(x - sx, y - sy);
+      if (moved >= allowed_m) {
+        if (allowed_m < max_m - 0.01) {stop = "rear camera clearance cap";}
+        break;
+      }
       while (i + 1 < pts.size() && std::hypot(pts[i][0] - x, pts[i][1] - y) < 0.08) {++i;}
       const double d_end = std::hypot(pts.back()[0] - x, pts.back()[1] - y);
       if (i + 1 >= pts.size() && d_end < 0.03) {break;}
       if (timer.expired(limit_s)) {stop = "timeout"; break;}
       if (until_turnable && moved >= bin_exit_min_m_) {
         double mx = 0, my = 0, myaw = 0;
-        if (map_pose(mx, my, myaw) && !rotation_lethal_hit(mx, my)) {stop = "turning circle clear"; break;}
+        if (map_pose(mx, my, myaw) && !rotation_lethal_hit(mx, my) &&
+          sweep_clear(mx, my, myaw, 2.0 * M_PI, sweep_pad_m_ + 0.01))
+        {
+          stop = "turning circle clear";
+          break;
+        }
       }
       const int n = scan_points_in(rear_band(0.06));
       if (n != 0) {stop = n < 0 ? "/scan stale" : "/scan point right behind"; break;}
@@ -3075,18 +5568,26 @@ private:
       emit_event("NAV", what + " at " + label + ": no odom TF, not backing up");
       return false;
     }
+    RearLookGuard rear_guard;
+    double allowed_dist_m = dist_m;
+    if (dir < 0 && !check_rear_depth_clearance(label, what, dist_m, allowed_dist_m, rear_guard)) {
+      return false;
+    }
     double moved = 0.0;
     std::string stop = "done";
     if (!dry_run_) {
       const auto timer = ros_timer();
-      const double limit_s = 4.0 * dist_m / nav_reverse_speed_mps_ + 2.0;   // ramp-up: 35 mm in 3.5 s seen
+      const double limit_s = 4.0 * allowed_dist_m / nav_reverse_speed_mps_ + 2.0;   // ramp-up: 35 mm in 3.5 s seen
       while (!abort_) {
         double ox, oy;
         if (!odom_xy(ox, oy)) {stop = "odom TF lost"; break;}
         moved = std::hypot(ox - sx, oy - sy);
-        if (moved >= dist_m) {break;}
+        if (moved >= allowed_dist_m) {
+          if (allowed_dist_m < dist_m - 0.005) {stop = "rear camera clearance cap";}
+          break;
+        }
         if (timer.expired(limit_s)) {stop = "timeout"; break;}
-        const int n = scan_points_in(dir < 0 ? rear_band(dist_m - moved) : front_band(dist_m - moved));
+        const int n = scan_points_in(dir < 0 ? rear_band(allowed_dist_m - moved) : front_band(allowed_dist_m - moved));
         if (n != 0) {stop = n < 0 ? "/scan stale" : "/scan point appeared in the way"; break;}
         geometry_msgs::msg::TwistStamped tw;
         tw.header.stamp = now();
@@ -3218,15 +5719,10 @@ private:
       }
       raw.push_back(w_center);
       raw.push_back(w_west);
-    } else if (rx < 0.88 && gx > 0.90 && std::min(ry, gy) < 0.26) {
-      // West -> East crossing near the South central partition (e.g. target at y=-0.05 -> bin_pocket_31 entry y=+0.18)
-      raw.push_back(w_center);
-      raw.push_back(in_ne_bin(gx, gy) ? w_ne : w_east);
-    } else if (rx > 0.90 && gx < 0.88 && std::min(ry, gy) < 0.26) {
-      // East -> West crossing near the South central partition
-      raw.push_back(in_ne_bin(rx, ry) ? w_ne : w_east);
-      raw.push_back(w_center);
     }
+    // No hubs for crossings near the South central partition (removed 2026-12-09): "min(y) < 0.26" sent every pick
+    // stop south of y 0.26 north to W_center and back down (Isaac 20261209-123923 / -141156 / -145714: S route,
+    // stalls at both hubs). The lattice keeps the partition tip with the full footprint (leg bank: 512/512 legs ok).
 
     double prev_x = rx, prev_y = ry;
     for (size_t i = 0; i < raw.size(); ++i) {
@@ -3294,6 +5790,25 @@ private:
         }
         if (abort_ || stuck_) {return false;}
       }
+    }
+
+    // short leg: no Nav2. MPPI could not turn in place onto a goal 12 cm ahead and stalled (Isaac 20261209-163431,
+    // target_0 side reach from the start pose); the approach controller turns to the point, drives straight and turns
+    // to the goal yaw. clear_goal already checked the goal pose; the drive is short.
+    if (short_leg_direct_m_ > 0.0 && map_pose(rx0, ry0, ryaw0) &&
+      std::hypot((*checked)[0] - rx0, (*checked)[1] - ry0) <= short_leg_direct_m_ &&
+      straight_path_clear(rx0, ry0, (*checked)[0], (*checked)[1], 0.0) &&
+      short_leg_turns_clear(rx0, ry0, ryaw0, *checked))
+    {
+      approach_straight_map(*checked, label + "_short");
+      double x1 = 0, y1 = 0, yaw1 = 0;
+      if (map_pose(x1, y1, yaw1) && std::hypot((*checked)[0] - x1, (*checked)[1] - y1) <= 0.06 &&
+        std::abs(std::remainder((*checked)[2] - yaw1, 2.0 * M_PI)) <= 0.20)
+      {
+        emit_event("NAV", "arrived at " + label + " (short leg, approach controller)");
+        return true;
+      }
+      emit_event("NAV", label + ": short leg by the approach controller did not arrive -> Nav2");
     }
 
     depart_align(*checked, label);
@@ -3377,6 +5892,12 @@ private:
 
   void send_arm_rest(const std::array<double, 4> & q, double duration_s)
   {
+    if (uncertain_low_release_latched_.load() ||
+      (arm_motion_inhibited_until_fjt_clear_.load() && !ensure_no_unresolved_arm_fjt(0.5)))
+    {
+      RCLCPP_WARN(get_logger(), "팔 대기 자세 전송 차단 | 놓기 상태 또는 이전 동작 미확인");
+      return;
+    }
     trajectory_msgs::msg::JointTrajectory t;
     t.joint_names = {"joint1", "joint2", "joint3", "joint4"};
     trajectory_msgs::msg::JointTrajectoryPoint pt;
@@ -3385,6 +5906,13 @@ private:
     pt.accelerations = {0.0, 0.0, 0.0, 0.0};
     pt.time_from_start = rclcpp::Duration::from_seconds(duration_s);
     t.points.push_back(pt);
+    std::lock_guard<std::mutex> fjt_lk(arm_fjt_owner_mutex_);
+    if (uncertain_low_release_latched_.load() || active_arm_fjt_ != nullptr ||
+      arm_motion_inhibited_until_fjt_clear_.load())
+    {
+      RCLCPP_WARN(get_logger(), "팔 대기 자세 전송 차단 | 이전 동작이 진행 중이거나 미완료");
+      return;
+    }
     arm_pub_->publish(t);
   }
 
@@ -3528,93 +6056,209 @@ private:
     const double ty = t.position.y;
     const double tz = 0.45 * std::clamp(static_cast<double>(t.height_m), 0.04, 0.16);
     const bool sim_clock = get_parameter("use_sim_time").as_bool();
+    target_gaze_paused_ = false;
     target_gaze_run_ = true;
     target_gaze_thread_ = std::thread([this, tx, ty, tz, sim_clock]() {
-        // One move at a time (2026-12-09): a new 75 ms trajectory replaced the running one every tick and the real
-        // arm shook (bag 20261209-092907: joint1 high-pass jitter 10-29 mrad while gazing vs 0.2-1.4 mrad holding
-        // still during base turns / drives and 0.8 mrad for a single 1.25 rad move). Now: hold; when the view
-        // drifts past the band, send ONE rest-to-rest quintic to the gaze pose and let it finish (replaced only
-        // when the target jumps far); then hold again. The servos keep torque on the held pose.
-        const int sleep_ms = sim_clock ? 50 : 75;
-        const double tau_xy = target_gaze_xy_tau_s_;
-        const double j1_vmax = sim_clock ? std::min(target_gaze_j1_speed_, 1.25) : std::min(target_gaze_j1_speed_, 0.80);
-        const double arm_vmax = sim_clock ? 0.90 : 0.60;
-        // never replaced mid-move: a new trajectory from a fast-moving reference made JTC's quintic overshoot to the
-        // joint limits (real 20261209-101240); the duration keeps every joint under its speed, no cap
-        const double min_move_s = 0.7;
+        // Hybrid Velocity-Feedforward + Deadband Hold Gaze Tracker (2026-12-10):
+        //   1) Filters robot translation `(rx, ry)` in the FIXED `map` frame (`tau_map = 0.06 s`) instead of filtering
+        //      `(bx, by)` in the rotating `base_footprint` frame (which added 300 ms yaw phase lag during turns!).
+        //   2) Reads live gyro-fused `/odom` `wz` (`angular.z`) and `vx` (`linear.x`). While the chassis is turning
+        //      (`|wz| >= 0.08 rad/s`), streams a 2-point C1 cubic Hermite spline (accelerations omitted -> zero quintic
+        //      Runge overshoot!) at 10 Hz with exact counter-rotation velocity `dq1/dt = -wz` at `t1 = 0.16 s` and a
+        //      smooth safety coast-to-rest point at `t2 = 0.34 s`.
+        //   3) When the chassis is not turning (`|wz| < 0.06 rad/s`), settles cleanly and holds silent inside the
+        //      deadband (`0.2 mrad` servo hold, zero shake). Also yields cleanly whenever `target_gaze_paused_` is set
+        //      by `RearLookGuard` during a pre-reverse rear-camera check.
+        const int sleep_ms = sim_clock ? 60 : 90;
+        const double tau_map = std::clamp(target_gaze_xy_tau_s_ * 0.20, 0.02, 0.08);
+        const double j1_vmax = sim_clock ? std::min(target_gaze_j1_speed_, 1.65) : std::min(target_gaze_j1_speed_, 1.65);
+        const double arm_vmax = sim_clock ? 1.05 : 0.85;
+        const double min_move_s = 0.42;
 
         std::array<double, 4> goal_q = arm_q();
         bool have_goal = false;
+        bool tracking_turn = false;
         rclcpp::Time move_end = now();
-        bool xy_init = false;
-        double bx_filt = 0.35, by_filt = 0.0;
-        double prev_yaw = 0.0, yaw_rate = 0.0;
+        bool map_init = false;
+        double rx_filt = 0.0, ry_filt = 0.0;
+        double prev_yaw = 0.0, diff_wz = 0.0;
         bool yaw_init = false;
         auto prev_wall = std::chrono::steady_clock::now();
         bool first_tick = true;
 
+        auto publish_turn_hermite = [&](const std::array<double, 4> & q1, double v_j1) -> bool {
+            std::lock_guard<std::mutex> glk(gaze_arm_pub_mutex_);
+            if (target_gaze_paused_.load() || !target_gaze_run_.load() || abort_.load()) {
+              return false;
+            }
+            trajectory_msgs::msg::JointTrajectory jt;
+            jt.joint_names = {"joint1", "joint2", "joint3", "joint4"};
+            trajectory_msgs::msg::JointTrajectoryPoint p1;
+            p1.positions = {q1[0], q1[1], q1[2], q1[3]};
+            p1.velocities = {v_j1, 0.0, 0.0, 0.0};
+            p1.time_from_start = rclcpp::Duration::from_seconds(0.16);
+            jt.points.push_back(p1);
+            trajectory_msgs::msg::JointTrajectoryPoint p2;
+            const double q2_j1 = std::clamp(
+              q1[0] + 0.09 * v_j1, -target_gaze_j1_max_rad_, target_gaze_j1_max_rad_);
+            p2.positions = {q2_j1, q1[1], q1[2], q1[3]};
+            p2.velocities = {0.0, 0.0, 0.0, 0.0};
+            p2.time_from_start = rclcpp::Duration::from_seconds(0.34);
+            jt.points.push_back(p2);
+            arm_pub_->publish(jt);
+            return true;
+          };
+
+        auto publish_gaze_rest = [&](const std::array<double, 4> & q_rest, double dur_s) -> bool {
+            std::lock_guard<std::mutex> glk(gaze_arm_pub_mutex_);
+            if (target_gaze_paused_.load() || !target_gaze_run_.load() || abort_.load()) {
+              return false;
+            }
+            send_arm_rest(q_rest, dur_s);
+            return true;
+          };
+
         while (target_gaze_run_ && !abort_) {
+          if (target_gaze_paused_.load()) {
+            have_goal = false;
+            tracking_turn = false;
+            map_init = false;
+            yaw_init = false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+            prev_wall = std::chrono::steady_clock::now();
+            continue;
+          }
           const auto now_wall = std::chrono::steady_clock::now();
           const double dt = first_tick ? 0.0 :
-            std::clamp(std::chrono::duration<double>(now_wall - prev_wall).count(), 0.02, 0.18);
+            std::clamp(std::chrono::duration<double>(now_wall - prev_wall).count(), 0.02, 0.20);
           prev_wall = now_wall;
           first_tick = false;
 
           double rx = 0.0, ry = 0.0, ryaw = 0.0;
           if (map_pose(rx, ry, ryaw)) {
-            const double c = std::cos(ryaw), s = std::sin(ryaw);
-            const double bx_raw = c * (tx - rx) + s * (ty - ry);
-            const double by_raw = -s * (tx - rx) + c * (ty - ry);
-            if (!xy_init) {
-              bx_filt = bx_raw;
-              by_filt = by_raw;
-              xy_init = true;
+            if (!map_init) {
+              rx_filt = rx;
+              ry_filt = ry;
+              map_init = true;
             } else {
-              const double alpha = dt / (tau_xy + dt);
-              bx_filt += alpha * (bx_raw - bx_filt);
-              by_filt += alpha * (by_raw - by_filt);
+              const double alpha = dt / (tau_map + dt);
+              rx_filt += alpha * (rx - rx_filt);
+              ry_filt += alpha * (ry - ry_filt);
             }
             if (yaw_init && dt > 0.0) {
               const double w = std::remainder(ryaw - prev_yaw, 2.0 * M_PI) / dt;
-              yaw_rate += (dt / (0.15 + dt)) * (w - yaw_rate);
+              diff_wz += (dt / (0.08 + dt)) * (w - diff_wz);
             }
             prev_yaw = ryaw;
             yaw_init = true;
 
-            const auto des_q = compute_target_gaze_from_base(bx_filt, by_filt, tz, goal_q[0]);
-            const bool turning = target_gaze_turn_hold_rad_s_ > 0.0 && std::abs(yaw_rate) > target_gaze_turn_hold_rad_s_;
-            const rclcpp::Time t_now = now();
-            const bool moving = have_goal && t_now < move_end;
-            double d_j1 = std::abs(des_q[0] - goal_q[0]), d_pitch = 0.0;
-            for (size_t j = 1; j < 4; ++j) {d_pitch = std::max(d_pitch, std::abs(des_q[j] - goal_q[j]));}
-            bool send = false;
-            if (!have_goal) {
-              send = true;
-            } else if (!moving) {
-              send = !turning && (d_j1 > target_gaze_hold_j1_rad_ || d_pitch > target_gaze_hold_pitch_rad_);
+            double live_vx = 0.0, live_wz = diff_wz;
+            {
+              std::lock_guard<std::mutex> lk(odom_twist_mutex_);
+              if (odom_twist_rx_.time_since_epoch().count() > 0 &&
+                std::chrono::duration<double>(now_wall - odom_twist_rx_).count() < 0.35)
+              {
+                live_vx = odom_vx_;
+                live_wz = odom_wz_;
+              }
             }
-            if (send) {
-              // duration from the actual pose: a quintic's peak speed is 1.875 x the mean
-              const auto act_q = arm_q();
-              double dur = min_move_s;
+
+            const double c_now = std::cos(ryaw), s_now = std::sin(ryaw);
+            const double bx_now = c_now * (tx - rx_filt) + s_now * (ty - ry_filt);
+            const double by_now = -s_now * (tx - rx_filt) + c_now * (ty - ry_filt);
+            const auto act_q = arm_q();
+            const double ref_j1 = have_goal ? goal_q[0] : act_q[0];
+            const auto des_now = compute_target_gaze_from_base(bx_now, by_now, tz, ref_j1);
+
+            const bool turning_hold_block =
+              target_gaze_turn_hold_rad_s_ > 0.0 && std::abs(live_wz) > target_gaze_turn_hold_rad_s_;
+            const bool active_chassis_turn = !turning_hold_block && std::abs(live_wz) >= 0.08;
+            const rclcpp::Time t_now = now();
+            const bool rest_moving = have_goal && !tracking_turn && t_now < move_end;
+
+            if (active_chassis_turn && (!rest_moving || std::abs(des_now[0] - act_q[0]) < 0.55)) {
+              // Predict pose at t1 = 0.16 s ahead so JTC cubic Hermite tracks chassis rotation with zero lag!
+              constexpr double kLeadS = 0.16;
+              const double ryaw_lead = ryaw + kLeadS * live_wz;
+              const double rx_lead = rx_filt + kLeadS * live_vx * c_now;
+              const double ry_lead = ry_filt + kLeadS * live_vx * s_now;
+              const double cl = std::cos(ryaw_lead), sl = std::sin(ryaw_lead);
+              const double bx_lead = cl * (tx - rx_lead) + sl * (ty - ry_lead);
+              const double by_lead = -sl * (tx - rx_lead) + cl * (ty - ry_lead);
+              auto q_lead = compute_target_gaze_from_base(bx_lead, by_lead, tz, act_q[0]);
+              // Rate-clamp each joint step to kLeadS * vmax (0.16 s horizon) so cubic Hermite never exceeds vmax,
+              // and align feedforward velocity with the slew direction while catching up to a large step (e.g. after RearLookGuard)!
+              const double raw_q1 = q_lead[0];
+              const double max_dj1 = j1_vmax * kLeadS;
+              const double max_darm = arm_vmax * kLeadS;
+              q_lead[0] = std::clamp(q_lead[0], act_q[0] - max_dj1, act_q[0] + max_dj1);
+              q_lead[0] = std::clamp(q_lead[0], -target_gaze_j1_max_rad_, target_gaze_j1_max_rad_);
+              for (size_t j = 1; j < 4; ++j) {
+                q_lead[j] = std::clamp(q_lead[j], act_q[j] - max_darm, act_q[j] + max_darm);
+              }
+              const bool slewing = std::abs(raw_q1 - act_q[0]) > max_dj1 + 1e-4;
+              double v_j1 = slewing ?
+                std::copysign(j1_vmax, q_lead[0] - act_q[0]) :
+                std::clamp(-live_wz, -j1_vmax, j1_vmax);
+              // Taper feedforward velocity smoothly to 0 near +-target_gaze_j1_max_rad_
+              const double dist_to_lim = (v_j1 >= 0.0) ?
+                (target_gaze_j1_max_rad_ - q_lead[0]) : (q_lead[0] + target_gaze_j1_max_rad_);
+              if (dist_to_lim < 0.20) {
+                v_j1 *= std::clamp(dist_to_lim / 0.20, 0.0, 1.0);
+              }
+              if (publish_turn_hermite(q_lead, v_j1)) {
+                goal_q = q_lead;
+                have_goal = true;
+                tracking_turn = true;
+                move_end = t_now + rclcpp::Duration::from_seconds(0.18);
+              }
+            } else if (tracking_turn && std::abs(live_wz) < 0.06) {
+              // Chassis finished turning: settle smoothly onto exact stationary gaze pose and switch back to quiet hold
+              double dur = 0.30;
               for (size_t j = 0; j < 4; ++j) {
                 const double vmax = j == 0 ? j1_vmax : arm_vmax;
-                dur = std::max(dur, 1.875 * std::abs(des_q[j] - act_q[j]) / vmax);
+                dur = std::max(dur, 1.875 * std::abs(des_now[j] - act_q[j]) / vmax);
               }
-              send_arm_rest(des_q, dur);
-              goal_q = des_q;
-              have_goal = true;
-              move_end = t_now + rclcpp::Duration::from_seconds(dur);
+              if (publish_gaze_rest(des_now, dur)) {
+                goal_q = des_now;
+                tracking_turn = false;
+                have_goal = true;
+                move_end = t_now + rclcpp::Duration::from_seconds(dur);
+              }
+            } else {
+              double d_j1 = std::abs(des_now[0] - goal_q[0]), d_pitch = 0.0;
+              for (size_t j = 1; j < 4; ++j) {d_pitch = std::max(d_pitch, std::abs(des_now[j] - goal_q[j]));}
+              bool send = false;
+              if (!have_goal) {
+                send = true;
+              } else if (!rest_moving) {
+                send = !turning_hold_block &&
+                  (d_j1 > target_gaze_hold_j1_rad_ || d_pitch > target_gaze_hold_pitch_rad_);
+              }
+              if (send) {
+                double dur = min_move_s;
+                for (size_t j = 0; j < 4; ++j) {
+                  const double vmax = j == 0 ? j1_vmax : arm_vmax;
+                  dur = std::max(dur, 1.875 * std::abs(des_now[j] - act_q[j]) / vmax);
+                }
+                if (publish_gaze_rest(des_now, dur)) {
+                  goal_q = des_now;
+                  have_goal = true;
+                  tracking_turn = false;
+                  move_end = t_now + rclcpp::Duration::from_seconds(dur);
+                }
+              }
             }
           }
           std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
         }
-        // scope exit: a running move just finishes (rest-to-rest); the next step sends its own pose
+        // scope exit: a running move just finishes (both Hermite p2 and send_arm_rest end at v=0)
       });
   }
 
   void target_gaze_stop()
   {
+    target_gaze_paused_ = false;
     if (!target_gaze_run_.exchange(false)) {return;}
     if (target_gaze_thread_.joinable()) {target_gaze_thread_.join();}
   }
@@ -3650,9 +6294,6 @@ private:
     if (pick_backend_ == "vla") {
       const auto it_lost = target_pick_lost_.find(t.id);
       if (it_lost != target_pick_lost_.end() && it_lost->second > 0) {return false;}
-      const double r_lo = upright ? 0.252 : 0.292;
-      const double r_hi = upright ? 0.278 : 0.318;
-      if (std::abs(j1) > 1.66 || r < r_lo || r > r_hi) {return false;}
     }
     const auto & ring = upright ? reach_upright_r_ : reach_lying_r_;
     if (ring.size() != 2 || std::abs(j1) > 172.0 * M_PI / 180.0 || r < ring[0] + reach_margin_m_ ||
@@ -4092,6 +6733,17 @@ private:
     return done;
   }
 
+  // place_backend vla: bin leg failed while holding -> the trained floor set-down prompt (gpt_action is not running
+  // in a VLA run: the gpt request ended "unavailable" and the item stayed in the gripper, Isaac 20261209-171244).
+  // Same "placed ..." prefix as gpt_action's result so the callers read it alike.
+  std::string vla_set_down(const std::string & label)
+  {
+    move_arm_and_gripper(kVlaFloorPlaceStart, gripper_close_m_, 1.5);
+    const std::string r = run_vla_phase("set the held item neatly on the floor", "set_down_" + label);
+    stop_base();
+    return r == "DONE" ? "placed (vla)" : "vla " + r;
+  }
+
   std::string run_vla_phase(const std::string & instruction, const std::string & phase_label)
   {
     vla_hold_ = false;
@@ -4103,7 +6755,8 @@ private:
     vla_inst_pub_->publish(inst_msg);
 
     const auto timer = ros_timer();
-    while (!timer.expired(vla_act_timeout_s_)) {
+    double extra_rear_wait_s = 0.0;
+    while (!timer.expired(vla_act_timeout_s_ + std::min(45.0, extra_rear_wait_s))) {
       if (abort_) {
         stop_vla();
         stop_base();
@@ -4119,6 +6772,9 @@ private:
         stop_base();
         return "DONE";
       }
+      if (vla_rear_guard_busy_.load()) {
+        extra_rear_wait_s += 0.05;
+      }
       std::this_thread::sleep_for(50ms);
     }
 
@@ -4127,75 +6783,36 @@ private:
     return "TIMEOUT";
   }
 
-  bool verify_with_fresh_observation()
-  {
-    uint64_t seq_before = 0;
-    {
-      std::lock_guard<std::mutex> lock(frame_mutex_);
-      seq_before = latest_frame_seq_;
-    }
-    emit_event("VERIFY", "waiting for fresh post-action RGB-D observation");
-
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    factrio_interfaces::msg::RgbdFrame::ConstSharedPtr fresh;
-    while (std::chrono::steady_clock::now() < deadline) {
-      {
-        std::lock_guard<std::mutex> lock(frame_mutex_);
-        if (latest_frame_seq_ > seq_before && latest_frame_) {
-          fresh = latest_frame_;
-          break;
-        }
-      }
-      std::this_thread::sleep_for(50ms);
-    }
-
-    if (!fresh || fresh->depth.data.empty()) {
-      emit_event("UNVERIFIED", "no fresh depth frame received after placement");
-      return false;
-    }
-
-    cv::Mat raw_buf(
-      1, static_cast<int>(fresh->depth.data.size()), CV_8UC1,
-      const_cast<unsigned char *>(fresh->depth.data.data()));
-    cv::Mat depth = cv::imdecode(raw_buf, cv::IMREAD_UNCHANGED);
-    if (depth.empty() || depth.type() != CV_16UC1) {
-      emit_event("UNVERIFIED", "failed to decode 16UC1 depth PNG");
-      return false;
-    }
-
-    const int r0 = depth.rows / 3, r1 = (depth.rows * 2) / 3;
-    const int c0 = depth.cols / 3, c1 = (depth.cols * 2) / 3;
-    int valid_pts = 0;
-    for (int r = r0; r < r1; ++r) {
-      const auto * row = depth.ptr<uint16_t>(r);
-      for (int c = c0; c < c1; ++c) {
-        if (row[c] > 120 && row[c] <= verify_max_depth_mm_) {
-          ++valid_pts;
-        }
-      }
-    }
-
-    if (valid_pts >= verify_min_depth_pts_) {
-      emit_event("VERIFY", "camera_confirmed valid_depth_pts=" + std::to_string(valid_pts), 0.0);
-      return true;
-    }
-
-    emit_event("UNVERIFIED", "insufficient post-place depth points=" + std::to_string(valid_pts));
-    return false;
-  }
-
   void return_to_start_safely(const std::string & reason)
   {
+    if (abort_ || uncertain_low_release_latched_.load() ||
+      (arm_motion_inhibited_until_fjt_clear_.load() && !ensure_no_unresolved_arm_fjt(0.5)))
+    {
+      stop_base();
+      return;
+    }
     if (!return_to_start_always_ && run_mode_ == "unit_eval") {
       return;
     }
     emit_event("NAV", "returning to start_xyyaw (" + reason + ") — never freezing in place");
     stow_arm_home(false);
-    if (run_nav_leg(start_pose_, "start_home")) {
+    // home_free_yaw: arrive facing the way the robot comes in (straight line from here), not the start yaw. The run
+    // is over (the next one starts from a reset with a new run id), and turning ~180 deg onto the start yaw with the
+    // west wall right behind the start stalled MPPI 10-25 cm short (Isaac 20261209-121929/-123923/-152859/-183516)
+    std::vector<double> home = start_pose_;
+    double rx = 0.0, ry = 0.0, ryaw = 0.0;
+    if (home_free_yaw_ && map_pose(rx, ry, ryaw) && std::hypot(home[0] - rx, home[1] - ry) > 0.10) {
+      home[2] = std::atan2(home[1] - ry, home[0] - rx);
+      char buf[160];
+      std::snprintf(buf, sizeof(buf), "start_home: free final yaw %.0f deg (start yaw %.0f deg kept only for the xy)",
+        home[2] * 180.0 / M_PI, start_pose_[2] * 180.0 / M_PI);
+      emit_event("NAV", buf);
+    }
+    if (run_nav_leg(home, "start_home")) {
       if (last_goal_shifted_) {
         emit_event("NAV", "start_home moved off trash: no fine align onto the start pose");
       } else {
-        fine_align(start_pose_, "start_home");
+        fine_align(home, "start_home");
       }
     }
   }
@@ -4291,6 +6908,40 @@ private:
     return true;
   }
 
+  // Straight drive with the robot's approach controller (odom loop, no Nav2) to the map pose `xyyaw`, turning to its
+  // yaw at the end; never reverses. The caller checks the straight line first.
+  bool approach_straight_map(const std::vector<double> & xyyaw, const std::string & label)
+  {
+    if (xyyaw.size() < 3 || !approach_client_->wait_for_action_server(3s)) {return false;}
+    geometry_msgs::msg::TransformStamped m2o;
+    try {
+      m2o = tf_buffer_->lookupTransform("odom", "map", tf2::TimePointZero, 1s);
+    } catch (const tf2::TransformException &) {
+      return false;
+    }
+    const double r = yaw_of(m2o.transform.rotation), c = std::cos(r), s = std::sin(r);
+    ApproachPoint::Goal goal;
+    goal.target.header.frame_id = "odom";
+    goal.target.header.stamp = now();
+    goal.target.point.x = m2o.transform.translation.x + c * xyyaw[0] - s * xyyaw[1];
+    goal.target.point.y = m2o.transform.translation.y + s * xyyaw[0] + c * xyyaw[1];
+    goal.standoff_m = 0.0;
+    goal.camera_offset_m = 0.0;
+    goal.reverse_max_m = 0.0;
+    goal.align_final_yaw = true;
+    goal.final_yaw = xyyaw[2] + r;
+    std::string outcome;
+    const bool ok = call_approach(goal, label, outcome);
+    double x = 0, y = 0, yaw = 0;
+    char buf[200];
+    if (map_pose(x, y, yaw)) {
+      std::snprintf(buf, sizeof(buf), "%s: straight drive (%s): %.0f mm from the pose, yaw %+.0f deg off", label.c_str(),
+        outcome.c_str(), std::hypot(x - xyyaw[0], y - xyyaw[1]) * 1000, std::remainder(yaw - xyyaw[2], 2 * M_PI) * 180 / M_PI);
+      emit_event("NAV", buf);
+    }
+    return ok;
+  }
+
   std::vector<std::vector<double>> build_search_waypoints() const
   {
     std::vector<std::vector<double>> wps;
@@ -4318,11 +6969,13 @@ private:
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       latest_detected_class_.clear();
+      latest_gpt_width_class_.clear();
       class_votes_.clear();
     }
     // Move arm to the observation posture (calibrated `pose_look`, or the re-check posture that saw the
     // target) + open gripper before starting the VLA
-    move_arm_and_gripper(obs_q, gripper_open_m_, 1.8);
+    const double obs_dur = std::clamp(max_abs_diff(arm_q(), obs_q) / 2.0 + 0.25, 0.45, 1.35);
+    move_arm_and_gripper(obs_q, gripper_open_m_, obs_dur);
 
     // Automatic VLA Retry Loop (`attempt = 0 .. max_retries_`)
     for (int attempt = 0; attempt <= max_retries_ && !abort_; ++attempt) {
@@ -4336,7 +6989,10 @@ private:
         emit_event("FAIL", "manual_safety_stop during " + phase_tag);
         return PickOutcome::ABORT;
       }
-      if (vla_res == "pick_bad_orientation" || vla_res == "pick_out_of_reach" || vla_res == "pick_too_wide") {
+      last_pick_res_ = vla_res;
+      if (vla_res == "pick_bad_orientation" || vla_res == "pick_out_of_reach" || vla_res == "pick_too_wide" ||
+        vla_res == "pick_cut_off")
+      {
         // a retry from the same base pose gives the same answer: move the base (or give up) instead
         emit_event("VLA_ACT", vla_res + " at " + phase_tag + ": " + gpt_reject_reason_);
         return allow_reposition && vla_res != "pick_too_wide" ? PickOutcome::REPOSITION : PickOutcome::FAILED;
@@ -4355,6 +7011,7 @@ private:
       const bool holding = vla_res == "DONE" && is_physically_holding();
       const std::string grip_txt = gripper_text();
       if (holding) {
+        std::string latched_wc;
         {
           std::lock_guard<std::mutex> lock(state_mutex_);
           int best_votes = 0;
@@ -4367,10 +7024,12 @@ private:
           if (latched_class.empty()) {
             latched_class = latest_detected_class_;
           }
+          latched_wc = latest_gpt_width_class_;
         }
         emit_event(
           "PICK",
           "grasp_confirmed class='" + (latched_class.empty() ? "unknown" : latched_class) +
+          (latched_wc.empty() ? "" : "' width_class='" + latched_wc) +
           "' on try " + std::to_string(attempt + 1) + "/" + std::to_string(max_retries_ + 1) + " by " + backend + ", " +
           grip_txt);
         return PickOutcome::PICKED;
@@ -4385,7 +7044,16 @@ private:
           std::lock_guard<std::mutex> lock(state_mutex_);
           class_votes_.clear();
         }
-        recover_for_retry(attempt + 1, obs_q);
+        if (!recover_for_retry(attempt + 1, obs_q)) {
+          if (!abort_) {
+            abort_ = true;
+            publish_hold();
+            emit_event(
+              "HOLD_STOP",
+              "retry recovery blocked: grip state or low descent unverified -> run stopped, gripper kept closed");
+          }
+          return PickOutcome::ABORT;
+        }
       }
     }
     return abort_ ? PickOutcome::ABORT : PickOutcome::FAILED;
@@ -4631,7 +7299,7 @@ private:
     goal.align_final_yaw = true;
     goal.final_yaw = syaw + yaw_off;
     std::string outcome;
-    const bool pre_pi = carrying_ && last_deliver_tag_ > 0 && !read_bin(last_deliver_tag_);
+    const bool pre_pi = carrying_ && last_deliver_tag_ > 0;
     struct PiGuard {MissionNode * m; bool on; ~PiGuard() {if (on) {m->set_pi_tags(false);}}} pg{this, pre_pi};
     if (pre_pi) {set_pi_tags(true);}
     const bool ok = call_approach(goal, label + "_finish", outcome);
@@ -4679,60 +7347,447 @@ private:
     return pts;
   }
 
+  // current /scan points in base_link (empty when stale / no TF)
+  std::vector<std::array<double, 2>> scan_points_base()
+  {
+    std::vector<std::array<double, 2>> pts;
+    sensor_msgs::msg::LaserScan::ConstSharedPtr scan;
+    std::chrono::steady_clock::time_point rx;
+    {
+      std::lock_guard<std::mutex> lock(scan_mutex_);
+      scan = scan_;
+      rx = scan_rx_;
+    }
+    if (!scan_fresh_unlocked(scan, rx)) {return pts;}
+    geometry_msgs::msg::TransformStamped tf;
+    try {
+      tf = tf_buffer_->lookupTransform("base_link", scan->header.frame_id, tf2::TimePointZero);
+    } catch (const tf2::TransformException &) {
+      return pts;
+    }
+    const double tx = tf.transform.translation.x, ty = tf.transform.translation.y, tyaw = yaw_of(tf.transform.rotation);
+    pts.reserve(scan->ranges.size());
+    for (size_t k = 0; k < scan->ranges.size(); ++k) {
+      const double r = scan->ranges[k];
+      if (!std::isfinite(r) || r < scan->range_min || r > scan->range_max) {continue;}
+      const double a = tyaw + scan->angle_min + k * scan->angle_increment;
+      pts.push_back({tx + r * std::cos(a), ty + r * std::sin(a)});
+    }
+    return pts;
+  }
+
+  bool is_static_arena_wall_map(double wx, double wy)
+  {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    if (!map_) {return false;}
+    const auto & info = map_->info;
+    const double res = info.resolution;
+    const double mox = info.origin.position.x, moy = info.origin.position.y;
+    const double myaw = yaw_of(info.origin.orientation), cm = std::cos(myaw), sm = std::sin(myaw);
+    const int w = static_cast<int>(info.width), h = static_cast<int>(info.height);
+    const double gx = cm * (wx - mox) + sm * (wy - moy);
+    const double gy = -sm * (wx - mox) + cm * (wy - moy);
+    const int ci0 = static_cast<int>(std::floor(gx / res)), cj0 = static_cast<int>(std::floor(gy / res));
+    const int r_cells = std::max(1, static_cast<int>(std::ceil(0.055 / res)));
+    for (int dj = -r_cells; dj <= r_cells; ++dj) {
+      for (int di = -r_cells; di <= r_cells; ++di) {
+        const int ci = ci0 + di, cj = cj0 + dj;
+        if (ci >= 0 && cj >= 0 && ci < w && cj < h &&
+          std::hypot(di * res, dj * res) <= 0.055 &&
+          map_->data[static_cast<size_t>(cj) * w + ci] >= 65)
+        {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  struct ProtrudingWallSeg
+  {
+    double v_med{0.0};
+    double v_min{0.0}, v_max{0.0};
+    double u_min{0.0}, u_max{0.0};
+    int n{0};
+  };
+
+  static std::vector<ProtrudingWallSeg> extract_protruding_wall_segments(
+    const std::vector<std::pair<double, double>> & vu_pts)
+  {
+    std::vector<ProtrudingWallSeg> segs;
+    if (vu_pts.size() < 4) {return segs;}
+    auto sorted = vu_pts;
+    std::sort(sorted.begin(), sorted.end());
+    size_t i = 0;
+    while (i < sorted.size()) {
+      size_t j = i + 1;
+      while (j < sorted.size() && sorted[j].first - sorted[j - 1].first <= 0.032) {
+        ++j;
+      }
+      const int cnt = static_cast<int>(j - i);
+      if (cnt >= 4) {
+        double u_lo = 1e9, u_hi = -1e9;
+        std::vector<double> vs;
+        vs.reserve(j - i);
+        for (size_t k = i; k < j; ++k) {
+          vs.push_back(sorted[k].first);
+          u_lo = std::min(u_lo, sorted[k].second);
+          u_hi = std::max(u_hi, sorted[k].second);
+        }
+        const double v_lo = vs.front(), v_hi = vs.back();
+        const double v_med = vs[vs.size() / 2];
+        // A physical bin side wall is thin laterally (<= 55 mm spread) and protrudes >= 45 mm along u
+        if ((v_hi - v_lo) <= 0.055 && (u_hi - u_lo) >= 0.045) {
+          segs.push_back({v_med, v_lo, v_hi, u_lo, u_hi, cnt});
+        }
+      }
+      i = j;
+    }
+    return segs;
+  }
+
+  // Structural anti-gap check on adjacent wall pair (segs[i], segs[i+1]):
+  //   - End slot 0 (South): no protruding bin side wall may exist 140..340 mm South of segs[i] (only the static South
+  //     arena wall lies South of slot 0; an outer bin wall there proves (i, i+1) is the inter-bin gap 0-1!).
+  //   - End slot 2 (North): no protruding bin side wall may exist 140..340 mm North of segs[i+1].
+  //   - Middle slot 1: when all 6 protruding walls of the 3 bins are visible, only the middle pair (i == 2) can be
+  //     slot 1 (0=bin0, 1=gap01, 2=bin1, 3=gap12, 4=bin2); when fewer than 6 walls are visible, do NOT reject by
+  //     adjacent interval width (which would falsely reject the real middle bin when gaps are ~245 mm!), and instead
+  //     require independent AprilTag-inside-U containment (`localize_bin_ubox_in_base`).
+  static bool passes_outer_wall_antigap_gate(
+    const std::vector<ProtrudingWallSeg> & segs, size_t i, int slot_idx, bool require_tagless_certainty = false)
+  {
+    if (i + 1 >= segs.size()) {return false;}
+    const double v_lo = segs[i].v_med;
+    const double v_hi = segs[i + 1].v_med;
+    if (slot_idx == 0) {
+      for (size_t k = 0; k < i; ++k) {
+        const double dv = v_lo - segs[k].v_med;
+        if (dv >= 0.140 && dv <= 0.340) {return false;}
+      }
+      return true;
+    }
+    if (slot_idx == 2) {
+      for (size_t k = i + 2; k < segs.size(); ++k) {
+        const double dv = segs[k].v_med - v_hi;
+        if (dv >= 0.140 && dv <= 0.340) {return false;}
+      }
+      return true;
+    }
+    if (slot_idx == 1) {
+      if (segs.size() == 6) {return i == 2;}
+      return !require_tagless_certainty;
+    }
+    return !require_tagless_certainty;
+  }
+
+  struct DockUBoxFix
+  {
+    bool valid{false};
+    double bx_center{0.0}, by_center{0.0};
+    double u_hat_x{1.0}, u_hat_y{0.0};
+    double back_mx{0.0}, back_my{0.0}, myaw{0.0};
+    double width_m{0.0};
+    int n_lo{0}, n_hi{0};
+    double tag_margin_mm{0.0};
+    std::string tag_src;
+    nlohmann::json raw;
+  };
+
+  // Fail-closed dock/entry-local bin U-box localization directly in `base_link` from live `/scan`, gated by AprilTag
+  // containment (`v_lo + 22 mm <= v_tag <= v_hi - 22 mm`, no competing tag ID inside) AND structural outer-wall
+  // anti-gap checks so an inter-bin gap (even 245 mm wide!) can NEVER be mistaken for a bin.
+  DockUBoxFix localize_bin_ubox_in_base(
+    int desired_tag, int slot_idx, double seed_tx, double seed_ty, double seed_tyaw)
+  {
+    DockUBoxFix out;
+    out.raw = {{"desired_tag", desired_tag}, {"slot", slot_idx}, {"status", "unavailable_scan_or_tf"}};
+    const auto pts_b = scan_points_base();
+    double rx = 0.0, ry = 0.0, ryaw = 0.0;
+    if (pts_b.size() < 20 || !map_pose(rx, ry, ryaw)) {return out;}
+
+    double cur_ox = 0.0, cur_oy = 0.0, cur_oyaw = 0.0;
+    const bool have_cur_odom = odom_pose(cur_ox, cur_oy, cur_oyaw);
+    uint64_t cur_gen_desired = 0;
+    {
+      std::lock_guard<std::mutex> lk(bin_mutex_);
+      const auto git = bin_forget_gen_.find(desired_tag);
+      cur_gen_desired = (git != bin_forget_gen_.end()) ? git->second : 0;
+    }
+
+    const double cr = std::cos(ryaw), sr = std::sin(ryaw);
+    const double tyaw_b = std::remainder(seed_tyaw - ryaw, 2.0 * M_PI);
+    const double ux = std::cos(tyaw_b), uy = std::sin(tyaw_b);   // inward into bin (base_link)
+    const double vx = -uy, vy = ux;                               // along East wall, South -> North (base_link)
+
+    const double dmx_s = seed_tx - rx, dmy_s = seed_ty - ry;
+    const double seed_bx = cr * dmx_s + sr * dmy_s;
+    const double seed_by = -sr * dmx_s + cr * dmy_s;
+    const double u_seed = seed_bx * ux + seed_by * uy;
+    const double v_seed = seed_bx * vx + seed_by * vy;
+
+    std::vector<double> wall_us;
+    wall_us.reserve(64);
+    for (const auto & p : pts_b) {
+      const double u = p[0] * ux + p[1] * uy;
+      const double v = p[0] * vx + p[1] * vy;
+      if (std::abs(v - v_seed) <= 0.65 && std::abs(u - u_seed) <= 0.11) {
+        wall_us.push_back(u);
+      }
+    }
+    double u_wall = u_seed;
+    if (wall_us.size() >= 6) {
+      std::sort(wall_us.begin(), wall_us.end());
+      u_wall = wall_us[(wall_us.size() * 3) / 4];
+    }
+
+    std::vector<std::pair<double, double>> vu_side;
+    std::vector<std::pair<double, double>> vu_back;
+    for (const auto & p : pts_b) {
+      const double u = p[0] * ux + p[1] * uy;
+      const double v = p[0] * vx + p[1] * vy;
+      if (std::abs(v - v_seed) > 0.78 || u < u_wall - 0.25 || u > u_wall + 0.09) {continue;}
+      const double pmx = rx + cr * p[0] - sr * p[1];
+      const double pmy = ry + sr * p[0] + cr * p[1];
+      if (u >= u_wall - 0.240 && u <= u_wall - 0.045 && !is_static_arena_wall_map(pmx, pmy)) {
+        vu_side.emplace_back(v, u);
+      }
+      if (u >= u_wall - 0.065 && u <= u_wall + 0.075) {
+        vu_back.emplace_back(v, u);
+      }
+    }
+    const auto segs = extract_protruding_wall_segments(vu_side);
+
+    // Resolve pure visual tag lateral coordinate `v_tag` in CURRENT base_link:
+    //   1) Recent Pi-camera observation transformed via `odom` from capture pose to current `base_link` (compensates
+    //      any intervening turn or forward trim!),
+    //   2) Else pure visual `visually_read_bin(tid)` (NEVER `bin_ubox_poses_`, so U-box never validates itself!).
+    auto resolve_tag_v = [&](int tid, double & v_out, std::string & src_out) -> bool {
+        uint64_t want_gen = 0;
+        {
+          std::lock_guard<std::mutex> blk(bin_mutex_);
+          const auto git = bin_forget_gen_.find(tid);
+          want_gen = (git != bin_forget_gen_.end()) ? git->second : 0;
+        }
+        {
+          std::lock_guard<std::mutex> lk(pi_tag_mutex_);
+          const auto it = latest_pi_tags_.find(tid);
+          if (it != latest_pi_tags_.end() && (want_gen == 0 || it->second.gen == want_gen)) {
+            const double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - it->second.rx).count();
+            if (age <= 1.2) {
+              double tbx = it->second.pos_base[0];
+              double tby = it->second.pos_base[1];
+              if (it->second.have_odom && have_cur_odom) {
+                const double dxo = it->second.pos_odom[0] - cur_ox;
+                const double dyo = it->second.pos_odom[1] - cur_oy;
+                tbx = std::cos(cur_oyaw) * dxo + std::sin(cur_oyaw) * dyo;
+                tby = -std::sin(cur_oyaw) * dxo + std::cos(cur_oyaw) * dyo;
+              } else if (!is_base_settled(age + 0.10)) {
+                tbx = 1e9;   // robot moved since capture without odom transform -> do not reuse stale base coords!
+              }
+              if (std::hypot(tbx, tby) <= 0.90) {
+                v_out = tbx * vx + tby * vy;
+                src_out = "live_pi_odom_comp";
+                return true;
+              }
+            }
+          }
+        }
+        if (const auto kb = visually_read_bin(tid)) {
+          const double dxm = kb->x - rx, dym = kb->y - ry;
+          const double kbx = cr * dxm + sr * dym;
+          const double kby = -sr * dxm + cr * dym;
+          v_out = kbx * vx + kby * vy;
+          src_out = (kb->src == BinSource::CLOSE_READ) ? "settled_close_tag" : "far_ray_tag";
+          return true;
+        }
+        return false;
+      };
+    (void)cur_gen_desired;
+
+    double v_tag = 0.0;
+    std::string tag_src;
+    const bool have_desired_tag = resolve_tag_v(desired_tag, v_tag, tag_src);
+
+    nlohmann::json seg_json = nlohmann::json::array();
+    for (const auto & sg : segs) {
+      seg_json.push_back({
+        {"v_mm", std::round(sg.v_med * 1000.0)},
+        {"u_min_mm", std::round(sg.u_min * 1000.0)},
+        {"u_max_mm", std::round(sg.u_max * 1000.0)},
+        {"u_span_mm", std::round((sg.u_max - sg.u_min) * 1000.0)},
+        {"n", sg.n}});
+    }
+    nlohmann::json cand_json = nlohmann::json::array();
+    std::vector<size_t> winners;
+    bool saw_competing_tag_on_target_u = false;
+    for (size_t i = 0; i + 1 < segs.size(); ++i) {
+      const double v_lo = segs[i].v_med;
+      const double v_hi = segs[i + 1].v_med;
+      const double width = v_hi - v_lo;
+      const double u_ov = std::min(segs[i].u_max, segs[i + 1].u_max) - std::max(segs[i].u_min, segs[i + 1].u_min);
+      const bool width_ok = (width >= 0.220 && width <= 0.264);
+      const bool ov_ok = (u_ov >= 0.040);
+      const bool outer_ok = passes_outer_wall_antigap_gate(segs, i, slot_idx, false);
+      const bool tag_in = have_desired_tag && (v_tag >= v_lo + 0.022) && (v_tag <= v_hi - 0.022);
+      bool other_tag_in = false;
+      int competing_tid = -1;
+      for (int other : {tag_can_, tag_pet_, tag_paper_}) {
+        if (other == desired_tag) {continue;}
+        double vo = 0.0;
+        std::string osrc;
+        if (resolve_tag_v(other, vo, osrc) && vo >= v_lo && vo <= v_hi) {
+          other_tag_in = true;
+          competing_tid = other;
+          break;
+        }
+      }
+      if (width_ok && ov_ok && outer_ok && std::abs(0.5 * (v_lo + v_hi) - v_seed) <= 0.14 && other_tag_in && !tag_in) {
+        saw_competing_tag_on_target_u = true;
+      }
+      const bool pass = width_ok && ov_ok && outer_ok && tag_in && !other_tag_in;
+      cand_json.push_back({
+        {"v_lo_mm", std::round(v_lo * 1000.0)},
+        {"v_hi_mm", std::round(v_hi * 1000.0)},
+        {"w_mm", std::round(width * 1000.0)},
+        {"u_ov_mm", std::round(u_ov * 1000.0)},
+        {"ov_ok", ov_ok},
+        {"outer_ok", outer_ok},
+        {"tag_in", tag_in},
+        {"other_in", other_tag_in},
+        {"competing_tag", competing_tid},
+        {"pass", pass}});
+      if (pass) {winners.push_back(i);}
+    }
+
+    out.raw = {
+      {"desired_tag", desired_tag},
+      {"slot", slot_idx},
+      {"have_tag", have_desired_tag},
+      {"tag_src", tag_src},
+      {"tag_v_mm", have_desired_tag ? std::round(v_tag * 1000.0) : 0.0},
+      {"segments", seg_json},
+      {"candidates", cand_json}};
+
+    if (winners.size() != 1) {
+      out.raw["status"] = !winners.empty() ? "ambiguous_multiple_ubox" :
+        (saw_competing_tag_on_target_u ? "contradicted_other_tag" : "no_passing_ubox");
+      return out;
+    }
+
+    const size_t wi = winners[0];
+    const double v_lo = segs[wi].v_med;
+    const double v_hi = segs[wi + 1].v_med;
+    const double v_mid = 0.5 * (v_lo + v_hi);
+    std::vector<double> inner_back_u;
+    for (const auto & [vb, ub] : vu_back) {
+      if (vb >= v_lo + 0.035 && vb <= v_hi - 0.035) {
+        inner_back_u.push_back(ub);
+      }
+    }
+    double u_back = std::clamp(std::max(segs[wi].u_max, segs[wi + 1].u_max) + 0.014, u_wall - 0.045, u_wall + 0.035);
+    if (inner_back_u.size() >= 3) {
+      std::sort(inner_back_u.begin(), inner_back_u.end());
+      u_back = inner_back_u[inner_back_u.size() / 2];
+    }
+    const double u_center = u_back - bin_center_from_tag_m_;
+    const double back_bx = u_back * ux + v_mid * vx;
+    const double back_by = u_back * uy + v_mid * vy;
+
+    out.valid = true;
+    out.bx_center = u_center * ux + v_mid * vx;
+    out.by_center = u_center * uy + v_mid * vy;
+    out.u_hat_x = ux;
+    out.u_hat_y = uy;
+    out.back_mx = rx + cr * back_bx - sr * back_by;
+    out.back_my = ry + sr * back_bx + cr * back_by;
+    out.myaw = seed_tyaw;
+    out.width_m = v_hi - v_lo;
+    out.n_lo = segs[wi].n;
+    out.n_hi = segs[wi + 1].n;
+    out.tag_margin_mm = std::min(v_tag - v_lo, v_hi - v_tag) * 1000.0;
+    out.tag_src = tag_src;
+    out.raw["status"] = "accepted";
+    out.raw["chosen_v_mid_mm"] = std::round(v_mid * 1000.0);
+    out.raw["tag_minus_ubox_mm"] = std::round((v_tag - v_mid) * 1000.0);
+    out.raw["center_base_mm"] = {std::round(out.bx_center * 1000.0), std::round(out.by_center * 1000.0)};
+    return out;
+  }
+
   // Refine nominal east-zone bin slot centres from live 142 mm LiDAR U-box side-wall pairs when clearly visible.
-  // Each bin is 246 mm wide (side walls ~0.243 m apart) x 196 mm deep; only updates a slot when both 160 mm side walls
-  // have >= 5 protruding rays within 160 mm of the nominal slot, keeping sim/occluded views untouched.
+  // Uses proper protruding wall-segment clustering (`220..264 mm` width) + outer-wall anti-gap gating so adjacent
+  // inter-bin gaps (`271 mm` or sandwiched `245 mm` gaps) are NEVER mistaken for a bin slot.
   void refine_bin_slots_from_scan()
   {
     const auto pts = scan_points_map();
-    if (pts.size() < 20 || bin_slots_flat_.size() < 9) {return;}
+    if (pts.size() < 20 || bin_slots_nominal_flat_.size() < 9) {return;}
     for (size_t k = 0; k < 3; ++k) {
-      if (slot_known(tag_can_) == static_cast<int>(k) ||
-        slot_known(tag_pet_) == static_cast<int>(k) ||
-        slot_known(tag_paper_) == static_cast<int>(k))
-      {
-        continue;
-      }
       const double nx = bin_slots_nominal_flat_[3 * k];
       const double ny = bin_slots_nominal_flat_[3 * k + 1];
       const double nyaw = bin_slots_nominal_flat_[3 * k + 2];
       const double c = std::cos(nyaw), s = std::sin(nyaw);
-      // Side walls extend u in [-0.22, -0.03] in front of the back wall; bin half-width is ~0.123 m.
-      std::vector<double> vs;
-      double u_max = -1e9;
+      std::vector<std::pair<double, double>> vu_side;
+      std::vector<std::pair<double, double>> vu_back;
       for (const auto & p : pts) {
         const double u = (p[0] - nx) * c + (p[1] - ny) * s;
         const double v = -(p[0] - nx) * s + (p[1] - ny) * c;
-        if (u >= -0.24 && u <= 0.10 && std::abs(v) <= 0.24) {
-          if (u >= -0.23 && u <= -0.04) {vs.push_back(v);}
-          if (std::abs(v) <= 0.10) {u_max = std::max(u_max, u);}
+        if (u >= -0.26 && u <= 0.10 && std::abs(v) <= 0.72) {
+          if (u >= -0.25 && u <= -0.050 && !is_static_arena_wall_map(p[0], p[1])) {
+            vu_side.emplace_back(v, u);
+          }
+          if (u >= -0.08 && u <= 0.10) {
+            vu_back.emplace_back(v, u);
+          }
         }
       }
-      if (vs.size() < 10) {continue;}
-      std::sort(vs.begin(), vs.end());
-      // Look for two distinct side-wall bands ~240 mm apart
-      const double v_lo = vs[2], v_hi = vs[vs.size() - 3];
-      const double width = v_hi - v_lo;
-      if (width < 0.205 || width > 0.285) {continue;}
-      int n_lo = 0, n_hi = 0;
-      for (double v : vs) {
-        if (std::abs(v - v_lo) < 0.035) {++n_lo;}
-        if (std::abs(v - v_hi) < 0.035) {++n_hi;}
+      const auto segs = extract_protruding_wall_segments(vu_side);
+      int best_i = -1;
+      double best_abs_v = 1e9;
+      for (size_t i = 0; i + 1 < segs.size(); ++i) {
+        const double width = segs[i + 1].v_med - segs[i].v_med;
+        const double u_ov = std::min(segs[i].u_max, segs[i + 1].u_max) - std::max(segs[i].u_min, segs[i + 1].u_min);
+        if (width < 0.220 || width > 0.264 || u_ov < 0.040) {continue;}
+        if (!passes_outer_wall_antigap_gate(segs, i, static_cast<int>(k), true)) {continue;}
+        const double dv_mid = 0.5 * (segs[i].v_med + segs[i + 1].v_med);
+        if (std::abs(dv_mid) <= 0.20 && std::abs(dv_mid) < best_abs_v) {
+          best_abs_v = std::abs(dv_mid);
+          best_i = static_cast<int>(i);
+        }
       }
-      if (n_lo < 4 || n_hi < 4) {continue;}
-      const double dv_mid = 0.5 * (v_lo + v_hi);
-      const double du_back = (u_max > -0.08 && u_max < 0.10) ? u_max : 0.0;
-      if (std::hypot(du_back, dv_mid) > 0.15) {continue;}
+      if (best_i < 0) {continue;}
+      const auto & s_lo = segs[static_cast<size_t>(best_i)];
+      const auto & s_hi = segs[static_cast<size_t>(best_i + 1)];
+      const double width = s_hi.v_med - s_lo.v_med;
+      const double dv_mid = 0.5 * (s_lo.v_med + s_hi.v_med);
+      std::vector<double> inner_back;
+      for (const auto & [vb, ub] : vu_back) {
+        if (vb >= s_lo.v_med + 0.035 && vb <= s_hi.v_med - 0.035) {inner_back.push_back(ub);}
+      }
+      double du_back = std::clamp(std::max(s_lo.u_max, s_hi.u_max) + 0.015, -0.05, 0.06);
+      if (inner_back.size() >= 3) {
+        std::sort(inner_back.begin(), inner_back.end());
+        du_back = inner_back[inner_back.size() / 2];
+      }
+      if (std::hypot(du_back, dv_mid) > 0.22) {continue;}
       const double rx = nx + du_back * c - dv_mid * s;
       const double ry = ny + du_back * s + dv_mid * c;
-      if (std::hypot(rx - bin_slots_flat_[3 * k], ry - bin_slots_flat_[3 * k + 1]) > 0.015) {
+      double prev_x = 0.0, prev_y = 0.0;
+      bool changed = false;
+      {
+        std::lock_guard<std::mutex> slk(slot_mutex_);
+        if (slot_lidar_refined_.size() < 3) {slot_lidar_refined_.assign(3, false);}
+        prev_x = bin_slots_flat_[3 * k];
+        prev_y = bin_slots_flat_[3 * k + 1];
+        changed = std::hypot(rx - prev_x, ry - prev_y) > 0.012;
+        bin_slots_flat_[3 * k] = rx;
+        bin_slots_flat_[3 * k + 1] = ry;
+        slot_lidar_refined_[k] = true;
+      }
+      if (changed) {
         char buf[220];
         std::snprintf(buf, sizeof(buf),
           "slot %zu refined by LiDAR U-box (width %.0f mm, %d/%d wall pts): (%.0f, %.0f) -> (%.0f, %.0f) mm",
-          k, width * 1000, n_lo, n_hi, bin_slots_flat_[3 * k] * 1000, bin_slots_flat_[3 * k + 1] * 1000,
-          rx * 1000, ry * 1000);
-        bin_slots_flat_[3 * k] = rx;
-        bin_slots_flat_[3 * k + 1] = ry;
+          k, width * 1000, s_lo.n, s_hi.n, prev_x * 1000, prev_y * 1000, rx * 1000, ry * 1000);
         emit_event("LOC3D", buf);
       }
     }
@@ -4760,33 +7815,59 @@ private:
         std::to_string(static_cast<int>(pocket_ctx_.state)) + "), skipping re-entry");
       return pocket_ctx_.state == PocketState::AT_TURN;
     }
-    const bool side_place = (place_backend_ == "gpt_action") && (!carrying_ || !bin_confirm_inferred_);
-    const double c = std::cos(tyaw), s = std::sin(tyaw), side = pocket_open_side_ >= 0 ? 1.0 : -1.0;
-    const double lx = -s * side, ly = c * side;   // unit vector toward the open side
-    const double cx_bin = tx - bin_center_from_tag_m_ * c;
-    const double cy_bin = ty - bin_center_from_tag_m_ * s;
+    // the VLA too: its bin-place data has no bay and 35% diagonal starts (25-58 deg off head-on, joint1 0.25-0.34 m
+    // from the drop), which is this dock (50 deg, 0.312 m); the head-on bay turn timed out twice (Isaac 20261209-171244,
+    // -172118: 503 mm gap for a 506 mm turn circle)
+    const bool side_place = (place_backend_ == "gpt_action" || place_backend_ == "vla") &&
+      (!carrying_ || !bin_confirm_inferred_);
+    const double side = pocket_open_side_ >= 0 ? 1.0 : -1.0;
+    double c = std::cos(tyaw), s = std::sin(tyaw);
+    double lx = -s * side, ly = c * side;   // unit vector toward the open side
+    double cx_bin = tx - bin_center_from_tag_m_ * c;
+    double cy_bin = ty - bin_center_from_tag_m_ * s;
     // Shallow diagonal mouth dock (-50 deg SE at the pocket mouth, y ~ -30 mm, 26 cm OUTSIDE the deep bay!):
     // reaches diagonally (joint1 ~ +15 deg, r_j1 ~ 0.312 m) over the open NW corner of the pocket bin without ever
     // driving deep between the divider and the bin!
-    const double yaw_in_map = side_place ?
+    double yaw_in_map = side_place ?
       std::remainder(tyaw - side * 0.88, 2.0 * M_PI) :
       std::remainder(tyaw - side * (M_PI / 2.0), 2.0 * M_PI);
-    double ux = tx - pocket_turn_dist_m_ * c, uy = ty - pocket_turn_dist_m_ * s;   // turn point (nominal)
-    double ex = ux + pocket_entry_m_ * lx - pocket_entry_back_m_ * c;
-    double ey = uy + pocket_entry_m_ * ly - pocket_entry_back_m_ * s;
-    if (side_place) {
-      const double drop_x = cx_bin - 0.022 * c + 0.024 * lx;
-      const double drop_y = cy_bin - 0.022 * s + 0.024 * ly;
-      const double ray_mouth = tyaw - side * 0.62;
-      constexpr double kMouthRj1 = 0.312;
-      const double jx_m = drop_x - kMouthRj1 * std::cos(ray_mouth);
-      const double jy_m = drop_y - kMouthRj1 * std::sin(ray_mouth);
-      ux = jx_m - arm_joint1_x_m_ * std::cos(yaw_in_map);
-      uy = jy_m - arm_joint1_x_m_ * std::sin(yaw_in_map);
-      // Open-arena pre-stop 24 cm straight back along yaw_in_map (~(1.20, +0.16), 48 cm clear of middle-floor trash!)
-      ex = ux - 0.24 * std::cos(yaw_in_map);
-      ey = uy - 0.24 * std::sin(yaw_in_map);
-    }
+    double ux = 0.0, uy = 0.0, ex = 0.0, ey = 0.0;
+    auto recompute_pocket_dock = [&](bool update_entry) {
+        c = std::cos(tyaw);
+        s = std::sin(tyaw);
+        lx = -s * side;
+        ly = c * side;
+        cx_bin = tx - bin_center_from_tag_m_ * c;
+        cy_bin = ty - bin_center_from_tag_m_ * s;
+        yaw_in_map = side_place ?
+          std::remainder(tyaw - side * 0.88, 2.0 * M_PI) :
+          std::remainder(tyaw - side * (M_PI / 2.0), 2.0 * M_PI);
+        ux = tx - pocket_turn_dist_m_ * c;
+        uy = ty - pocket_turn_dist_m_ * s;
+        if (side_place) {
+          const double drop_x = cx_bin - 0.022 * c + 0.024 * lx;
+          const double drop_y = cy_bin - 0.022 * s + 0.024 * ly;
+          const double ray_mouth = tyaw - side * 0.62;
+          constexpr double kMouthRj1 = 0.312;
+          const double jx_m = drop_x - kMouthRj1 * std::cos(ray_mouth);
+          const double jy_m = drop_y - kMouthRj1 * std::sin(ray_mouth);
+          ux = jx_m - arm_joint1_x_m_ * std::cos(yaw_in_map);
+          uy = jy_m - arm_joint1_x_m_ * std::sin(yaw_in_map);
+          if (update_entry) {
+            ex = ux - 0.24 * std::cos(yaw_in_map);
+            ey = uy - 0.24 * std::sin(yaw_in_map);
+          }
+        } else if (update_entry) {
+          ex = ux + pocket_entry_m_ * lx - pocket_entry_back_m_ * c;
+          ey = uy + pocket_entry_m_ * ly - pocket_entry_back_m_ * s;
+        }
+      };
+    recompute_pocket_dock(true);
+    // Keep Front Pi Camera AprilTag reader active throughout pocket entry (even if `read_bin` already has earlier
+    // transit reads!) so fresh stationary close-range sightings replace any pre-convergence samples.
+    const bool pre_pi = carrying_ && last_deliver_tag_ > 0;
+    struct PiGuard {MissionNode * m; bool on; ~PiGuard() {if (on) {m->set_pi_tags(false);}}} pg{this, pre_pi};
+    if (pre_pi) {set_pi_tags(true);}
     double rx_start = ex - 0.5, ry_start = ey, ryaw_start = 0.0;
     const bool have_start = map_pose(rx_start, ry_start, ryaw_start);
     // Arrive at the open-floor pocket entry along the NATURAL straight travel heading (zero 90-deg MPPI hook loop or
@@ -4837,13 +7918,80 @@ private:
     // the corridor check runs before run_nav_leg's escape back-out: real 2026-12-08 stalled on the corridor at
     // (1244, 477) mm, backed 222 mm out and drove back in
     const auto on_entry = [&]() {return near_look(entry, entry_label) || on_entry_corridor();};
-    if (!run_nav_leg(entry, entry_label, -1, nullptr, on_entry) && !on_entry() && !direct_in()) {
+    // Nav2 only to open floor on the entry axis behind the entry, then straight in with the approach controller: the
+    // bay mouth leaves ~8 cm a side, RPP stopped there on "collision ahead" (Isaac 20261209-143512 / -144324: 2x
+    // Controller patience, item set down) and MPPI arced into the divider. In run 20261209-121929 the same straight
+    // finish worked as the fallback.
+    bool at_entry = false;
+    if (pocket_stage_m_ > 0.0) {
+      const double ax = ux - ex, ay = uy - ey, al = std::max(1e-3, std::hypot(ax, ay));
+      const double dyaw = std::atan2(ay, ax);
+      for (double k = pocket_stage_m_; k <= pocket_stage_m_ + 0.25 + 1e-6 && !at_entry && !abort_; k += 0.05) {
+        const double px = ex - k * ax / al, py = ey - k * ay / al;
+        // the stage is a Nav2 goal facing the bay already (the lattice plans the turn where the body fits): only the
+        // body there and the straight line in must be clear. The 360 deg rotation circle refused every stage beside
+        // the bins (Isaac 20261209-145714: no stage, old Nav2-to-entry way, failed)
+        if (footprint_lethal_hit(px, py, dyaw, 0.02) || !straight_path_clear(px, py, ex, ey, 0.02)) {continue;}
+        char sbuf[200];
+        std::snprintf(sbuf, sizeof(sbuf), "%s: Nav2 to the entry stage (%.0f, %.0f) mm %.0f deg, %.0f mm before the "
+          "entry, then straight in", entry_label.c_str(), px * 1000, py * 1000, dyaw * 180 / M_PI, k * 1000);
+        emit_event("NAV", sbuf);
+        if (!run_nav_leg({px, py, dyaw}, entry_label + "_stage", -1, nullptr, {}, {}, true)) {break;}
+        double rx = 0, ry = 0, ryaw = 0;
+        if (!map_pose(rx, ry, ryaw)) {break;}
+        const double turn = std::remainder(dyaw - ryaw, 2.0 * M_PI);
+        if (std::abs(turn) > 0.12 && !checked_turn(turn)) {break;}
+        approach_straight_map({ex, ey, dyaw}, entry_label + "_straight");
+        // corridor first: `entry` faces the way the robot came from the pick spot, not into the bay, and near_look
+        // spun 104 deg off the corridor and back again (Isaac 20261209-172118)
+        at_entry = on_entry_corridor() || near_look({ex, ey, dyaw}, entry_label);
+        break;
+      }
+    }
+    if (!at_entry && !run_nav_leg(entry, entry_label, -1, nullptr, on_entry) && !on_entry() && !direct_in()) {
       return false;
     }
     // Direction A: Primary bin pose comes from Camera AprilTag `(tx, ty, tyaw)`, and the central divider is a fixed
-    // wall already in `/map`. LiDAR checks for an actually narrowed bay (< pocket_min_gap_m) or an unexpected obstacle
-    // inside the turn envelope, without rejecting valid AprilTag entries when the divider has < 5 grazing LiDAR rays.
+    // wall already in `/map`. Refresh live Pi-camera AprilTag + LiDAR U-box right here at the pocket entry (~55 cm from
+    // the bin, unobstructed view past the central divider) so a moved South bin updates `(ux, uy)` before gliding in!
     sleep_ros(0.5);
+    refine_bin_slots_from_scan();
+    if (carrying_ && last_deliver_tag_ > 0) {
+      const auto entry_fix = localize_bin_ubox_in_base(last_deliver_tag_, slot_idx, tx, ty, tyaw);
+      if (entry_fix.valid) {
+        const double old_tx = tx, old_ty = ty;
+        set_bin_dock_ubox_pose(last_deliver_tag_, entry_fix.back_mx, entry_fix.back_my, entry_fix.myaw);
+        tx = entry_fix.back_mx;
+        ty = entry_fix.back_my;
+        tyaw = entry_fix.myaw;
+        recompute_pocket_dock(false);
+        std::ostringstream oss;
+        oss << label << ": pocket bin " << last_deliver_tag_ << " tag-gated U-box at entry ("
+            << std::lround(old_tx * 1000) << ", " << std::lround(old_ty * 1000) << ") -> ("
+            << std::lround(tx * 1000) << ", " << std::lround(ty * 1000) << ") mm (w="
+            << std::lround(entry_fix.width_m * 1000) << " mm, pts=" << entry_fix.n_lo << "/" << entry_fix.n_hi
+            << ") -> mouth dock (" << std::lround(ux * 1000) << ", " << std::lround(uy * 1000)
+            << ") mm | dock_fix=" << entry_fix.raw.dump();
+        emit_event("LOC3D", oss.str());
+      } else if (const auto fresh_bin = known_bin(last_deliver_tag_);
+        fresh_bin && (slot_idx < 0 || slot_of(fresh_bin->x, fresh_bin->y) == slot_idx) &&
+        (std::hypot(fresh_bin->x - tx, fresh_bin->y - ty) > 0.012 ||
+         std::abs(std::remainder(fresh_bin->yaw - tyaw, 2.0 * M_PI)) > 0.05))
+      {
+        const double old_tx = tx, old_ty = ty;
+        tx = fresh_bin->x;
+        ty = fresh_bin->y;
+        tyaw = fresh_bin->yaw;
+        recompute_pocket_dock(false);
+        char rbuf[240];
+        std::snprintf(
+          rbuf, sizeof(rbuf),
+          "%s: pocket bin %d pose updated at entry (%.0f, %.0f) -> (%.0f, %.0f) mm (n=%d) -> mouth dock (%.0f, %.0f) mm",
+          label.c_str(), last_deliver_tag_, old_tx * 1000, old_ty * 1000, tx * 1000, ty * 1000, fresh_bin->n,
+          ux * 1000, uy * 1000);
+        emit_event("LOC3D", rbuf);
+      }
+    }
     double div_map = -0.255;   // fallback static divider offset from nominal turn point
     {
       std::lock_guard<std::mutex> lock(map_mutex_);
@@ -4871,12 +8019,73 @@ private:
         if (found_map_div) {div_map = best_u;}
       }
     }
+    // Side-arm mouth dock: LiDAR clearance of the body at the dock, for the planned yaw and for the heading the straight
+    // drive in will actually end with (bearing from here). The dock is computed from the tag, and a far tag read 30 mm
+    // off put the front-left corner on the bin's corner: stuck 8 mm short, approach timeout, place cancelled (Isaac
+    // 20261209-191143, dock (1354, -38) vs (1354, -8) in runs -175725 / -182227). Offline on that scan: 0 mm at the
+    // dock, 21 mm after 40 mm back alone, >= 25 mm with ~30 mm back + ~30 mm away from the bin. So search back (along
+    // -dock yaw) x away (to the open side) in 5 mm steps for the smallest shift with bin_side_dock_clear_m.
+    const auto scan_pts = scan_points_map();
+    double rx_entry = ex, ry_entry = ey, ryaw_entry = 0.0;
+    const bool have_entry_map = map_pose(rx_entry, ry_entry, ryaw_entry);
+    if (!dry_run_ && (!have_entry_map || scan_pts.empty())) {
+      emit_event("FAIL", label + ": missing live map pose or /scan at pocket entry -> refusing blind entry");
+      return false;
+    }
+    if (side_place && !scan_pts.empty()) {
+      const double rx = rx_entry, ry = ry_entry;
+      auto clearance = [&](double px, double py, double yaw) {
+          const double cyw = std::cos(yaw), syw = std::sin(yaw);
+          double best = 1e9;
+          for (const auto & q : scan_pts) {
+            const double xb = cyw * (q[0] - px) + syw * (q[1] - py), yb = -syw * (q[0] - px) + cyw * (q[1] - py);
+            const double ddx = std::max({footprint_[0] - xb, 0.0, xb - footprint_[1]});
+            const double ddy = std::max({footprint_[2] - yb, 0.0, yb - footprint_[3]});
+            best = std::min(best, std::hypot(ddx, ddy));
+          }
+          return best;
+        };
+      auto dock_clear = [&](double px, double py) {
+          const double drive_yaw = std::hypot(px - rx, py - ry) > 0.05 ? std::atan2(py - ry, px - rx) : yaw_in_map;
+          return std::min(clearance(px, py, yaw_in_map), clearance(px, py, drive_yaw));
+        };
+      const double cyd = std::cos(yaw_in_map), syd = std::sin(yaw_in_map);
+      const double awx = -syd * side, awy = cyd * side;   // away from the bin (the dock yaw turns toward it by 0.88 rad)
+      const double c0 = dock_clear(ux, uy);
+      double best_cl = c0, best_back = 0.0, best_away = 0.0, best_shift = 0.0;
+      bool found = c0 >= side_dock_clear_m_;
+      for (double back = 0.0; !found || back <= best_shift; back += 0.005) {
+        if (back > side_dock_retreat_max_m_ + 1e-9) {break;}
+        for (double away = -0.02; away <= side_dock_away_max_m_ + 1e-9; away += 0.005) {
+          const double shift = std::hypot(back, away);
+          if (found && shift >= best_shift) {continue;}
+          const double cl = dock_clear(ux - back * cyd + away * awx, uy - back * syd + away * awy);
+          if (cl >= side_dock_clear_m_) {
+            found = true; best_cl = cl; best_back = back; best_away = away; best_shift = shift;
+          } else if (!found && cl > best_cl) {
+            best_cl = cl; best_back = back; best_away = away; best_shift = 1e9;
+          }
+        }
+      }
+      char cbuf[240];
+      std::snprintf(cbuf, sizeof(cbuf), "%s: mouth dock LiDAR clearance %.0f mm -> %s: back %.0f mm, away %+.0f mm "
+        "(clearance %.0f mm, want %.0f, refuse < %.0f)", label.c_str(), c0 * 1000, found ? "ok" : "best", best_back * 1000,
+        best_away * 1000, best_cl * 1000, side_dock_clear_m_ * 1000, side_dock_min_clear_m_ * 1000);
+      emit_event("NAV", cbuf);
+      if (best_cl < side_dock_min_clear_m_) {
+        pocket_geometry_refused_ = true;
+        emit_event("FAIL", label + ": mouth dock too close to the bin / divider on LiDAR, not entering");
+        return false;
+      }
+      ux += -best_back * cyd + best_away * awx;
+      uy += -best_back * syd + best_away * awy;
+    }
     double div = -1e9;
     int nd = 0;
     int corridor_obs = 0;
     std::vector<double> bin_side_u;
     const double cy_in = std::cos(yaw_in_map), sy_in = std::sin(yaw_in_map);
-    for (const auto & p : scan_points_map()) {
+    for (const auto & p : scan_pts) {
       const double u = (p[0] - ux) * c + (p[1] - uy) * s;
       const double v = (p[0] - ux) * (-s) * side + (p[1] - uy) * c * side;
       if (v >= -0.28 && v <= 0.15 && u > -0.42 && u < -0.12) {
@@ -4942,23 +8151,36 @@ private:
         label.c_str(), div_ref * 1000, div_src, nd, nb);
       emit_event("NAV", buf);
     }
+    if (!dry_run_ && have_entry_map) {
+      const double seg_d = std::hypot(ux - rx_entry, uy - ry_entry);
+      const double seg_bear = seg_d > 0.03 ?
+        std::remainder(std::atan2(uy - ry_entry, ux - rx_entry) - ryaw_entry, 2.0 * M_PI) : 0.0;
+      const bool seg_turn_ok = std::abs(seg_bear) <= 0.44 ||
+        sweep_clear(rx_entry, ry_entry, ryaw_entry, seg_bear, sweep_pad_m_);
+      if (!seg_turn_ok || !straight_path_clear(rx_entry, ry_entry, ux, uy, 0.01)) {
+        pocket_geometry_refused_ = true;
+        emit_event("FAIL", label + ": final pocket segment to updated dock blocked on costmap/turn sweep -> not entering");
+        return false;
+      }
+    }
     double ox, oy, yaw_off;
     if (!map_to_odom(ux, uy, ox, oy, yaw_off)) {return false;}
-    double open_eox = 0.0, open_eoy = 0.0, open_eyoff = 0.0;
-    const bool have_open_entry = map_to_odom(ex, ey, open_eox, open_eoy, open_eyoff);
     double entry_ox = 0.0, entry_oy = 0.0, entry_oyaw = 0.0;
     if (!odom_pose(entry_ox, entry_oy, entry_oyaw)) {return false;}
     const double target_yaw_map = side_place ? yaw_in_map : tyaw;
+    const double inbound_oyaw = (std::hypot(ox - entry_ox, oy - entry_oy) > 0.04) ?
+      std::atan2(oy - entry_oy, ox - entry_ox) : (side_place ? (yaw_in_map + yaw_off) : entry_oyaw);
 
-    // Transition to ENTERING *before* commanding forward motion so partial entry on timeout/cancel still backs out safely.
+    // Transition to ENTERING *before* commanding forward motion so partial entry on timeout/cancel still backs out safely
+    // along the ACTUAL verified odom inbound line (`entry_ox, entry_oy -> ox, oy`).
     pocket_ctx_.state = PocketState::ENTERING;
     pocket_ctx_.slot = slot_idx;
     pocket_ctx_.side_place = side_place;
-    pocket_ctx_.entry_ox = (side_place && have_open_entry) ? open_eox : entry_ox;
-    pocket_ctx_.entry_oy = (side_place && have_open_entry) ? open_eoy : entry_oy;
+    pocket_ctx_.entry_ox = entry_ox;
+    pocket_ctx_.entry_oy = entry_oy;
     pocket_ctx_.turn_ox = ox;
     pocket_ctx_.turn_oy = oy;
-    pocket_ctx_.yaw_in_odom = side_place ? (yaw_in_map + yaw_off) : entry_oyaw;
+    pocket_ctx_.yaw_in_odom = inbound_oyaw;
     pocket_ctx_.yaw_place_odom = target_yaw_map + yaw_off;
 
     ApproachPoint::Goal goal;   // straight in (0-turn along bay when side_place; otherwise turn in place to face tag)
@@ -4969,25 +8191,50 @@ private:
     goal.standoff_m = 0.0;
     goal.camera_offset_m = 0.0;
     goal.reverse_max_m = 0.0;
-    goal.align_final_yaw = true;
+    // side-arm bay: drive straight in and stop, no turn inside the bay (the arm reaches sideways from where the
+    // chassis stands; gpt_action plans the place from the measured pose). The in-bay turn timed out 22 deg short and
+    // the item was set down on the floor (Isaac 20261209-152146)
+    goal.align_final_yaw = !side_place;
     goal.final_yaw = target_yaw_map + yaw_off;
     std::string outcome;
-    const bool pre_pi = !side_place && carrying_ && last_deliver_tag_ > 0 && !read_bin(last_deliver_tag_);
-    struct PiGuard {MissionNode * m; bool on; ~PiGuard() {if (on) {m->set_pi_tags(false);}}} pg{this, pre_pi};
-    if (pre_pi) {set_pi_tags(true);}
     const bool ok = call_approach(goal, label + "_in", outcome);
     stop_base();
     double x = 0, y = 0, yaw = 0;
-    map_pose(x, y, yaw);
+    bool have_map_end = map_pose(x, y, yaw);
     double cur_ox = 0, cur_oy = 0, cur_oyaw = 0;
-    const bool have_odom = odom_pose(cur_ox, cur_oy, cur_oyaw);
-    const double turn_err_m = have_odom ? std::hypot(cur_ox - ox, cur_oy - oy) : std::hypot(x - ux, y - uy);
-    const double yaw_err_rad = std::remainder(yaw - target_yaw_map, 2.0 * M_PI);
+    bool have_odom = odom_pose(cur_ox, cur_oy, cur_oyaw);
+    double turn_err_m = have_odom ? std::hypot(cur_ox - ox, cur_oy - oy) :
+      (have_map_end ? std::hypot(x - ux, y - uy) : 1e9);
+    double yaw_err_rad = have_odom ?
+      std::remainder(cur_oyaw - (target_yaw_map + yaw_off), 2.0 * M_PI) :
+      (have_map_end ? std::remainder(yaw - target_yaw_map, 2.0 * M_PI) : 1e9);
     std::snprintf(buf, sizeof(buf), "%s: in the bay%s (%s, %s): %.0f mm from stop, heading %+.0f deg off target yaw",
       label.c_str(), side_place ? " [0-turn side-arm]" : "", ok ? "ok" : "not ok", outcome.c_str(),
       turn_err_m * 1000, yaw_err_rad * 180.0 / M_PI);
     emit_event("NAV", buf);
-    if (!ok || abort_ || turn_err_m > (side_place ? 0.055 : 0.045) || std::abs(yaw_err_rad) > (side_place ? 0.24 : 0.18)) {
+    // side-arm: the straight drive in keeps whatever heading Nav2 left at the entry (Isaac 20261209-173008: -27 deg
+    // off, placement refused). The mouth dock is outside the deep bay: turn onto the dock yaw when the swept
+    // footprint is clear, otherwise keep the heading and let the tolerance below decide.
+    if (side_place && ok && !abort_ && (have_odom || have_map_end) && std::abs(yaw_err_rad) > side_align_min_rad_) {
+      const bool turned = checked_turn(-yaw_err_rad);
+      stop_base();
+      have_map_end = map_pose(x, y, yaw);
+      have_odom = odom_pose(cur_ox, cur_oy, cur_oyaw);
+      turn_err_m = have_odom ? std::hypot(cur_ox - ox, cur_oy - oy) :
+        (have_map_end ? std::hypot(x - ux, y - uy) : 1e9);
+      yaw_err_rad = have_odom ?
+        std::remainder(cur_oyaw - (target_yaw_map + yaw_off), 2.0 * M_PI) :
+        (have_map_end ? std::remainder(yaw - target_yaw_map, 2.0 * M_PI) : 1e9);
+      std::snprintf(buf, sizeof(buf), "%s: dock heading align %s -> %+.0f deg off target yaw (pos err %.0f mm)", label.c_str(),
+        turned ? "done" : "skipped (turn sweep not clear)", yaw_err_rad * 180.0 / M_PI, turn_err_m * 1000);
+      emit_event("NAV", buf);
+    }
+    // side-arm: up to 25 deg off is placed from there (gpt_action: arm target in base_link). The VLA's bin-place data
+    // starts 25-58 deg (diagonal) and 78-102 deg (bay-parallel) off head-on, so it takes bin_vla_side_yaw_tol_deg.
+    const double side_yaw_tol = place_backend_ == "vla" ? vla_side_yaw_tol_rad_ : 0.44;
+    if (!ok || abort_ || turn_err_m > (side_place ? 0.055 : 0.045) ||
+      std::abs(yaw_err_rad) > (side_place ? side_yaw_tol : 0.18))
+    {
       pocket_exit(tx, ty, tyaw, label + "_abort_recover");
       return false;
     }
@@ -5038,52 +8285,82 @@ private:
       double cur_ox = ox, cur_oy = oy, cur_oyaw = oyaw;
       double moved = 0.0;
       std::string rev_stop = "done";
-      if (!dry_run_) {
-        const auto timer = ros_timer();
-        const double max_s = 4.5 * (out_dist + 0.25) / nav_reverse_speed_mps_ + 3.5;
-        while (!abort_ && !timer.expired(max_s)) {
-          if (!odom_pose(cur_ox, cur_oy, cur_oyaw)) {rev_stop = "odom_lost"; break;}
-          moved = std::hypot(cur_ox - ox, cur_oy - oy);
-          const double rem_to_entry = std::hypot(pocket_ctx_.entry_ox - cur_ox, pocket_ctx_.entry_oy - cur_oy);
-          if (rem_to_entry <= 0.025 || moved >= out_dist + 0.06) {
-            double mx = 0, my = 0, myaw = 0;
-            const bool full_sweep_clear = map_pose(mx, my, myaw) &&
-              !rotation_lethal_hit(mx, my) &&
-              sweep_clear(mx, my, myaw, 2.0 * M_PI, sweep_pad_m_ + 0.02);
-            if (!map_pose(mx, my, myaw) || full_sweep_clear || moved >= out_dist + 0.25) {
+      {
+        RearLookGuard pocket_rear_guard;
+        double allowed_out_m = 0.0;
+        if (!check_rear_depth_clearance(label, "pocket exit", out_dist, allowed_out_m, pocket_rear_guard)) {
+          emit_event("FAIL", label + ": 0-turn side-arm pocket exit blocked by rear 3D obstacle -> holding for retry");
+          return false;
+        }
+        bool extended_checked = false;
+        if (!dry_run_) {
+          const auto timer = ros_timer();
+          const double max_s = 4.5 * (out_dist + 0.25) / nav_reverse_speed_mps_ + 3.5;
+          while (!abort_ && !timer.expired(max_s)) {
+            if (!odom_pose(cur_ox, cur_oy, cur_oyaw)) {rev_stop = "odom_lost"; break;}
+            moved = std::hypot(cur_ox - ox, cur_oy - oy);
+            const double rem_to_entry = std::hypot(pocket_ctx_.entry_ox - cur_ox, pocket_ctx_.entry_oy - cur_oy);
+            if (rem_to_entry <= 0.025 || moved >= out_dist + 0.06) {
+              double mx = 0, my = 0, myaw = 0;
+              const bool full_sweep_clear = map_pose(mx, my, myaw) &&
+                !rotation_lethal_hit(mx, my) &&
+                sweep_clear(mx, my, myaw, 2.0 * M_PI, sweep_pad_m_ + 0.02);
+              if (!map_pose(mx, my, myaw) || full_sweep_clear || moved >= out_dist + 0.25) {
+                break;
+              }
+            }
+            // Enforce camera-approved travel bound unconditionally on EVERY iteration; re-observe once before extending!
+            if (moved >= allowed_out_m) {
+              stop_base();
+              const double max_total_m = out_dist + 0.25;
+              if (!extended_checked && moved + 0.04 < max_total_m) {
+                extended_checked = true;
+                double extra_allowed_m = 0.0;
+                if (check_rear_depth_clearance(
+                    label, "pocket exit extension", max_total_m - moved, extra_allowed_m, pocket_rear_guard) &&
+                  extra_allowed_m >= 0.025)
+                {
+                  allowed_out_m = std::min(max_total_m, moved + extra_allowed_m);
+                } else {
+                  rev_stop = "rear camera clearance cap";
+                  break;
+                }
+              } else {
+                rev_stop = "rear camera clearance cap";
+                break;
+              }
+            }
+            // Inside the parallel pocket bay walls (already LiDAR-verified on entry), check the true rear bumper width
+            // (without +30 mm lateral inflation onto the adjacent bin's front corner) so backing straight out never false-trips.
+            const Band bay_rear{footprint_[0] - 0.08, footprint_[0] - 0.005, footprint_[2] + 0.005, footprint_[3] - 0.005};
+            const int n_rear = scan_points_in(rem_to_entry > 0.24 ? bay_rear : rear_band(0.08));
+            if (n_rear != 0) {
+              rev_stop = n_rear < 0 ? "/scan stale" : "/scan point behind";
               break;
             }
+            double wz = 0.0;
+            if (moved < std::min(0.18, 0.65 * out_dist) || rem_to_entry > 0.42) {
+              // Retrace the initial inbound line straight back before steering toward the open-arena entry point
+              const double yaw_err = std::remainder(pocket_ctx_.yaw_in_odom - cur_oyaw, 2.0 * M_PI);
+              wz = std::clamp(0.9 * yaw_err, -0.10, 0.10);
+            } else if (rem_to_entry > 0.08) {
+              // Cleared the bay mouth: guide the rear smoothly back to the open-arena entry pose away from bin_30
+              const double e = std::remainder(
+                std::atan2(pocket_ctx_.entry_oy - cur_oy, pocket_ctx_.entry_ox - cur_ox) - (cur_oyaw + M_PI),
+                2.0 * M_PI);
+              wz = std::clamp(1.2 * e, -0.22, 0.22);
+            }
+            geometry_msgs::msg::TwistStamped tw;
+            tw.header.stamp = now();
+            tw.header.frame_id = "base_link";
+            tw.twist.linear.x = -nav_reverse_speed_mps_;
+            tw.twist.angular.z = wz;
+            cmd_vel_pub_->publish(tw);
+            std::this_thread::sleep_for(50ms);
           }
-          // Inside the parallel pocket bay walls (already LiDAR-verified on entry), check the true rear bumper width
-          // (without +30 mm lateral inflation onto the adjacent bin's front corner) so backing straight out never false-trips.
-          const Band bay_rear{footprint_[0] - 0.08, footprint_[0] - 0.005, footprint_[2] + 0.005, footprint_[3] - 0.005};
-          const int n_rear = scan_points_in(rem_to_entry > 0.24 ? bay_rear : rear_band(0.08));
-          if (n_rear != 0) {
-            rev_stop = n_rear < 0 ? "/scan stale" : "/scan point behind";
-            break;
-          }
-          double wz = 0.0;
-          if (rem_to_entry > 0.42) {
-            // Still inside the pocket bay walls: hold exact parallel entry heading (zero lateral sweep)
-            const double yaw_err = std::remainder(pocket_ctx_.yaw_in_odom - cur_oyaw, 2.0 * M_PI);
-            wz = std::clamp(0.9 * yaw_err, -0.10, 0.10);
-          } else if (rem_to_entry > 0.08) {
-            // Cleared the bay mouth: guide the rear smoothly back to the open-arena entry pose away from bin_30
-            const double e = std::remainder(
-              std::atan2(pocket_ctx_.entry_oy - cur_oy, pocket_ctx_.entry_ox - cur_ox) - (cur_oyaw + M_PI),
-              2.0 * M_PI);
-            wz = std::clamp(1.2 * e, -0.22, 0.22);
-          }
-          geometry_msgs::msg::TwistStamped tw;
-          tw.header.stamp = now();
-          tw.header.frame_id = "base_link";
-          tw.twist.linear.x = -nav_reverse_speed_mps_;
-          tw.twist.angular.z = wz;
-          cmd_vel_pub_->publish(tw);
-          std::this_thread::sleep_for(50ms);
+          stop_base();
+          if (abort_) {rev_stop = "manual_safety_stop";}
         }
-        stop_base();
-        if (abort_) {rev_stop = "manual_safety_stop";}
       }
       odom_pose(cur_ox, cur_oy, cur_oyaw);
       const double rem_end = std::hypot(pocket_ctx_.entry_ox - cur_ox, pocket_ctx_.entry_oy - cur_oy);
@@ -5175,13 +8452,23 @@ private:
       std::abs(std::remainder(oyaw - yaw_parallel, 2.0 * M_PI)) < 0.45;
     std::string rev_stop = already_facing_out ? "already_turned" : "at_turn";
     if (!already_facing_out && a > 0.008 && !dry_run_) {
+      RearLookGuard headon_rear_guard;
+      double allowed_a_m = a;
+      if (!check_rear_depth_clearance(label, "pocket head-on return", a, allowed_a_m, headon_rear_guard)) {
+        emit_event("FAIL", label + ": pocket return blocked by rear 3D obstacle -> holding in place");
+        return false;
+      }
+      const double min_target_a = std::max(0.006, initial_a - allowed_a_m);
       rev_stop = "done";
       const auto timer = ros_timer();
       const double max_s = 4.0 * std::max(0.05, a) / nav_reverse_speed_mps_ + 3.0;
       while (!abort_ && !timer.expired(max_s)) {
         if (!odom_pose(ox, oy, oyaw)) {rev_stop = "odom_lost"; break;}
         calc_ab(ox, oy, a, b);
-        if (a <= 0.006) {break;}
+        if (a <= min_target_a) {
+          if (min_target_a > 0.010) {rev_stop = "rear camera clearance cap";}
+          break;
+        }
         if (std::abs(b) > 0.045) {rev_stop = "lateral_drift"; break;}
         // Strict != 0 check: stops on obstacle (> 0) AND on missing/stale scan (< 0)!
         const Band rear_b{footprint_[0] - std::max(0.02, a), footprint_[0], footprint_[2], footprint_[3]};
@@ -5300,7 +8587,7 @@ private:
     if (!odom_pose(x, y, yaw0)) {return false;}
     const auto timer = ros_timer();
     double turned = 0.0, yaw_prev = yaw0;
-    while (!abort_ && !timer.expired(std::abs(dyaw) / 0.2 + 4.0)) {
+    while (!abort_ && !timer.expired(std::abs(dyaw) / 0.25 + 3.5)) {
       double yaw;
       if (!odom_pose(x, y, yaw)) {break;}
       // accumulated, not wrapped: a turn past 180 deg (the "other way round" of a blocked turn) wrapped to the
@@ -5312,7 +8599,11 @@ private:
       geometry_msgs::msg::TwistStamped tw;
       tw.header.stamp = now();
       tw.header.frame_id = "base_link";
-      tw.twist.angular.z = std::copysign(std::clamp(std::abs(rem) * 1.5, 0.15, 0.4), rem);
+      // PC->Wi-Fi turn_in_place stays <= 0.45 rad/s (<= 13 deg coast on a 0.5 s Wi-Fi hiccup near bin walls; fast
+      // 0.95 rad/s turns execute locally on the RPi inside approach_controller_node).
+      const double w_mag = std::clamp(
+        std::min(std::abs(rem) * 1.6, std::sqrt(2.0 * 0.72 * std::abs(rem))), 0.14, 0.45);
+      tw.twist.angular.z = std::copysign(w_mag, rem);
       cmd_vel_pub_->publish(tw);
       std::this_thread::sleep_for(50ms);
     }
@@ -5405,43 +8696,327 @@ private:
   // slots head-on from bin_survey_front_m with the wrist camera until two are placed (the third is the slot left
   // over). From the delivery stop (0.33 m) a neighbour's inner tag is ~75 deg off its normal, hidden by the bin's side
   // wall; empty-handed at the start the floor was still shut by trash (real run_1796637474).
-  void read_other_bins_after_place()
+  struct BinBaseline
   {
-    auto placed = [this]() {
-        int n = 0;
-        for (int t : {tag_can_, tag_pet_, tag_paper_}) {n += (read_bin(t) || far_slot(t) >= 0) ? 1 : 0;}
-        return n;
-      };
-    if (bin_tag_camera_ != "wrist" || placed() >= 2) {return;}
-    double rx = 0, ry = 0, ryaw = 0;
-    map_pose(rx, ry, ryaw);
-    std::vector<int> order;
-    for (size_t i = 0; i + 2 < bin_slots_flat_.size(); i += 3) {
-      if (!is_pocket_slot(static_cast<int>(i / 3))) {order.push_back(static_cast<int>(i / 3));}
+    bool valid{false};
+    uint16_t observed_cell_mask{0};
+    int observed_cell_count{0};
+    std::vector<std::array<double, 3>> surface_map_pts;
+    std::vector<std::array<double, 3>> map_pts;
+  };
+
+  static int bin_interior_cell_index(double along, double across, double ha, double hc)
+  {
+    const double ua = std::clamp((along + ha) / std::max(1e-6, 2.0 * ha), 0.0, 0.999999);
+    const double uc = std::clamp((across + hc) / std::max(1e-6, 2.0 * hc), 0.0, 0.999999);
+    return static_cast<int>(ua * 3.0) * 3 + static_cast<int>(uc * 3.0);
+  }
+
+  bool lookup_map_pose_at(const builtin_interfaces::msg::Time & stamp_msg, double & rx, double & ry, double & ryaw)
+  {
+    if (dry_run_) {return map_pose(rx, ry, ryaw);}
+    try {
+      const rclcpp::Time st(stamp_msg);
+      const auto tf_pt = (st.nanoseconds() > 0) ?
+        tf2::TimePoint(std::chrono::nanoseconds(st.nanoseconds())) : tf2::TimePointZero;
+      const auto tf_mb = tf_buffer_->lookupTransform("map", "base_footprint", tf_pt, 200ms).transform;
+      rx = tf_mb.translation.x;
+      ry = tf_mb.translation.y;
+      const auto & qm = tf_mb.rotation;
+      ryaw = std::atan2(2.0 * (qm.w * qm.z + qm.x * qm.y), 1.0 - 2.0 * (qm.y * qm.y + qm.z * qm.z));
+      return true;
+    } catch (const tf2::TransformException &) {
+      return false;
     }
-    std::sort(order.begin(), order.end(), [&](int a, int b) {
-        return std::hypot(bin_slots_flat_[3 * a] - rx, bin_slots_flat_[3 * a + 1] - ry) <
-               std::hypot(bin_slots_flat_[3 * b] - rx, bin_slots_flat_[3 * b + 1] - ry);
-      });
-    for (int k : order) {
-      if (abort_ || placed() >= 2) {break;}
-      bool mine = false;
-      for (int t : {tag_can_, tag_pet_, tag_paper_}) {
-        const auto b = read_bin(t);
-        const int fs = far_slot(t);
-        mine = mine || (b && slot_of(b->x, b->y) == k) || fs == k;
+  }
+
+  // Captures a FRESH pre-drop 3D map-frame baseline of `desired_tag`'s bin interior immediately BEFORE each release
+  // (never bypassing via stale cached occupancy!), tracking which 3x3 spatial cells inside the bin were genuinely
+  // observed before release (`observed_cell_mask`, >=4 surface returns per observed cell and >=5 observed cells).
+  BinBaseline capture_bin_pre_release_baseline(int desired_tag)
+  {
+    bin_interior_baselines_.erase(desired_tag);
+    BinBaseline bl{};
+    const auto bin = known_bin(desired_tag);
+    double rx0 = 0, ry0 = 0, ryaw0 = 0;
+    if (!bin || !map_pose(rx0, ry0, ryaw0) || dry_run_) {return bl;}
+
+    // Temporarily subscribe to /rgbd/frame for 1 elevated pre-release glimpse over the held item (`d >= 0.22 m`)
+    bool had_sub = false;
+    {
+      std::lock_guard<std::mutex> lock(pi_sub_mutex_);
+      had_sub = static_cast<bool>(frame_sub_);
+      if (!frame_sub_) {
+        frame_sub_ = create_subscription<factrio_interfaces::msg::RgbdFrame>(
+          "/rgbd/frame", rclcpp::QoS(1).best_effort(),
+          [this](factrio_interfaces::msg::RgbdFrame::ConstSharedPtr msg) {
+            std::lock_guard<std::mutex> flk(frame_mutex_);
+            latest_frame_ = msg;
+            latest_frame_seq_++;
+          });
       }
-      if (mine) {continue;}
-      const double tx = bin_slots_flat_[3 * k], ty = bin_slots_flat_[3 * k + 1], tyaw = bin_slots_flat_[3 * k + 2];
-      const std::vector<double> front{tx - bin_survey_front_m_ * std::cos(tyaw), ty - bin_survey_front_m_ * std::sin(tyaw),
-        tyaw};
-      const std::string label = "bin_front_" + std::to_string(k) + "_after_place";
-      emit_event("SEARCH", label + ": reading slot " + std::to_string(k) + " head-on with the free arm");
-      if (!run_nav_leg(front, label) && !near_look(front, label)) {continue;}
-      read_bin_tags(2.5);
     }
-    stow_arm_home(false);
-    emit_event("LOC3D", "bins after the place: " + bins_text());
+    auto restore_sub = [&]() {
+        if (!had_sub) {
+          std::lock_guard<std::mutex> lock(pi_sub_mutex_);
+          frame_sub_.reset();
+        }
+      };
+
+    const double cx = bin->x - bin_center_from_tag_m_ * std::cos(bin->yaw);
+    const double cy = bin->y - bin_center_from_tag_m_ * std::sin(bin->yaw);
+    const double dx0 = cx - rx0, dy0 = cy - ry0;
+    const double bx0 = std::cos(ryaw0) * dx0 + std::sin(ryaw0) * dy0;
+    const double by0 = -std::sin(ryaw0) * dx0 + std::cos(ryaw0) * dy0;
+    const double j1 = std::clamp(std::atan2(by0, bx0 - kJoint1X), -1.5, 1.5);
+    const std::array<double, 4> q_pre_gaze{j1, -1.02, 0.42, 1.15};
+    const auto pre_gaze_t0 = std::chrono::steady_clock::now();
+    // High-wrist gaze keeping held item in bottom rows while viewing bin interior at d >= 0.23 m:
+    move_arm_and_gripper(q_pre_gaze, gripper_close_m_, 1.1);
+    if (!wait_fresh_arm_pose_and_still(q_pre_gaze, 0.12, pre_gaze_t0, 2.0, 0.12)) {
+      restore_sub();
+      return bl;
+    }
+    const rclcpp::Time snap_after = now();
+    uint64_t seq0 = 0;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      seq0 = latest_frame_seq_;
+    }
+    factrio_interfaces::msg::RgbdFrame::ConstSharedPtr f;
+    const auto timer = ros_timer();
+    while (!timer.expired(2.5) && !abort_) {
+      {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        if (latest_frame_seq_ > seq0 && latest_frame_ && rclcpp::Time(latest_frame_->header.stamp) > snap_after) {
+          f = latest_frame_;
+          break;
+        }
+      }
+      sleep_ros(0.04);
+    }
+    restore_sub();
+    if (!f || f->depth.data.empty() || f->camera_info.k[0] < 1.0 || f->base_to_camera.child_frame_id.empty()) {
+      return bl;
+    }
+    double rx = 0, ry = 0, ryaw = 0;
+    if (!lookup_map_pose_at(f->header.stamp, rx, ry, ryaw)) {return bl;}
+    cv::Mat db(1, static_cast<int>(f->depth.data.size()), CV_8UC1, const_cast<unsigned char *>(f->depth.data.data()));
+    const cv::Mat depth = cv::imdecode(db, cv::IMREAD_UNCHANGED);
+    if (depth.empty() || depth.type() != CV_16UC1) {return bl;}
+
+    const double fx = f->camera_info.k[0], fy = f->camera_info.k[4], ppx = f->camera_info.k[2], ppy = f->camera_info.k[5];
+    const auto & q = f->base_to_camera.transform.rotation;
+    const auto & t = f->base_to_camera.transform.translation;
+    const double ww = q.w, xx = q.x, yy = q.y, zz = q.z;
+    const double R[3][3] = {
+      {1 - 2 * (yy * yy + zz * zz), 2 * (xx * yy - zz * ww), 2 * (xx * zz + yy * ww)},
+      {2 * (xx * yy + zz * ww), 1 - 2 * (xx * xx + zz * zz), 2 * (yy * zz - xx * ww)},
+      {2 * (xx * zz - yy * ww), 2 * (yy * zz + xx * ww), 1 - 2 * (xx * xx + yy * yy)}};
+    const double dx = cx - rx, dy = cy - ry;
+    const double bx = std::cos(ryaw) * dx + std::sin(ryaw) * dy, by = -std::sin(ryaw) * dx + std::cos(ryaw) * dy;
+    const double byaw = bin->yaw - ryaw, ca = std::cos(byaw), sa = std::sin(byaw);
+    const double ha = 0.5 * bin_box_depth_m_ - bin_check_wall_m_, hc = 0.5 * bin_box_length_m_ - bin_check_wall_m_;
+    const double cr = std::cos(ryaw), sr = std::sin(ryaw);
+    int visible_bin_surface_pts = 0;
+    std::array<int, 9> cell_surface_pts{};
+    for (int r = 0; r < depth.rows; r += 2) {
+      const auto * row = depth.ptr<uint16_t>(r);
+      for (int c = 0; c < depth.cols; c += 2) {
+        const double d = row[c] * 0.001;
+        // Ignore held item / jaws close to wrist camera (`d < 0.22 m`)
+        if (d < 0.22 || d > 0.90) {continue;}
+        const double X = (c - ppx) / fx * d, Y = (r - ppy) / fy * d, Z = d;
+        const double px = R[0][0] * X + R[0][1] * Y + R[0][2] * Z + t.x;
+        const double py = R[1][0] * X + R[1][1] * Y + R[1][2] * Z + t.y;
+        const double pz = R[2][0] * X + R[2][1] * Y + R[2][2] * Z + t.z;
+        const double ex = px - bx, ey = py - by;
+        const double along = ca * ex + sa * ey;
+        const double across = -sa * ex + ca * ey;
+        if (std::abs(along) > ha || std::abs(across) > hc) {continue;}
+        const int cell = bin_interior_cell_index(along, across, ha, hc);
+        const double mx = rx + cr * px - sr * py;
+        const double my = ry + sr * px + cr * py;
+        if (pz >= -0.02 && pz <= bin_check_max_z_m_) {
+          ++visible_bin_surface_pts;
+          ++cell_surface_pts[cell];
+          bl.surface_map_pts.push_back({mx, my, pz});
+        }
+        if (pz >= bin_check_min_z_m_ && pz <= bin_check_max_z_m_) {
+          bl.map_pts.push_back({mx, my, pz});
+        }
+      }
+    }
+    uint16_t cell_mask = 0;
+    int cell_cnt = 0;
+    for (int ci = 0; ci < 9; ++ci) {
+      if (cell_surface_pts[ci] >= 4) {
+        cell_mask |= static_cast<uint16_t>(1u << ci);
+        ++cell_cnt;
+      }
+    }
+    bl.observed_cell_mask = cell_mask;
+    bl.observed_cell_count = cell_cnt;
+    if (visible_bin_surface_pts >= 36 && cell_cnt >= 5) {
+      bl.valid = true;
+    }
+    return bl;
+  }
+
+  // VLA / mission bin place check without an image model: swing the look pose toward the bin, verify fresh 4-joint
+  // arrival & stillness, require a capture timestamp strictly after release+settle (`min_capture_stamp`), lookup
+  // `map->base_footprint` TF at that capture timestamp, and credit ONLY newly added 3D points falling inside spatial
+  // bin cells that were genuinely observed before release (`pre_baseline->observed_cell_mask`).
+  nlohmann::json measure_item_in_bin(
+    int desired_tag,
+    const rclcpp::Time & min_capture_stamp,
+    const BinBaseline * pre_baseline)
+  {
+    bin_interior_baselines_.erase(desired_tag);
+    nlohmann::json pc{{"in_bin", false}, {"measured", false}, {"source", "depth_bin_box"}, {"n_pts", 0}, {"new_pts", 0}};
+    const auto bin = known_bin(desired_tag);
+    double rx0 = 0, ry0 = 0, ryaw0 = 0;
+    if (!bin || !map_pose(rx0, ry0, ryaw0)) {pc["error"] = "bin or robot pose unknown"; return pc;}
+    const double cx = bin->x - bin_center_from_tag_m_ * std::cos(bin->yaw);
+    const double cy = bin->y - bin_center_from_tag_m_ * std::sin(bin->yaw);
+    const double dx0 = cx - rx0, dy0 = cy - ry0;
+    const double bx0 = std::cos(ryaw0) * dx0 + std::sin(ryaw0) * dy0;
+    const double by0 = -std::sin(ryaw0) * dx0 + std::cos(ryaw0) * dy0;
+    const double j1 = std::clamp(std::atan2(by0, bx0 - kJoint1X), -1.5, 1.5);
+    pc["look_joint1"] = j1;
+    set_rgbd(true);
+    const std::array<double, 4> q_post_look{j1, kLookPose[1], kLookPose[2], kLookPose[3]};
+    const auto post_look_t0 = std::chrono::steady_clock::now();
+    move_arm_and_gripper(q_post_look, gripper_open_m_, 1.5);
+    if (!wait_fresh_arm_pose_and_still(q_post_look, 0.12, post_look_t0, 3.0, 0.15)) {
+      pc["error"] = "post-release look pose fresh 4-joint arrival unconfirmed";
+      return pc;
+    }
+    const rclcpp::Time arm_settled_stamp = now();
+    const rclcpp::Time required_stamp = (min_capture_stamp.nanoseconds() > arm_settled_stamp.nanoseconds()) ?
+      min_capture_stamp : arm_settled_stamp;
+    uint64_t seq0 = 0;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      seq0 = latest_frame_seq_;
+    }
+    factrio_interfaces::msg::RgbdFrame::ConstSharedPtr f;
+    const auto timer = ros_timer();
+    while (!timer.expired(5.0) && !abort_) {
+      {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        if (latest_frame_seq_ > seq0 + 1 && latest_frame_ &&
+          rclcpp::Time(latest_frame_->header.stamp) > required_stamp)
+        {
+          f = latest_frame_;
+          break;
+        }
+      }
+      sleep_ros(0.05);
+    }
+    if (!f || f->depth.data.empty() || f->camera_info.k[0] < 1.0 || f->base_to_camera.child_frame_id.empty()) {
+      pc["error"] = "no post-release settled wrist frame with intrinsics and base->camera";
+      return pc;
+    }
+    double rx = 0, ry = 0, ryaw = 0;
+    if (!lookup_map_pose_at(f->header.stamp, rx, ry, ryaw)) {
+      pc["error"] = "map->base_footprint TF unavailable at capture timestamp";
+      return pc;
+    }
+    pc["robot_map_xyyaw"] = {rx, ry, ryaw};
+    pc["frame"] = std::to_string(f->header.stamp.sec) + "." + std::to_string(f->header.stamp.nanosec) + "_vla_place";
+    cv::Mat db(1, static_cast<int>(f->depth.data.size()), CV_8UC1, const_cast<unsigned char *>(f->depth.data.data()));
+    const cv::Mat depth = cv::imdecode(db, cv::IMREAD_UNCHANGED);
+    if (depth.empty() || depth.type() != CV_16UC1) {pc["error"] = "depth decode failed"; return pc;}
+    const double fx = f->camera_info.k[0], fy = f->camera_info.k[4], ppx = f->camera_info.k[2], ppy = f->camera_info.k[5];
+    const auto & q = f->base_to_camera.transform.rotation;
+    const auto & t = f->base_to_camera.transform.translation;
+    const double ww = q.w, xx = q.x, yy = q.y, zz = q.z;
+    const double R[3][3] = {
+      {1 - 2 * (yy * yy + zz * zz), 2 * (xx * yy - zz * ww), 2 * (xx * zz + yy * ww)},
+      {2 * (xx * yy + zz * ww), 1 - 2 * (xx * xx + zz * zz), 2 * (yy * zz - xx * ww)},
+      {2 * (xx * zz - yy * ww), 2 * (yy * zz + xx * ww), 1 - 2 * (xx * xx + yy * yy)}};
+    const double dx = cx - rx, dy = cy - ry;
+    const double bx = std::cos(ryaw) * dx + std::sin(ryaw) * dy, by = -std::sin(ryaw) * dx + std::cos(ryaw) * dy;
+    // bin axes in base_footprint at capture timestamp
+    const double byaw = bin->yaw - ryaw, ca = std::cos(byaw), sa = std::sin(byaw);
+    const double ha = 0.5 * bin_box_depth_m_ - bin_check_wall_m_, hc = 0.5 * bin_box_length_m_ - bin_check_wall_m_;
+    const double cr = std::cos(ryaw), sr = std::sin(ryaw);
+    double sx_new = 0, sy_new = 0, zmax_new = -1.0;
+    int n_total = 0, n_new = 0, n_unobserved_region = 0;
+    const bool has_bl = (pre_baseline != nullptr && pre_baseline->valid && pre_baseline->observed_cell_count >= 5);
+    for (int r = 0; r < depth.rows; r += 2) {
+      const auto * row = depth.ptr<uint16_t>(r);
+      for (int c = 0; c < depth.cols; c += 2) {
+        const double d = row[c] * 0.001;
+        if (d < 0.13 || d > 0.90) {continue;}
+        const double X = (c - ppx) / fx * d, Y = (r - ppy) / fy * d, Z = d;
+        const double px = R[0][0] * X + R[0][1] * Y + R[0][2] * Z + t.x;
+        const double py = R[1][0] * X + R[1][1] * Y + R[1][2] * Z + t.y;
+        const double pz = R[2][0] * X + R[2][1] * Y + R[2][2] * Z + t.z;
+        if (pz < bin_check_min_z_m_ || pz > bin_check_max_z_m_) {continue;}
+        const double ex = px - bx, ey = py - by;
+        const double along = ca * ex + sa * ey;
+        const double across = -sa * ex + ca * ey;
+        if (std::abs(along) > ha || std::abs(across) > hc) {continue;}
+        ++n_total;
+        if (has_bl) {
+          const int cell = bin_interior_cell_index(along, across, ha, hc);
+          if ((pre_baseline->observed_cell_mask & static_cast<uint16_t>(1u << cell)) == 0) {
+            ++n_unobserved_region;
+            continue;
+          }
+          const double mx = rx + cr * px - sr * py;
+          const double my = ry + sr * px + cr * py;
+          bool matched_prior = false;
+          for (const auto & bp : pre_baseline->map_pts) {
+            const double ddx = mx - bp[0], ddy = my - bp[1], ddz = pz - bp[2];
+            if (ddx * ddx + ddy * ddy + ddz * ddz <= 0.026 * 0.026) {
+              matched_prior = true;
+              break;
+            }
+          }
+          if (!matched_prior) {
+            // Anti-occlusion filter: after verifying the post-release point's 3x3 cell was pre-observed above,
+            // require a pre-release surface return in `pre_baseline->surface_map_pts` (which spans all pre-observed
+            // bin surface returns, including across cell boundaries) within 24 mm XY and >= 14 mm lower.
+            bool local_spot_pre_visible = false;
+            for (const auto & sp : pre_baseline->surface_map_pts) {
+              const double sdx = mx - sp[0], sdy = my - sp[1];
+              if (sdx * sdx + sdy * sdy <= 0.024 * 0.024 && pz >= sp[2] + 0.014) {
+                local_spot_pre_visible = true;
+                break;
+              }
+            }
+            if (!local_spot_pre_visible) {
+              ++n_unobserved_region;
+              continue;
+            }
+            sx_new += px;
+            sy_new += py;
+            zmax_new = std::max(zmax_new, pz);
+            ++n_new;
+          }
+        }
+      }
+    }
+    pc["n_pts"] = n_total;
+    pc["new_pts"] = n_new;
+    pc["unobserved_region_pts"] = n_unobserved_region;
+    pc["pre_observed_cells"] = has_bl ? pre_baseline->observed_cell_count : 0;
+    pc["bin_center_base_m"] = {bx, by};
+    if (!has_bl) {
+      pc["error"] = "pre_drop_baseline_unavailable_unverified";
+      return pc;
+    }
+    if (n_new >= bin_check_min_pts_) {
+      pc["in_bin"] = true;
+      pc["measured"] = true;
+      pc["item_base_m"] = {sx_new / n_new, sy_new / n_new, zmax_new};
+    } else {
+      pc["error"] = "no_newly_added_item_points_in_pre_observed_bin_cells";
+    }
+    return pc;
   }
 
   // Placement decision from the raw place check (gpt_action: image in_bin + the item's 3D point in base_link) and the
@@ -5449,7 +9024,16 @@ private:
   // recompute it from the bag (tools/run_recalc.py) without TF. true = verified.
   bool judge_place(int desired_tag, bool gpt_in_bin)
   {
-    nlohmann::json in{{"desired_tag", desired_tag}, {"gpt_in_bin", gpt_in_bin},
+    return judge_place(desired_tag, gpt_in_bin, gpt_place_check_, "gpt_action");
+  }
+
+  // `pc` = the raw place check: gpt_action's /gpt_action/result place_check, or measure_item_in_bin() for the VLA
+  // (pure depth, no image model: its in-bin flag goes in as depth_in_bin, not gpt_in_bin)
+  bool judge_place(int desired_tag, bool in_bin, const nlohmann::json & pc, const std::string & source)
+  {
+    const bool depth_src = source != "gpt_action";
+    nlohmann::json in{{"desired_tag", desired_tag}, {depth_src ? "depth_in_bin" : "gpt_in_bin", in_bin},
+      {"check_source", source},
       {"half_len_m", 0.5 * bin_box_length_m_}, {"half_depth_m", 0.5 * bin_box_depth_m_},
       {"margin_m", place_inside_margin_m_}, {"center_from_tag_m", bin_center_from_tag_m_}};
     nlohmann::json bins = nlohmann::json::object();
@@ -5458,13 +9042,21 @@ private:
     }
     in["bins_tag_xyyaw_n"] = bins;
     double rx = 0, ry = 0, ryaw = 0;
-    const bool have_pose = map_pose(rx, ry, ryaw);
-    const auto & pc = gpt_place_check_;
+    bool have_pose = false;
+    if (pc.contains("robot_map_xyyaw") && pc["robot_map_xyyaw"].is_array() && pc["robot_map_xyyaw"].size() >= 3) {
+      rx = pc["robot_map_xyyaw"][0];
+      ry = pc["robot_map_xyyaw"][1];
+      ryaw = pc["robot_map_xyyaw"][2];
+      have_pose = true;
+    } else {
+      have_pose = map_pose(rx, ry, ryaw);
+    }
     const bool measured = have_pose && pc.value("measured", false) && pc.contains("item_base_m") &&
       pc["item_base_m"].is_array() && pc["item_base_m"].size() >= 2;
     in["robot_map_xyyaw"] = {rx, ry, ryaw};
     in["item_base_m"] = measured ? pc["item_base_m"] : nlohmann::json(nullptr);
-    in["gpt_frame"] = pc.value("frame", "");
+    in[depth_src ? "depth_frame" : "gpt_frame"] = pc.value("frame", "");
+    if (depth_src) {in["depth_n_pts"] = pc.value("n_pts", 0);}
     const auto out = place_decision(in);
     const std::string detail = "bin tag " + std::to_string(desired_tag) + ": " + out.value("why", "") +
       " | place_check=" + nlohmann::json{{"in", in}, {"out", out}}.dump();
@@ -5476,6 +9068,61 @@ private:
     return false;
   }
 
+  // Placed but the image says "not in the bin": look where the place check saw the item (still standing at the bin)
+  // and register it again as a pick candidate, so the pick loop picks it up instead of exploring elsewhere
+  // (real 20261211-115859: PET standing 7 cm in front of bin 31; the explore viewpoints never looked there).
+  void recheck_floor_after_place(const std::string & tag_label)
+  {
+    const auto & pc = gpt_place_check_;
+    if (!pc.contains("item_base_m") || !pc["item_base_m"].is_array() || pc["item_base_m"].size() < 2 ||
+      !pc.contains("robot_map_xyyaw") || !pc["robot_map_xyyaw"].is_array() || pc["robot_map_xyyaw"].size() < 3)
+    {
+      emit_event("SEARCH", tag_label + ": item not in the bin, but no 3D item point -> not re-registered");
+      return;
+    }
+    const double bx = pc["item_base_m"][0], by = pc["item_base_m"][1];
+    const double rx = pc["robot_map_xyyaw"][0], ry = pc["robot_map_xyyaw"][1], ryaw = pc["robot_map_xyyaw"][2];
+    factrio_interfaces::msg::TrashTarget q;
+    q.id = -1;
+    q.position.x = rx + std::cos(ryaw) * bx - std::sin(ryaw) * by;
+    q.position.y = ry + std::sin(ryaw) * bx + std::cos(ryaw) * by;
+    char buf[220];
+    if (bin_at(q.position.x, q.position.y) >= 0) {
+      std::snprintf(buf, sizeof(buf), "%s: item seen at (%.0f, %.0f) mm, on the bin box -> not re-registered",
+        tag_label.c_str(), q.position.x * 1000, q.position.y * 1000);
+      emit_event("SEARCH", buf);
+      return;
+    }
+    double r_t = 0.0, j1_t = 0.0;
+    if (!target_from_joint1(q.position, r_t, j1_t)) {j1_t = 0.0;}
+    std::array<double, 4> obs = kLookPose;
+    obs[0] = std::clamp(j1_t, -2.9, 2.9);
+    if (!dry_run_) {
+      trajectory_msgs::msg::JointTrajectory g;
+      g.joint_names = {"gripper_left_joint"};
+      trajectory_msgs::msg::JointTrajectoryPoint gp;
+      gp.positions = {gripper_open_m_};
+      gp.time_from_start = rclcpp::Duration::from_seconds(0.8);
+      g.points.push_back(gp);
+      gripper_pub_->publish(g);
+    }
+    if (!move_arm_wait(obs)) {
+      emit_event("SEARCH", tag_label + ": floor re-check look pose not confirmed; capturing anyway");
+    }
+    wait_arm_still(2.0, 0.14, 0.0020);
+    sleep_ros(search_settle_s_);
+    const auto res = search_capture(tag_label + "_floor_recheck", &q);
+    if (res && res->query_target_id >= 0) {
+      mark_target(res->query_target_id, "candidate");
+      std::snprintf(buf, sizeof(buf), "%s: item not in the bin, found on the floor at (%.0f, %.0f) mm -> target #%d "
+        "candidate again", tag_label.c_str(), q.position.x * 1000, q.position.y * 1000, res->query_target_id);
+    } else {
+      std::snprintf(buf, sizeof(buf), "%s: item not in the bin, nothing detected at (%.0f, %.0f) mm -> not "
+        "re-registered", tag_label.c_str(), q.position.x * 1000, q.position.y * 1000);
+    }
+    emit_event("SEARCH", buf);
+  }
+
   // pure decision (no ROS): same inputs -> same output; tools/run_recalc.py mirrors it
   static nlohmann::json place_decision(const nlohmann::json & in)
   {
@@ -5483,7 +9130,12 @@ private:
     const int desired = in.value("desired_tag", -1);
     const auto & bins = in["bins_tag_xyyaw_n"];
     const std::string key = std::to_string(desired);
-    if (!in.value("gpt_in_bin", false)) {out["why"] = "image check: not in the bin"; return out;}
+    if (in.contains("depth_in_bin")) {
+      if (!in.value("depth_in_bin", false)) {out["why"] = "depth check: no item points inside the bin box"; return out;}
+    } else if (!in.value("gpt_in_bin", false)) {
+      out["why"] = "image check: not in the bin";
+      return out;
+    }
     if (!bins.contains(key)) {out["why"] = "desired bin not registered"; return out;}
     if (!in.contains("item_base_m") || !in["item_base_m"].is_array()) {
       out["why"] = "no 3D point of the item (image check alone)";
@@ -5529,11 +9181,20 @@ private:
   bool deliver_item(const std::string & latched_class, const std::string & vla_prompt)
   {
     pocket_geometry_refused_ = false;
+    deliver_reached_bin_slot_ = false;
     if (!enable_drop_leg_) {return true;}
-    stow_arm_home(true);   // high carry: the front Pi camera sees the bins
+    // high carry: the front Pi camera sees the bins. The pick loop already folded it (during the image grasp check);
+    // under the item's weight the joints sit > 0.025 rad off the command, so stow_arm_home would send the same pose
+    // again (Isaac 20261209-183516: 2.2 s)
+    if (max_abs_diff(arm_q(), kCarryPose) > 0.06) {stow_arm_home(true);}
     refine_bin_slots_from_scan();
+    std::string gpt_wc;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      gpt_wc = latest_gpt_width_class_;
+    }
     const std::string cls_hint = latched_class.empty() ? vla_prompt : latched_class;
-    const int desired_tag = target_tag_for_class(cls_hint);
+    const int desired_tag = target_tag_for_class(cls_hint, gpt_wc);
     last_deliver_tag_ = desired_tag;
     // Single exit guarantee: if anything leaves the robot inside a pocket on return, back out to verified p_turn_odom
     // (or halt & abort Nav2 if exit fails) so home/next-leg Nav2 is NEVER invoked inside the pocket!
@@ -5545,6 +9206,10 @@ private:
       {
         if (self->pocket_ctx_.state != PocketState::OUTSIDE) {
           self->stop_base();
+          if (self->abort_) {
+            self->publish_hold();
+            return;
+          }
           self->stow_arm_home(self->carrying_);
           if (!self->pocket_exit_retry(0.0, 0.0, 0.0, "bin_pocket_" + std::to_string(desired))) {
             self->abort_ = true;
@@ -5600,53 +9265,19 @@ private:
         std::to_string(bin_nav_retries_) + " (still holding the item)");
       at_bin = bin_stop_approach(bin->x, bin->y, bin->yaw, tag_label + "_r" + std::to_string(r));
     }
-    if (!at_bin && !pocket && !dropped_ && !abort_) {
-      // Nav2 gave up close to the bin: if the tag itself is read from here (<= bin_max_tag_range_m), gpt_action's own
-      // Pi-camera tag parking takes over instead of setting the item down
-      at_bin = tag_read_now(desired_tag, 2.0);
-      if (at_bin) {
-        emit_event("NAV", "bin_tag_" + std::to_string(desired_tag) + ": Nav2 failed but the tag is read from here "
-          "-> tag parking by the place action | bins: " + bins_text());
-      }
-    }
+    const bool stop_arrived = at_bin;
     if (!at_bin || dropped_) {
       return false;
     }
-    if (bin->n == 0 && bin_confirm_inferred_) {
-      // inferred slot: read the tag here (0.45 m, head-on) before placing; another tag in this slot = wrong guess
-      read_bin_tags(2.0);
-      // the guess only picks where to go: place only after the expected tag itself was read in that slot
-      const int k = slot_of(bin->x, bin->y);
-      const auto mine = read_bin(desired_tag);
-      if (!mine || slot_of(mine->x, mine->y) != k) {
-        emit_event("FAIL", "inferred bin slot " + std::to_string(k) + ": tag " + std::to_string(desired_tag) +
-          (mine ? " read in another place" : " not read there") + " -> no place | bins: " + bins_text());
-        // pocket_guard automatically runs pocket_exit(carrying_=true) before returning!
-        return false;
-      }
-      emit_event("LOC3D", "inferred bin tag " + std::to_string(desired_tag) + " confirmed at slot " +
-        std::to_string(k) + " | bins: " + bins_text());
-    }
+    // Only mark slot arrival once physically stopped at the bin dock.
+    deliver_reached_bin_slot_ = stop_arrived;
+    // A one-time survey may infer the final slot from the other two tags. Never confirm it with a second tag read.
     std::optional<std::array<double, 2>> bin_place_xy;
     if (bin_tag_camera_ == "wrist" && place_backend_ == "gpt_action") {
-      // Close tag refinement: Pi camera is already streaming during the final turn/approach above, so read_bin() is
-      // normally populated on arrival with 0 s pause; otherwise poll briefly (<= 0.8 s) and stop on the first read.
-      if (read_bin(desired_tag)) {
-        emit_event("LOC3D", tag_label + ": bin close-read ready (no pause at the stop) | bins: " + bins_text());
-      } else if (pocket && pocket_ctx_.side_place) {
-        emit_event("LOC3D", tag_label + ": 0-turn side-arm pocket stop (chassis facing bay, arm reaches sideways) | bins: " +
-          bins_text());
-      } else if (carrying_) {
-        set_pi_tags(true);
-        const auto pi_wait = ros_timer();
-        while (!abort_ && !pi_wait.expired(0.8) && !read_bin(desired_tag)) {
-          std::this_thread::sleep_for(50ms);
-        }
-        set_pi_tags(false);
-        emit_event("LOC3D", tag_label + ": quick Pi-camera check at the stop | bins: " + bins_text());
-      } else {
-        read_bin_tags(1.0);
-      }
+      // Use local LiDAR geometry at the dock, but do not read the AprilTag again after the one-time survey.
+      stop_base();
+      refine_bin_slots_from_scan();
+      emit_event("LOC3D", tag_label + ": local LiDAR dock check (AprilTag pose remains from the one-time survey)");
       BinPose park = *bin;
       if (const auto near = read_bin(desired_tag)) {
         char nbuf[200];
@@ -5654,6 +9285,37 @@ private:
           tag_label.c_str(), near->x * 1000, near->y * 1000, std::hypot(near->x - bin->x, near->y - bin->y) * 1000);
         emit_event("LOC3D", nbuf);
         park = *near;
+      } else if (const auto kb = known_bin(desired_tag)) {
+        if (std::hypot(kb->x - bin->x, kb->y - bin->y) > 0.010) {
+          char ubuf[200];
+          std::snprintf(ubuf, sizeof(ubuf), "%s: refined bin pose -> (%.0f, %.0f) mm (%.0f mm from pre-approach pose)",
+            tag_label.c_str(), kb->x * 1000, kb->y * 1000, std::hypot(kb->x - bin->x, kb->y - bin->y) * 1000);
+          emit_event("LOC3D", ubuf);
+        }
+        park = *kb;
+      }
+      DockUBoxFix dock_fix = localize_bin_ubox_in_base(desired_tag, target_slot, park.x, park.y, park.yaw);
+      if (dock_fix.valid) {
+        set_bin_dock_ubox_pose(desired_tag, dock_fix.back_mx, dock_fix.back_my, dock_fix.myaw);
+        park.x = dock_fix.back_mx;
+        park.y = dock_fix.back_my;
+        park.yaw = dock_fix.myaw;
+        std::ostringstream dss;
+        dss << tag_label << ": dock local U-box locked in base_link ("
+            << std::lround(dock_fix.bx_center * 1000) << ", " << std::showpos << std::lround(dock_fix.by_center * 1000)
+            << std::noshowpos << ") mm (w=" << std::lround(dock_fix.width_m * 1000) << " mm, pts="
+            << dock_fix.n_lo << "/" << dock_fix.n_hi << ", tag=" << dock_fix.tag_src
+            << ") | dock_fix=" << dock_fix.raw.dump();
+        emit_event("LOC3D", dss.str());
+      } else {
+        const std::string df_status = dock_fix.raw.value("status", "unavailable");
+        emit_event("LOC3D", tag_label + ": dock U-box gate held (" + df_status + ") | dock_fix=" + dock_fix.raw.dump());
+        if (df_status == "contradicted_other_tag" || df_status == "ambiguous_multiple_ubox") {
+          forget_bin(desired_tag, "dock_ubox_" + df_status);
+          deliver_reached_bin_slot_ = false;
+          emit_event("FAIL", tag_label + ": dock U-box rejected (" + df_status + ") -> blocking unsafe drop");
+          return false;
+        }
       }
       // Inside a pocket bay (0-turn side-arm or already in RAG reach) OR at ANY non-pocket bin dock where joint1 is
       // already within [0.240, 0.332] m of the bin centre (any front / diagonal / side angle within +-105 deg), place
@@ -5661,13 +9323,66 @@ private:
       const double c = std::cos(park.yaw), s = std::sin(park.yaw);
       bool skip_deep_park = (pocket && pocket_ctx_.side_place);
       bool straight_fwd_trim_only = false;
+      double straight_fwd_min_m = 0.0;
       double straight_fwd_m = 0.0;
       double rx0 = 0.0, ry0 = 0.0, ryaw0 = 0.0;
+      bool base_moved_after_fix = false;
+      // If shallow pocket mouth dock landed slightly short of the newly localized U-box centre (e.g. r_j1 = 340..415 mm),
+      // creep strictly straight forward <= 85 mm along current dock heading when LiDAR footprint clearance stays >= 18 mm.
+      if (pocket && pocket_ctx_.side_place && dock_fix.valid && map_pose(rx0, ry0, ryaw0)) {
+        const double bx_try = dock_fix.bx_center - 0.018 * dock_fix.u_hat_x;
+        const double by_try = dock_fix.by_center - 0.018 * dock_fix.u_hat_y;
+        const double r_j1_try = std::hypot(bx_try - arm_joint1_x_m_, by_try);
+        if (r_j1_try > 0.334 && r_j1_try <= 0.425 && bx_try > 0.16 && std::abs(by_try) < 0.28) {
+          const double disc = 0.312 * 0.312 - by_try * by_try;
+          if (disc > 0.01) {
+            const double trim_m = std::clamp((bx_try - arm_joint1_x_m_) - std::sqrt(disc), 0.015, 0.085);
+            const auto pts_trim = scan_points_base();
+            double min_cl = 1e9;
+            for (const auto & q : pts_trim) {
+              const double xb = q[0] - trim_m, yb = q[1];
+              const double ddx = std::max({footprint_[0] - xb, 0.0, xb - footprint_[1]});
+              const double ddy = std::max({footprint_[2] - yb, 0.0, yb - footprint_[3]});
+              min_cl = std::min(min_cl, std::hypot(ddx, ddy));
+            }
+            double tox = 0.0, toy = 0.0, tyoff = 0.0;
+            if (!pts_trim.empty() && min_cl >= 0.018 &&
+              straight_path_clear(rx0, ry0, rx0 + trim_m * std::cos(ryaw0), ry0 + trim_m * std::sin(ryaw0), 0.005) &&
+              map_to_odom(rx0 + trim_m * std::cos(ryaw0), ry0 + trim_m * std::sin(ryaw0), tox, toy, tyoff))
+            {
+              // Invalidate pre-motion base_link fix BEFORE moving, and preserve `pocket_ctx_.turn_ox/turn_oy` untouched!
+              dock_fix = DockUBoxFix{};
+              base_moved_after_fix = true;
+              ApproachPoint::Goal tgoal;
+              tgoal.target.header.frame_id = "odom";
+              tgoal.target.header.stamp = now();
+              tgoal.target.point.x = tox;
+              tgoal.target.point.y = toy;
+              tgoal.standoff_m = 0.0;
+              tgoal.camera_offset_m = 0.0;
+              tgoal.reverse_max_m = 0.0;
+              tgoal.align_final_yaw = false;
+              tgoal.final_yaw = ryaw0 + tyoff;
+              std::string tout;
+              const bool tok = call_approach(tgoal, tag_label + "_mouth_trim", tout);
+              stop_base();
+              char tbuf[220];
+              std::snprintf(tbuf, sizeof(tbuf),
+                "%s: pocket mouth straight trim +%.0f mm for U-box reach (r_j1 was %.0f mm, clearance %.0f mm, %s)",
+                tag_label.c_str(), trim_m * 1000, r_j1_try * 1000, min_cl * 1000, tok ? "ok" : tout.c_str());
+              emit_event("NAV", tbuf);
+              if (abort_ || dropped_) {return false;}
+            }
+          }
+        }
+      }
       if (!skip_deep_park && map_pose(rx0, ry0, ryaw0)) {
-        const double cx0 = park.x - bin_center_from_tag_m_ * c - rx0;
-        const double cy0 = park.y - bin_center_from_tag_m_ * s - ry0;
-        const double bx0 = std::cos(ryaw0) * cx0 + std::sin(ryaw0) * cy0;
-        const double by0 = -std::sin(ryaw0) * cx0 + std::cos(ryaw0) * cy0;
+        const double bx0 = dock_fix.valid ? dock_fix.bx_center :
+          (std::cos(ryaw0) * (park.x - bin_center_from_tag_m_ * c - rx0) +
+           std::sin(ryaw0) * (park.y - bin_center_from_tag_m_ * s - ry0));
+        const double by0 = dock_fix.valid ? dock_fix.by_center :
+          (-std::sin(ryaw0) * (park.x - bin_center_from_tag_m_ * c - rx0) +
+            std::cos(ryaw0) * (park.y - bin_center_from_tag_m_ * s - ry0));
         const double r_j1_0 = std::hypot(bx0 - arm_joint1_x_m_, by0);
         const double yaw_j1_0 = std::atan2(by0, bx0 - arm_joint1_x_m_);
         if (pocket && bx0 >= 0.195 && bx0 <= 0.268 && std::abs(by0) <= 0.085) {
@@ -5684,13 +9399,38 @@ private:
             "%s: bin centre already in 360-deg RAG reach (chassis %+.0f deg, joint1 %+.0f deg, r_j1=%.0f mm) -> direct place",
             tag_label.c_str(), ryaw0 * 180.0 / M_PI, yaw_j1_0 * 180.0 / M_PI, r_j1_0 * 1000);
           emit_event("LOC3D", sbuf);
-        } else if (!pocket && bx0 > 0.20 && r_j1_0 > 0.332 && r_j1_0 <= 0.470 && std::abs(by0) <= 0.20) {
+        } else if (!pocket && bx0 > 0.20 && r_j1_0 > 0.332 && r_j1_0 <= 0.620 && std::abs(by0) <= 0.26) {
+          // 0.470 / 0.20 / 0.16 -> 0.620 / 0.26 / 0.30 (2026-12-09, real 20261209-203137): just outside the old window
+          // the full park below turned ~55 deg in place, drove 22 cm diagonally and turned back right in front of the
+          // can bin, and a wheel hit it. Straight creep keeps the heading; joint1 takes the lateral offset.
           // Slightly short of reach (~34-46 cm from joint1) with a lateral offset (e.g. close-read shifted bin y by 6-9 cm):
           // creep STRICTLY straight forward along current heading `ryaw0` (0 deg chassis spin!) and let `joint1` aim at `by0`!
           const double disc = 0.295 * 0.295 - by0 * by0;
           if (disc > 0.01) {
-            straight_fwd_m = std::clamp((bx0 - arm_joint1_x_m_) - std::sqrt(disc), 0.02, 0.16);
+            straight_fwd_m = std::clamp((bx0 - arm_joint1_x_m_) - std::sqrt(disc), 0.02, 0.30);
+            // shortest creep that still leaves the bin centre inside the place clamp (r_j1 <= 0.338 m): tried when
+            // the full creep's drive line touches the bin (real 20261211-115859: skipped, PET dropped 3 cm short)
+            const double disc_far = 0.335 * 0.335 - by0 * by0;
+            straight_fwd_min_m = disc_far > 0.0 ?
+              std::clamp((bx0 - arm_joint1_x_m_) - std::sqrt(disc_far), 0.02, straight_fwd_m) : straight_fwd_m;
             straight_fwd_trim_only = true;
+          }
+        }
+      }
+      if (straight_fwd_trim_only && !skip_deep_park && !pocket && straight_fwd_min_m < straight_fwd_m) {
+        double rxs, rys, ryaws;
+        if (map_pose(rxs, rys, ryaws)) {
+          for (double fwd = straight_fwd_m; fwd >= straight_fwd_min_m - 1e-6; fwd -= 0.01) {
+            if (straight_path_clear(rxs, rys, rxs + fwd * std::cos(ryaws), rys + fwd * std::sin(ryaws), sweep_pad_m_)) {
+              if (fwd < straight_fwd_m - 1e-6) {
+                char cbuf[200];
+                std::snprintf(cbuf, sizeof(cbuf), "%s: straight creep shortened %.0f -> %.0f mm (drive line clear, bin "
+                  "centre still in place reach)", tag_label.c_str(), straight_fwd_m * 1000, fwd * 1000);
+                emit_event("NAV", cbuf);
+              }
+              straight_fwd_m = fwd;
+              break;
+            }
           }
         }
       }
@@ -5699,6 +9439,20 @@ private:
       const double goal_mx = straight_fwd_trim_only ? (rx0 + straight_fwd_m * std::cos(ryaw0)) : (park.x - target_dist * c);
       const double goal_my = straight_fwd_trim_only ? (ry0 + straight_fwd_m * std::sin(ryaw0)) : (park.y - target_dist * s);
       const double goal_myaw = straight_fwd_trim_only ? ryaw0 : park.yaw;
+      // the approach controller turns in place onto the park point and onto the final yaw without a costmap check:
+      // in front of a bin both sweeps and the drive line (including straight_fwd_trim_only!) must be clear, else stay
+      // and place from here
+      if (!skip_deep_park && !pocket) {
+        const bool have_p0 = map_pose(rx0, ry0, ryaw0);
+        const bool line_ok = have_p0 && straight_path_clear(rx0, ry0, goal_mx, goal_my, sweep_pad_m_);
+        const bool turns_ok = straight_fwd_trim_only ||
+          (have_p0 && short_leg_turns_clear(rx0, ry0, ryaw0, {goal_mx, goal_my, goal_myaw}));
+        if (!line_ok || !turns_ok) {
+          skip_deep_park = true;
+          emit_event("NAV", tag_label + ": park move skipped (turn sweep / drive line next to the bin not clear) -> "
+            "placing from here");
+        }
+      }
       if (!skip_deep_park && map_to_odom(goal_mx, goal_my, ox, oy, yaw_off)) {
         double final_oyaw = goal_myaw + yaw_off;
         if (pocket && pocket_ctx_.state != PocketState::OUTSIDE) {
@@ -5724,59 +9478,100 @@ private:
         goal.reverse_max_m = 0.0;
         goal.align_final_yaw = true;
         goal.final_yaw = final_oyaw;
+        dock_fix = DockUBoxFix{};
+        base_moved_after_fix = true;
         std::string outcome;
         const bool ok = call_approach(goal, tag_label + "_park", outcome);
+        stop_base();
         emit_event("NAV", tag_label + ": parked at " + std::to_string(target_dist).substr(0, 4) +
           " m from the map tag pose (" + (ok ? "ok" : "not ok") + ", " + outcome + ")");
+        if (abort_ || dropped_) {return false;}
+      }
+      if (base_moved_after_fix) {
+        // Wait briefly after stopping so `/scan` and Pi-camera frames reflect the post-motion stationary pose!
+        sleep_ros(0.22);
+        const DockUBoxFix post_park_fix = localize_bin_ubox_in_base(desired_tag, target_slot, park.x, park.y, park.yaw);
+        if (post_park_fix.valid) {
+          dock_fix = post_park_fix;
+          set_bin_dock_ubox_pose(desired_tag, dock_fix.back_mx, dock_fix.back_my, dock_fix.myaw);
+          park.x = dock_fix.back_mx;
+          park.y = dock_fix.back_my;
+          park.yaw = dock_fix.myaw;
+        } else {
+          const std::string pf_status = post_park_fix.raw.value("status", "unavailable");
+          if (pf_status == "contradicted_other_tag" || pf_status == "ambiguous_multiple_ubox") {
+            forget_bin(desired_tag, "post_park_ubox_" + pf_status);
+            deliver_reached_bin_slot_ = false;
+            emit_event("FAIL", tag_label + ": post-park U-box rejected (" + pf_status + ") -> blocking unsafe drop");
+            return false;
+          }
+        }
       }
       double rx = 0.0, ry = 0.0, ryaw = 0.0;
-      if (map_pose(rx, ry, ryaw)) {
-        const double side_p = pocket_open_side_ >= 0 ? 1.0 : -1.0;
-        const double lxp = -s * side_p, lyp = c * side_p;
-        // For shallow diagonal pocket-mouth drop, aim 22 mm toward opening & 24 mm toward open side (well inside the
-        // 196x246 mm box while keeping r_j1 ~ 0.312 m comfortably inside RAG reach from outside the bay!)
-        const double cx_map = (pocket && pocket_ctx_.side_place) ?
-          (park.x - (bin_center_from_tag_m_ + 0.022) * c + 0.024 * lxp) :
-          (park.x - bin_center_from_tag_m_ * c);
-        const double cy_map = (pocket && pocket_ctx_.side_place) ?
-          (park.y - (bin_center_from_tag_m_ + 0.022) * s + 0.024 * lyp) :
-          (park.y - bin_center_from_tag_m_ * s);
-        const double dmx = cx_map - rx, dmy = cy_map - ry;
-        const double cr = std::cos(ryaw), sr = std::sin(ryaw);
-        const double bx_center = cr * dmx + sr * dmy;
-        const double by_center = -sr * dmx + cr * dmy;
+      const bool have_final_map = map_pose(rx, ry, ryaw);
+      if (dock_fix.valid || have_final_map) {
+        double bx_center = 0.0, by_center = 0.0;
+        if (dock_fix.valid) {
+          // Direct base_link U-box midpoint: zero lateral wall bias (dead-centre between the two 160 mm side walls!),
+          // and 18 mm toward the front opening for diagonal pocket-mouth drops.
+          const double open_shift = (pocket && pocket_ctx_.side_place) ? 0.018 : 0.0;
+          bx_center = dock_fix.bx_center - open_shift * dock_fix.u_hat_x;
+          by_center = dock_fix.by_center - open_shift * dock_fix.u_hat_y;
+        } else {
+          const double side_p = pocket_open_side_ >= 0 ? 1.0 : -1.0;
+          const double lxp = -s * side_p, lyp = c * side_p;
+          const double cx_map = (pocket && pocket_ctx_.side_place) ?
+            (park.x - (bin_center_from_tag_m_ + 0.022) * c + 0.004 * lxp) :
+            (park.x - bin_center_from_tag_m_ * c);
+          const double cy_map = (pocket && pocket_ctx_.side_place) ?
+            (park.y - (bin_center_from_tag_m_ + 0.022) * s + 0.004 * lyp) :
+            (park.y - bin_center_from_tag_m_ * s);
+          const double dmx = cx_map - rx, dmy = cy_map - ry;
+          const double cr = std::cos(ryaw), sr = std::sin(ryaw);
+          bx_center = cr * dmx + sr * dmy;
+          by_center = -sr * dmx + cr * dmy;
+        }
         const double rx_j1 = bx_center - arm_joint1_x_m_, ry_j1 = by_center;
         const double r_j1 = std::hypot(rx_j1, ry_j1);
         const double yaw_j1 = std::atan2(ry_j1, rx_j1);
         if ((pocket && pocket_ctx_.side_place) || std::abs(yaw_j1) > 0.08) {
-          if (r_j1 >= 0.22 && r_j1 <= 0.38 && std::abs(yaw_j1) <= 2.10) {
-            const double r_clamped = std::clamp(r_j1, 0.260, 0.325);
+          if (r_j1 >= 0.22 && r_j1 <= 0.42 && std::abs(yaw_j1) <= 2.10) {
+            const double r_clamped = std::clamp(r_j1, 0.260, 0.338);
             bin_place_xy = std::array<double, 2>{
               arm_joint1_x_m_ + r_clamped * std::cos(yaw_j1),
               r_clamped * std::sin(yaw_j1)};
-            char pbuf[220];
+            char pbuf[240];
             std::snprintf(pbuf, sizeof(pbuf),
-              "%s: multi-angle arm place target in base_link (%.0f, %+.0f) mm (joint1 %+.0f deg, r_j1=%.0f mm) -> clamped (%.0f, %+.0f) mm",
-              tag_label.c_str(), bx_center * 1000, by_center * 1000, yaw_j1 * 180.0 / M_PI, r_j1 * 1000,
-              (*bin_place_xy)[0] * 1000, (*bin_place_xy)[1] * 1000);
+              "%s: multi-angle arm place target in base_link (%.0f, %+.0f) mm [src=%s] (joint1 %+.0f deg, r_j1=%.0f mm) -> clamped (%.0f, %+.0f) mm",
+              tag_label.c_str(), bx_center * 1000, by_center * 1000, dock_fix.valid ? "local_ubox" : "map_tag",
+              yaw_j1 * 180.0 / M_PI, r_j1 * 1000, (*bin_place_xy)[0] * 1000, (*bin_place_xy)[1] * 1000);
             emit_event("LOC3D", pbuf);
           }
-        } else if ((pocket || park.n > 0) && bx_center > 0.14 && bx_center < 0.36 && std::abs(by_center) < 0.14 &&
-          (pocket || std::abs(by_center) > 0.012 || std::abs(bx_center - 0.232) > 0.015))
+        } else if ((pocket || park.n > 0 || dock_fix.valid) && bx_center > 0.14 && bx_center < 0.36 && std::abs(by_center) < 0.14 &&
+          (pocket || dock_fix.valid || std::abs(by_center) > 0.012 || std::abs(bx_center - 0.232) > 0.015))
         {
           bin_place_xy = std::array<double, 2>{
             std::clamp(bx_center, 0.205, 0.258), std::clamp(by_center, -0.075, 0.075)};
-          char pbuf[200];
+          char pbuf[220];
           std::snprintf(pbuf, sizeof(pbuf),
-            "%s: arm place target in base_link (%.0f, %+.0f) mm -> clamped (%.0f, %+.0f) mm",
-            tag_label.c_str(), bx_center * 1000, by_center * 1000,
+            "%s: arm place target in base_link (%.0f, %+.0f) mm [src=%s] -> clamped (%.0f, %+.0f) mm",
+            tag_label.c_str(), bx_center * 1000, by_center * 1000, dock_fix.valid ? "local_ubox" : "map_tag",
             (*bin_place_xy)[0] * 1000, (*bin_place_xy)[1] * 1000);
           emit_event("LOC3D", pbuf);
         }
+        // no place target and the bin's near wall is past gpt_action's default spot (232 mm): the item would land on
+        // the floor in front of the bin (real 20261211-115859, bin centre 361 mm ahead) -> refuse instead of dropping
+        if (!bin_place_xy && bx_center - 0.098 > 0.245) {
+          char rbuf[200];
+          std::snprintf(rbuf, sizeof(rbuf), "%s: bin centre (%.0f, %+.0f) mm is out of arm reach and the park move was "
+            "skipped -> not dropping in front of the bin", tag_label.c_str(), bx_center * 1000, by_center * 1000);
+          emit_event("FAIL", rbuf);
+          return false;
+        }
       }
     }
-    carrying_ = false;   // the place opens the gripper on purpose
     if (place_backend_ == "gpt_action") {
+      carrying_ = false;   // gpt_action opens the gripper on purpose
       // gpt_action: Pi-camera tag parking (0.33 m; straight_trim_only inside pocket!) -> RAG over-lip place -> verify.
       if (pocket) {pocket_ctx_.state = PocketState::AT_PLACE;}
       struct ResetPlaceXy { std::optional<std::array<double, 2>> & dst; ~ResetPlaceXy() {dst.reset();} } guard_xy{gpt_place_xy_};
@@ -5786,27 +9581,13 @@ private:
         class_word_for_tag(desired_tag, tag_can_, tag_paper_) + " 수거함에 넣어", gpt_place_timeout_s_, unused, pocket);
       stop_base();
       if (r == "placed_in_bin_verified" || r == "placed_in_bin_unverified") {
-        if (!read_bin(desired_tag)) {
-          double pan_tag = 0.0;
-          double prx = 0.0, pry = 0.0, pryaw = 0.0;
-          if (map_pose(prx, pry, pryaw)) {
-            const double dmx = bin->x - prx, dmy = bin->y - pry;
-            const double bx_t = std::cos(pryaw) * dmx + std::sin(pryaw) * dmy;
-            const double by_t = -std::sin(pryaw) * dmx + std::cos(pryaw) * dmy;
-            pan_tag = std::atan2(by_t, bx_t - arm_joint1_x_m_);
-          } else if (pocket && pocket_ctx_.side_place) {
-            pan_tag = (pocket_open_side_ >= 0 ? 1.0 : -1.0) * (M_PI / 2.0);
-          }
-          if ((pocket && pocket_ctx_.side_place) || std::abs(pan_tag) > 0.18) {
-            read_bin_tags(1.0, pan_tag);
-          }
-        }
         place_verified_ = judge_place(desired_tag, r == "placed_in_bin_verified");
+        if (!place_verified_ && r == "placed_in_bin_unverified") {recheck_floor_after_place(tag_label);}
       } else {
         place_verified_ = false;
         emit_event("FAIL", "bin place " + std::to_string(desired_tag) + ": " + r);
         if (!pocket) {
-          trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit");
+          trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit", true);
         }
         return false;
       }
@@ -5828,22 +9609,30 @@ private:
     if (place_backend_ == "vla") {
       // Trained SmolVLA `bin_approach_and_place` leg (uses Front Pi Camera V2 dynamically inside `vla_infer_worker.py`)
       if (pocket) {pocket_ctx_.state = PocketState::AT_PLACE;}
+      const auto pre_bl = capture_bin_pre_release_baseline(desired_tag);
       const std::string place_prompt =
         desired_tag == tag_can_ ? "place the can into the can recycling bin" :
         desired_tag == tag_paper_ ? "place the paper pack into the paper recycling bin" :
         "place the pet bottle into the pet recycling bin";
+      carrying_ = false;
       set_rgbd(true);
+      move_arm_and_gripper(kVlaBinPlaceStart, gripper_close_m_, 2.0);
       const std::string vla_res = run_vla_phase(place_prompt, "place_bin_" + std::to_string(desired_tag));
       stop_base();
       if (vla_res != "DONE") {
         set_rgbd(false);
         emit_event("FAIL", "vla bin place " + std::to_string(desired_tag) + ": " + vla_res);
         if (!pocket) {
-          trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit");
+          trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit", true);
         }
         return false;
       }
-      place_verified_ = verify_with_fresh_observation();
+      sleep_ros(0.30);
+      const rclcpp::Time vla_release_stamp = now();
+      {
+        const auto pc = measure_item_in_bin(desired_tag, vla_release_stamp, &pre_bl);
+        place_verified_ = judge_place(desired_tag, pc.value("in_bin", false), pc, "vla_depth_bin_box");
+      }
       set_rgbd(false);
       stow_arm_home(false);
       if (pocket) {
@@ -5855,13 +9644,38 @@ private:
         }
         return true;
       }
-      trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit");
+      trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit", true);
       return true;
     }
-    align_and_drop_into_bin(desired_tag);
-    verify_with_fresh_observation();
+    const auto pre_bl = capture_bin_pre_release_baseline(desired_tag);
+    rclcpp::Time mission_release_stamp = now();
+    if (!align_and_drop_into_bin(desired_tag, bin_place_xy, mission_release_stamp)) {
+      place_verified_ = false;
+      if (abort_ || uncertain_low_release_latched_.load()) {
+        stop_base();
+        return false;
+      }
+      if (!pocket) {
+        trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit", true);
+      }
+      return false;
+    }
+    {
+      const auto pc = measure_item_in_bin(desired_tag, mission_release_stamp, &pre_bl);
+      place_verified_ = judge_place(desired_tag, pc.value("in_bin", false), pc, "mission_depth_bin_box");
+    }
     set_rgbd(false);
     stow_arm_home(false);
+    if (pocket) {
+      if (!pocket_exit_retry(bin->x, bin->y, bin->yaw, "bin_pocket_" + std::to_string(desired_tag))) {
+        abort_ = true;
+        publish_hold();
+        emit_event("HOLD_STOP", "pocket exit failed after mission placement -> blocking Nav2 for safety");
+        return false;
+      }
+      return true;
+    }
+    trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit", true);
     return true;
   }
 
@@ -5875,12 +9689,25 @@ private:
 
   void send_arm(const std::array<double, 4> & q, double duration_s)
   {
+    if (uncertain_low_release_latched_.load() ||
+      (arm_motion_inhibited_until_fjt_clear_.load() && !ensure_no_unresolved_arm_fjt(0.5)))
+    {
+      RCLCPP_WARN(get_logger(), "팔 동작 전송 차단 | 놓기 상태 또는 이전 동작 미확인");
+      return;
+    }
     trajectory_msgs::msg::JointTrajectory t;
     t.joint_names = {"joint1", "joint2", "joint3", "joint4"};
     trajectory_msgs::msg::JointTrajectoryPoint pt;
     pt.positions = {q[0], q[1], q[2], q[3]};
     pt.time_from_start = rclcpp::Duration::from_seconds(duration_s);
     t.points.push_back(pt);
+    std::lock_guard<std::mutex> fjt_lk(arm_fjt_owner_mutex_);
+    if (uncertain_low_release_latched_.load() || active_arm_fjt_ != nullptr ||
+      arm_motion_inhibited_until_fjt_clear_.load())
+    {
+      RCLCPP_WARN(get_logger(), "팔 동작 전송 차단 | 이전 동작이 진행 중이거나 미완료");
+      return;
+    }
     arm_pub_->publish(t);
   }
 
@@ -5891,21 +9718,30 @@ private:
     return m;
   }
 
-  // Brisk search/look arm timing (sim: 1.55 rad/s + 0.24 s; real Dynamixels: 1.32 rad/s + 0.34 s + 0.045 rad gravity-sag tol)
+  // Fast rest-to-rest quintic search/look arm timing requiring FRESH post-command 4-joint feedback within `reach_tol`!
   bool move_arm_wait(const std::array<double, 4> & q)
   {
     if (dry_run_) {return true;}
+    if (uncertain_low_release_latched_.load() ||
+      (arm_motion_inhibited_until_fjt_clear_.load() && !ensure_no_unresolved_arm_fjt(1.0)))
+    {
+      RCLCPP_WARN(get_logger(), "팔 이동 대기 차단 | 놓기 상태 또는 이전 동작 미확인");
+      return false;
+    }
     const bool sim_clock = get_parameter("use_sim_time").as_bool();
-    const double speed = sim_clock ? 1.55 : 1.32;
-    const double ramp = sim_clock ? 0.24 : 0.34;
-    const double reach_tol = sim_clock ? 0.030 : 0.045;
+    const double speed = sim_clock ? 1.85 : 1.75;
+    const double ramp = sim_clock ? 0.22 : 0.25;
+    const double reach_tol = sim_clock ? 0.032 : 0.048;
     for (int attempt = 0; attempt < 2 && !abort_; ++attempt) {
-      const double dur = std::clamp(max_abs_diff(arm_q(), q) / speed + ramp, 0.36, 2.8);
-      send_arm(q, dur);
+      wait_arm_still(0.8, 0.08, 0.004);
+      const double dur = std::clamp(max_abs_diff(arm_q(), q) / speed + ramp, 0.30, 2.4);
+      const auto cmd_t0 = std::chrono::steady_clock::now();
+      const int64_t cmd_ros_ns = now().nanoseconds();
+      send_arm_rest(q, dur);
       const auto timer = ros_timer();
-      while (!abort_ && !timer.expired(dur + (sim_clock ? 1.5 : 0.9))) {
+      while (!abort_ && !timer.expired(dur + (sim_clock ? 1.5 : 0.75))) {
         std::this_thread::sleep_for(30ms);
-        if (timer.elapsed() >= dur && max_abs_diff(arm_q(), q) < reach_tol)
+        if (timer.elapsed() >= dur && verify_fresh_arm_pose(q, reach_tol, cmd_t0, 0.35, cmd_ros_ns))
         {
           return true;
         }
@@ -5969,6 +9805,7 @@ private:
     if (!moving || !res->success || res->message.find(" 0 detections") == std::string::npos) {
       emit_event(query ? "VERIFY" : "SEARCH", (res->success ? "capture " : "capture FAILED ") + res->message);
     }
+    if (!query) {drain_candidate_checks(0.0);}
     return res->success ? res : nullptr;
   }
 
@@ -6008,6 +9845,14 @@ private:
       } else {
         wait_arm_still(1.5, 0.14, 0.0020);
       }
+      if (k == 0 && !dry_run_) {
+        wait_gripper_reached(gripper_open_m_, 1.0);   // the GPT image shows the open fingers, like the pick view
+        // Only pre-fire VLM pick before the 0.3 s depth spot-check when the target was already confirmed by >= 2 sightings
+        // and >= 120 pts (never on single-frame carpet noise or duplicate suspects, avoiding bare-floor VLM calls & 4.5 s cancel waits!)
+        if (t.n_obs >= 2 && t.n_pts >= 120 && dup_of_.count(t.id) == 0) {
+          gpt_prefetch_pick(q);
+        }
+      }
       const auto res = search_capture("verify_" + std::to_string(t.id) + "_" + std::to_string(k), &t);
       if (!res) {continue;}
       if (res->query_target_id >= 0) {
@@ -6032,58 +9877,204 @@ private:
     return SpotCheck::UNSEEN;
   }
 
-  // gpt_action's image grasp check for the last pick: 1 holding, 0 not holding, -1 no answer (gripper position
-  // alone decides). Waits until grasp_check_wait_s after the pick result arrived.
-  int grasp_check()
+  struct GraspCheckVerdict
   {
+    enum Status { HELD, EMPTY, UNCLEAR, NO_ANSWER } status{NO_ANSWER};
+    bool transparent{false};
+    double frame_gripper_m{0.0};
+    std::string frame_id;
+    std::string reason;
+  };
+
+  // gpt_action's 3-way image grasp check for the last pick: HELD / EMPTY / UNCLEAR / NO_ANSWER.
+  // Matches by request id `gpt_last_completed_id_` (handles both early arrival before /gpt_action/result and late
+  // responses from previous picks), falling back to timestamped legacy messages only when req_id is absent.
+  GraspCheckVerdict grasp_check()
+  {
+    GraspCheckVerdict v;
+    if (pick_backend_ != "gpt_action" || !gpt_action_running()) {
+      // VLA pick: gpt_action/gemini_action was not the pick executor, so no /gpt_action/grasp_check will arrive for this pick.
+      // No gripper current either (Isaac): the local wrist depth check stands in for it.
+      if (depth_grasp_check_ && !dry_run_ && !read_grip_snapshot().has_current) {return depth_grasp_check();}
+      emit_event("VERIFY", "image grasp check: skipped for VLA pick; " + gripper_text() + " decides");
+      return v;
+    }
     std::chrono::steady_clock::time_point result_rx;
+    int64_t want_id = -1;
     {
       std::lock_guard<std::mutex> lock(gpt_mutex_);
       result_rx = gpt_result_rx_;
+      want_id = gpt_last_completed_id_;
     }
-    const auto deadline = result_rx + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-      std::chrono::duration<double>(grasp_check_wait_s_));
+    const auto deadline = (result_rx.time_since_epoch().count() > 0 ? result_rx : std::chrono::steady_clock::now()) +
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(grasp_check_wait_s_));
     std::string raw;
     while (!abort_) {
       {
         std::lock_guard<std::mutex> lock(gpt_mutex_);
-        if (grasp_check_rx_ >= result_rx && !grasp_check_raw_.empty()) {raw = grasp_check_raw_;}
+        if (want_id >= 0) {
+          const auto it = grasp_check_by_id_.find(want_id);
+          if (it != grasp_check_by_id_.end()) {
+            raw = it->second;
+            grasp_check_by_id_.erase(it);
+          }
+        }
+        if (raw.empty() && grasp_check_rx_ >= result_rx && !grasp_check_raw_.empty()) {
+          raw = grasp_check_raw_;
+          grasp_check_raw_.clear();
+        }
       }
       if (!raw.empty() || std::chrono::steady_clock::now() >= deadline) {break;}
       std::this_thread::sleep_for(50ms);
     }
+    if (abort_) {return v;}
     if (raw.empty()) {
       emit_event("VERIFY", "image grasp check: no answer within " + std::to_string(grasp_check_wait_s_).substr(0, 3) +
         " s of the pick; " + gripper_text() + " decides");
-      return -1;
+      return v;
     }
-    nlohmann::json j;
+    double req_s = 0.0;
     try {
-      j = nlohmann::json::parse(raw);
+      const nlohmann::json j = nlohmann::json::parse(raw);
+      if (!j.is_object()) {throw std::runtime_error("not a JSON object");}
+      if (j.contains("transparent") && j["transparent"].is_boolean()) {v.transparent = j["transparent"].get<bool>();}
+      if (j.contains("gripper_m") && j["gripper_m"].is_number()) {v.frame_gripper_m = j["gripper_m"].get<double>();}
+      if (j.contains("id") && j["id"].is_string()) {v.frame_id = j["id"].get<std::string>();}
+      if (j.contains("reason") && j["reason"].is_string()) {v.reason = j["reason"].get<std::string>();}
+      if (j.contains("request_s") && j["request_s"].is_number()) {req_s = j["request_s"].get<double>();}
+      const std::string st = (j.contains("status") && j["status"].is_string()) ? j["status"].get<std::string>() : "";
+      const auto h = j.contains("holding") ? j["holding"] : nlohmann::json(nullptr);
+      if (st == "held" || (st.empty() && h.is_boolean() && h.get<bool>())) {
+        v.status = GraspCheckVerdict::HELD;
+      } else if (st == "empty" || (st.empty() && h.is_boolean() && !h.get<bool>())) {
+        v.status = GraspCheckVerdict::EMPTY;
+      } else if (st == "unclear") {
+        v.status = GraspCheckVerdict::UNCLEAR;
+      } else {
+        v.status = GraspCheckVerdict::NO_ANSWER;
+      }
     } catch (const std::exception &) {
       emit_event("VERIFY", "image grasp check: unreadable answer; " + gripper_text() + " decides");
-      return -1;
+      return v;
     }
-    const auto h = j.value("holding", nlohmann::json(nullptr));
-    char buf[320];
+    const char * label_txt =
+      v.status == GraspCheckVerdict::HELD ? "holding" :
+      v.status == GraspCheckVerdict::EMPTY ? "NOT holding (empty)" :
+      v.status == GraspCheckVerdict::UNCLEAR ? "UNCLEAR" : "no verdict";
+    char buf[360];
     std::snprintf(buf, sizeof(buf), "image grasp check: %s (%s), GPT %.2f s, %s, frame %s",
-      h.is_boolean() ? (h.get<bool>() ? "holding" : "NOT holding") : "no verdict",
-      j.value("reason", "").c_str(), j.value("request_s", 0.0), gripper_text().c_str(), j.value("id", "").c_str());
+      label_txt, v.reason.c_str(), req_s, gripper_text().c_str(), v.frame_id.c_str());
     emit_event("VERIFY", buf);
-    return h.is_boolean() ? (h.get<bool>() ? 1 : 0) : -1;
+    return v;
   }
 
-  void mark_target(int id, const std::string & status)
+  // Isaac-only image grasp check (no gripper current, no gpt_action): the wrist camera moves with the gripper, so a
+  // held item always shows up in the right / upper part of the wrist image 55-200 mm away (the gripper body itself is
+  // nearer, ~30-55 mm), while an empty gripper at the carry pose sees far background there. The ROI covers the side
+  // too: a paper pack gripped lying sideways sat right of the gripper, below the first (upper-middle only) ROI, and was
+  // dropped as "empty" (Isaac 20261210-100640, truth z 0.34 m). Isaac bags 2026-12-09/10: held >= 0.37 of the ROI
+  // (1466 frames incl. that pack), empty at carry / look 0.03, frozen frame <= 0.08; empty at the low pick pose with
+  // the missed item on the floor in view 0.21 -> checked at the carry pose only. Isaac sometimes re-sends an old
+  // frozen wrist image (byte-identical, gripper empty) while an item is held, so: HELD as soon as one frame shows the
+  // item; EMPTY only when >= depth_grasp_min_frames distinct frames all show none. Real D435 reads nothing that close
+  // (held item = no depth), so the real robot uses the current instead.
+  GraspCheckVerdict depth_grasp_check()
   {
+    GraspCheckVerdict v;
+    if (max_abs_diff(arm_q(), kCarryPose) > 0.06) {stow_arm_home(true);}   // floor out of the near band
+    bool was_on = false;
+    {
+      std::lock_guard<std::mutex> lock(pi_sub_mutex_);
+      was_on = static_cast<bool>(frame_sub_);
+    }
+    set_rgbd(true);
+    uint64_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      seq = latest_frame_seq_;
+    }
+    std::set<size_t> seen;
+    double best = 0.0;
+    int n_frames = 0;
+    std::string scores;
+    const auto timer = ros_timer();
+    while (!timer.expired(depth_grasp_window_s_) && !abort_) {
+      factrio_interfaces::msg::RgbdFrame::ConstSharedPtr f;
+      {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        if (latest_frame_seq_ > seq && latest_frame_) {
+          f = latest_frame_;
+          seq = latest_frame_seq_;
+        }
+      }
+      if (!f || f->depth.data.empty()) {
+        sleep_ros(0.05);
+        continue;
+      }
+      const size_t h = std::hash<std::string_view>{}(std::string_view(
+          reinterpret_cast<const char *>(f->depth.data.data()), f->depth.data.size()));
+      if (!seen.insert(h).second) {continue;}   // a repeated (frozen) image counts once
+      cv::Mat db(1, static_cast<int>(f->depth.data.size()), CV_8UC1, const_cast<unsigned char *>(f->depth.data.data()));
+      const cv::Mat depth = cv::imdecode(db, cv::IMREAD_UNCHANGED);
+      if (depth.empty() || depth.type() != CV_16UC1) {continue;}
+      const cv::Rect roi(
+        static_cast<int>(0.45 * depth.cols), static_cast<int>(0.05 * depth.rows),
+        static_cast<int>(0.55 * depth.cols), static_cast<int>(0.75 * depth.rows));
+      const cv::Mat r = depth(roi);
+      const cv::Mat near = (r > static_cast<uint16_t>(depth_grasp_body_mm_)) &
+        (r <= static_cast<uint16_t>(depth_grasp_near_mm_));
+      const double frac = static_cast<double>(cv::countNonZero(near)) / std::max(1, r.rows * r.cols);
+      ++n_frames;
+      best = std::max(best, frac);
+      char sb[16];
+      std::snprintf(sb, sizeof(sb), "%s%.2f", scores.empty() ? "" : " ", frac);
+      scores += sb;
+      if (frac >= depth_grasp_held_min_) {break;}
+    }
+    if (!was_on) {set_rgbd(false);}
+    char buf[320];
+    if (best >= depth_grasp_held_min_) {
+      v.status = GraspCheckVerdict::HELD;
+    } else if (n_frames >= depth_grasp_min_frames_ && best <= depth_grasp_empty_max_) {
+      v.status = GraspCheckVerdict::EMPTY;
+    } else {
+      v.status = GraspCheckVerdict::UNCLEAR;
+    }
+    v.reason = "wrist depth ROI " + std::to_string(std::lround(depth_grasp_body_mm_)) + "-" +
+      std::to_string(std::lround(depth_grasp_near_mm_)) + " mm";
+    std::snprintf(buf, sizeof(buf),
+      "image grasp check (wrist depth, sim): %s | ROI near fraction max %.2f over %d distinct frames [%s] "
+      "(held >= %.2f, empty <= %.2f with >= %d frames), %s",
+      v.status == GraspCheckVerdict::HELD ? "holding" :
+      v.status == GraspCheckVerdict::EMPTY ? "NOT holding (empty)" : "UNCLEAR",
+      best, n_frames, scores.c_str(), depth_grasp_held_min_, depth_grasp_empty_max_, depth_grasp_min_frames_,
+      gripper_text().c_str());
+    emit_event("VERIFY", buf);
+    return v;
+  }
+
+  // gpt_action_node is up: it publishes /gpt_action/result. Not the /gpt_action/instruction subscriber count: a bag
+  // recorder subscribes too (Isaac 20261210-095600: BAG=1 VLA run waited 5 s per pick for a gpt check never coming)
+  bool gpt_action_running()
+  {
+    return count_publishers("/gpt_action/result") > 0;
+  }
+
+  bool mark_target(int id, const std::string & status)
+  {
+    if (dry_run_) {return true;}
     auto req = std::make_shared<MarkTarget::Request>();
     req->id = id;
     req->status = status;
     const auto res = call_service(mark_client_, req, 3.0);
     emit_event("SEARCH", res ? res->message : "mark #" + std::to_string(id) + " " + status + " failed: no service");
+    return res != nullptr && res->success;
   }
 
   // Scan postures at the current base pose (stop-and-shoot); false only on abort.
-  bool run_search_scan(const std::string & vp_label, const std::vector<double> & postures_flat)
+  bool run_search_scan(
+    const std::string & vp_label, const std::vector<double> & postures_flat,
+    bool stop_on_confirmed_due = false)
   {
     const size_t n = postures_flat.size() / 4;
     emit_event("SEARCH", vp_label + ": scanning " + std::to_string(n) + " frames");
@@ -6099,14 +10090,13 @@ private:
       gripper_pub_->publish(g);
     }
     int ok = 0;
+    const bool has_vlm_cand_check = count_publishers("/gpt_action/candidate_check") > 0;
     for (size_t k = 0; k < n; ++k) {
       if (abort_) {return false;}
       const std::array<double, 4> q{postures_flat[4 * k], postures_flat[4 * k + 1],
         postures_flat[4 * k + 2], postures_flat[4 * k + 3]};
-      // Concurrent far/mid AprilTag pre-reading whenever the wrist arm swings >= 26 deg clear of the Front Pi Camera!
-      if (enable_drop_leg_) {
-        set_pi_tags(std::abs(q[0]) >= 0.45);
-      }
+      // Bin tags are surveyed in one dedicated pass after object search; do not opportunistically re-read them here.
+      set_pi_tags(false);
       char label[32];
       std::snprintf(label, sizeof(label), "%s_%02zu", vp_label.c_str(), k);
       if (!move_arm_wait(q)) {
@@ -6117,6 +10107,14 @@ private:
       }
       sleep_ros(search_settle_s_);
       ok += search_capture(label) ? 1 : 0;
+      if (stop_on_confirmed_due && k + 1 < n) {
+        drain_candidate_checks(0.0);
+        if (confirmed_due_targets(has_vlm_cand_check) >= 1) {
+          emit_event("SEARCH", vp_label + ": confirmed candidate ready after " + std::string(label) +
+            " -> returning to pick loop immediately");
+          break;
+        }
+      }
     }
     set_pi_tags(false);
     emit_event("SEARCH", vp_label + ": " + std::to_string(ok) + "/" + std::to_string(n) + " captures processed");
@@ -6159,7 +10157,7 @@ private:
     const std::vector<factrio_interfaces::msg::TrashTarget> & reg) const
   {
     for (const auto & o : reg) {
-      if (o.id >= t.id || (o.status != "skipped" && o.status != "failed")) {continue;}
+      if (o.id >= t.id || o.status != "failed") {continue;}
       const double gate = std::max(given_up_radius_m_, 0.5 * std::max(o.length_m, t.length_m) + 0.05);
       if (std::hypot(o.position.x - t.position.x, o.position.y - t.position.y) < gate) {return true;}
     }
@@ -6216,14 +10214,257 @@ private:
     }
   }
 
+  void on_candidate_frame_meta(const sensor_msgs::msg::CompressedImage & msg)
+  {
+    if (count_publishers("/gpt_action/candidate_check") == 0) {return;}
+    try {
+      const auto meta = nlohmann::json::parse(msg.header.frame_id);
+      if (!meta.is_object() || !meta.contains("items") || !meta["items"].is_array()) {return;}
+      const std::string msg_run = meta.value("run_id", "");
+      uint64_t seq = 0;
+      if (meta.contains("seq") && meta["seq"].is_number_unsigned()) {seq = meta["seq"].get<uint64_t>();}
+      else if (meta.contains("seq") && meta["seq"].is_number_integer()) {seq = static_cast<uint64_t>(std::max<int64_t>(0, meta["seq"].get<int64_t>()));}
+      const auto rx_now = std::chrono::steady_clock::now();
+      std::lock_guard<std::mutex> lk(cand_check_mutex_);
+      if (active_cand_run_id_.empty() || msg_run != active_cand_run_id_) {return;}
+      for (const auto & it : meta["items"]) {
+        if (!it.is_object() || !it.contains("id") || !it["id"].is_number_integer()) {continue;}
+        const int id = it["id"].get<int>();
+        if (id < 0) {continue;}
+        const auto key = std::make_pair(seq, id);
+        if (completed_cand_keys_.count(key) > 0) {continue;}   // result arrived before frame metadata
+        double xm = 0.0, ym = 0.0;
+        bool has_xy = false;
+        if (it.contains("xy_mm") && it["xy_mm"].is_array() && it["xy_mm"].size() >= 2 &&
+          it["xy_mm"][0].is_number() && it["xy_mm"][1].is_number())
+        {
+          xm = it["xy_mm"][0].get<double>() * 0.001;
+          ym = it["xy_mm"][1].get<double>() * 0.001;
+          has_xy = true;
+        }
+        pending_cand_keys_[key] = {rx_now, xm, ym, has_xy, meta.value("label", "")};
+        cand_capture_xy_[id] = {xm, ym, has_xy};
+      }
+    } catch (const std::exception &) {}
+  }
+
+  void on_candidate_check_msg(const std::string & data)
+  {
+    try {
+      auto j = nlohmann::json::parse(data);
+      if (!j.is_object() || !j.contains("items") || !j["items"].is_array()) {return;}
+      const std::string msg_run = j.value("run_id", "");
+      uint64_t seq = 0;
+      if (j.contains("seq") && j["seq"].is_number_unsigned()) {seq = j["seq"].get<uint64_t>();}
+      else if (j.contains("seq") && j["seq"].is_number_integer()) {seq = static_cast<uint64_t>(std::max<int64_t>(0, j["seq"].get<int64_t>()));}
+      {
+        std::lock_guard<std::mutex> lk(cand_check_mutex_);
+        if (active_cand_run_id_.empty() || msg_run != active_cand_run_id_) {return;}
+        for (const auto & it : j["items"]) {
+          if (it.is_object() && it.contains("id") && it["id"].is_number_integer()) {
+            const auto key = std::make_pair(seq, it["id"].get<int>());
+            pending_cand_keys_.erase(key);
+            completed_cand_keys_.insert(key);
+          }
+        }
+        cand_check_inbox_.push_back(std::move(j));
+      }
+      cand_check_cv_.notify_all();
+    } catch (const std::exception &) {}
+  }
+
+  // Pure decision (mirrored in tools/run_recalc.py): raw VLM candidate status + prior registry state + service outcome -> applied transition.
+  static nlohmann::json candidate_check_decision(const nlohmann::json & in)
+  {
+    const std::string st = in.value("status", "unclear");
+    if (st != "not_trash") {
+      return nlohmann::json{{"keep", true}, {"action", "keep_candidate"}};
+    }
+    if (in.value("confirmed_prior", false)) {
+      return nlohmann::json{{"keep", true}, {"action", "keep_confirmed_prior"}};
+    }
+    const std::string prior = in.value("prior_status", "candidate");
+    if (prior.empty() || prior == "picked" || prior == "gone") {
+      return nlohmann::json{{"keep", false}, {"action", std::string("no_op_") + (prior.empty() ? "missing" : prior)}};
+    }
+    if (!in.value("service_ok", true)) {
+      return nlohmann::json{{"keep", true}, {"action", "mark_gone_failed"}};
+    }
+    return nlohmann::json{{"keep", false}, {"action", "mark_gone"}};
+  }
+
+  // Called ONLY on mission_worker_ (never on the rclcpp::spin callback thread): waits briefly for any in-flight
+  // minimal VLM candidate checks on open candidates, logs raw verdicts, and marks non-trash structures/noise "gone".
+  void drain_candidate_checks(double wait_s)
+  {
+    if (wait_s > 0.0 && !abort_ && count_publishers("/gpt_action/candidate_check") > 0) {
+      std::set<int> open_ids;
+      for (const auto & t : registry()) {
+        if (t.status == "candidate") {open_ids.insert(t.id);}
+      }
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(wait_s);
+      std::unique_lock<std::mutex> lk(cand_check_mutex_);
+      while (!abort_ && std::chrono::steady_clock::now() < deadline) {
+        const auto now_tp = std::chrono::steady_clock::now();
+        bool any_inflight = false;
+        for (auto it = pending_cand_keys_.begin(); it != pending_cand_keys_.end(); ) {
+          const double age = std::chrono::duration<double>(now_tp - it->second.sent).count();
+          if (age > 6.5) {
+            it = pending_cand_keys_.erase(it);
+          } else {
+            if (open_ids.count(it->first.second) > 0) {any_inflight = true;}
+            ++it;
+          }
+        }
+        if (!any_inflight) {break;}
+        cand_check_cv_.wait_for(lk, 60ms);
+      }
+    }
+
+    std::vector<nlohmann::json> batch;
+    std::string expected_run;
+    std::map<int, CandCapSpot> cap_xy_snap;
+    {
+      std::lock_guard<std::mutex> lk(cand_check_mutex_);
+      expected_run = active_cand_run_id_;
+      batch.swap(cand_check_inbox_);
+      cap_xy_snap = cand_capture_xy_;
+    }
+    if (batch.empty() || expected_run.empty()) {return;}
+
+    std::map<int, std::string> working_status_by_id;
+    std::map<int, std::array<double, 2>> pos_by_id;
+    for (const auto & rt : registry()) {
+      working_status_by_id[rt.id] = rt.status;
+      pos_by_id[rt.id] = {rt.position.x, rt.position.y};
+    }
+    bool marked_any = false;
+    for (const auto & msg : batch) {
+      const std::string msg_run = msg.value("run_id", "");
+      if (msg_run != expected_run) {continue;}
+      uint64_t seq = 0;
+      if (msg.contains("seq") && msg["seq"].is_number_unsigned()) {seq = msg["seq"].get<uint64_t>();}
+      else if (msg.contains("seq") && msg["seq"].is_number_integer()) {seq = static_cast<uint64_t>(std::max<int64_t>(0, msg["seq"].get<int64_t>()));}
+      const std::string label = msg.value("label", "");
+      const std::string frame = msg.value("frame", "");
+      const double req_s = msg.value("request_s", 0.0);
+      for (const auto & it : msg["items"]) {
+        if (!it.is_object() || !it.contains("id") || !it["id"].is_number_integer()) {continue;}
+        const int id = it["id"].get<int>();
+        if (id < 0) {continue;}
+        const std::string st = (it.contains("status") && it["status"].is_string()) ? it["status"].get<std::string>() : "unclear";
+        const std::string cat = (it.contains("category") && it["category"].is_string()) ? it["category"].get<std::string>() : "none";
+        const std::string reason = (it.contains("reason") && it["reason"].is_string()) ? it["reason"].get<std::string>() : "";
+
+        double tx = 0.0, ty = 0.0;
+        bool has_pos = false;
+        std::string cur_status;
+        if (const auto sit = working_status_by_id.find(id); sit != working_status_by_id.end()) {
+          cur_status = sit->second;
+        }
+        if (const auto pit = pos_by_id.find(id); pit != pos_by_id.end()) {
+          tx = pit->second[0];
+          ty = pit->second[1];
+          has_pos = true;
+        }
+        if (const auto cit = cap_xy_snap.find(id); cit != cap_xy_snap.end() && cit->second.valid) {
+          tx = cit->second.x;
+          ty = cit->second.y;
+          has_pos = true;
+        }
+        const bool confirmed_prior = (vlm_confirmed_ids_.count(id) > 0);
+        const bool would_attempt_mark =
+          (st == "not_trash") && !confirmed_prior &&
+          !(cur_status.empty() || cur_status == "picked" || cur_status == "gone");
+        bool svc_ok = true;
+        if (would_attempt_mark) {
+          svc_ok = mark_target(id, "gone");
+          if (svc_ok) {
+            working_status_by_id[id] = "gone";
+            marked_any = true;
+            if (has_pos) {
+              vlm_rejected_spots_.push_back({tx, ty});
+            }
+          }
+        } else if (st == "trash") {
+          vlm_confirmed_ids_.insert(id);
+          const int type_tag = known_trash_type_tag(cat);
+          if (type_tag >= 0) {target_type_tags_[id] = type_tag;}
+        }
+
+        const nlohmann::json in = {
+          {"run_id", msg_run},
+          {"seq", seq},
+          {"id", id},
+          {"label", label},
+          {"frame", frame},
+          {"status", st},
+          {"category", cat},
+          {"reason", reason},
+          {"prior_status", cur_status},
+          {"confirmed_prior", confirmed_prior},
+          {"service_ok", svc_ok}
+        };
+        const auto out = candidate_check_decision(in);
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(2)
+            << "candidate #" << id << " (" << label << ", " << req_s << " s): status=" << st
+            << " category=" << cat << " prior=" << (cur_status.empty() ? "missing" : cur_status)
+            << " -> " << out.value("action", "")
+            << " (" << reason << ") | cand_check="
+            << nlohmann::json{{"in", in}, {"out", out}}.dump();
+        emit_event("VLM_SELECT", oss.str());
+      }
+    }
+    if (marked_any) {
+      std::this_thread::sleep_for(120ms);   // let updated /trash_search_node/targets arrive
+    }
+  }
+
+  bool has_pending_candidate_check(int id)
+  {
+    std::lock_guard<std::mutex> lk(cand_check_mutex_);
+    for (const auto & kv : pending_cand_keys_) {
+      if (kv.first.second == id) {return true;}
+    }
+    return false;
+  }
+
+  bool near_vlm_rejected_spot(const factrio_interfaces::msg::TrashTarget & t)
+  {
+    if (vlm_confirmed_ids_.count(t.id) > 0 || has_pending_candidate_check(t.id)) {return false;}
+    for (const auto & sp : vlm_rejected_spots_) {
+      if (std::hypot(t.position.x - sp[0], t.position.y - sp[1]) <= 0.075) {return true;}
+    }
+    return false;
+  }
+
   std::optional<factrio_interfaces::msg::TrashTarget> next_target()
   {
+    drain_candidate_checks(4.5);
     double rx = 0, ry = 0, ryaw = 0;
     map_pose(rx, ry, ryaw);
     std::vector<factrio_interfaces::msg::TrashTarget> due;
     const auto reg = registry();
     for (const auto & t : reg) {
-      if (target_due(t) && t.n_obs >= pick_min_obs_ && !near_given_up(t, reg)) {due.push_back(t);}
+      if (target_due(t) && t.n_obs >= pick_min_obs_ && !near_given_up(t, reg)) {
+        if (skip_if_bin(t)) {continue;}
+        if (near_vlm_rejected_spot(t)) {
+          mark_target(t.id, "gone");
+          emit_event("VLM_SELECT", "target #" + std::to_string(t.id) +
+            ": within 75 mm of a VLM-rejected non-trash structure -> gone");
+          continue;
+        }
+        auto t_adj = t;
+        if (const auto it_xy = target_gpt_xy_.find(t_adj.id);
+          it_xy != target_gpt_xy_.end() &&
+          std::hypot(it_xy->second[0] - t_adj.position.x, it_xy->second[1] - t_adj.position.y) <= 0.08)
+        {
+          t_adj.position.x = it_xy->second[0];
+          t_adj.position.y = it_xy->second[1];
+        }
+        due.push_back(t_adj);
+      }
     }
     if (due.empty()) {return std::nullopt;}
     auto straight = [&](const factrio_interfaces::msg::TrashTarget & t) {
@@ -6240,7 +10481,7 @@ private:
     if (priority_target_id_ >= 0) {
       for (const auto & t : due) {
         if (t.id == priority_target_id_) {
-          emit_event("SEARCH", "next target #" + std::to_string(t.id) + ": it blocked the way to a bin");
+          emit_event("SEARCH", "next target #" + std::to_string(t.id) + ": " + priority_reason_);
           return t;
         }
       }
@@ -6310,6 +10551,7 @@ private:
   {
     const auto it = target_axis_.find(t.id);
     if (it != target_axis_.end()) {return it->second;}
+    if (target_upright_.count(t.id)) {return std::nullopt;}
     // Rectangular upright cartons / flat bottles (e.g. 58x49 mm matcha carton) in VLA mode align along `yaw_rad`
     // (`expert_8d_planner.py:152-156`) so the 62 mm jaws span `minor_width_m` instead of clipping the wide face!
     if (pick_backend_ == "vla" && t.height_m > axis_approach_max_h_m_ &&
@@ -6383,10 +10625,31 @@ private:
     const double by = gpt_object_.value("footprint_y_m", gpt_object_.value("y_m", 0.0));
     t.position.x = rx + std::cos(ryaw) * bx - std::sin(ryaw) * by;
     t.position.y = ry + std::sin(ryaw) * bx + std::cos(ryaw) * by;
-    if (gpt_object_.contains("axis_yaw_rad")) {
-      double a = std::remainder(gpt_object_.at("axis_yaw_rad").get<double>() + ryaw, M_PI);
+    if (gpt_object_.contains("height_m") && gpt_object_["height_m"].is_number() &&
+      gpt_object_["height_m"].get<double>() > 0.02)
+    {
+      t.height_m = static_cast<float>(gpt_object_["height_m"].get<double>());
+    }
+    const char * ax_key = gpt_object_.contains("reapproach_axis_yaw_rad") ?
+      "reapproach_axis_yaw_rad" : "axis_yaw_rad";
+    const bool has_ax = gpt_object_.contains(ax_key) && gpt_object_.at(ax_key).is_number();
+    if (has_ax) {
+      double a = std::remainder(gpt_object_.at(ax_key).get<double>() + ryaw, M_PI);
       target_axis_[t.id] = a <= -M_PI / 2.0 ? a + M_PI : a;
     }
+    if (gpt_object_.contains("upright") && gpt_object_["upright"].is_boolean() && gpt_object_["upright"].get<bool>()) {
+      target_upright_.insert(t.id);
+      target_lying_.erase(t.id);
+      if (!has_ax) {target_axis_.erase(t.id);}
+    } else if (gpt_object_.value("gpt_posture", "") == "lying") {
+      target_lying_.insert(t.id);
+      target_upright_.erase(t.id);
+    }
+    target_gpt_xy_[t.id] = {t.position.x, t.position.y};
+    // Invalidate pre-planned search stop so re-approach / retry pass replans along the newly measured 3D axis & center!
+    stop_plan_.erase(t.id);
+    planned_cand_.erase(t.id);
+    planned_dir_.erase(t.id);
   }
 
   struct ApproachCand
@@ -6411,21 +10674,34 @@ private:
     const factrio_interfaces::msg::TrashTarget & t, double rx, double ry, double ryaw)
   {
     const double tx = t.position.x, ty = t.position.y;
+    // a target reached through the corridor hubs (NW bay from the east) is entered from the last hub: bearing, turns and
+    // distance from there. From the robot (bin 30 dock, Isaac 20261209-165624) the bearing pointed +153 deg and the
+    // candidates parked diagonally at the North partition corner (Nav2 stalled 260 s); straight in from the hub is
+    // what the leg bank plans (NW items: stop due south, yaw +90 deg, all legs ok).
+    if (const auto wps = corridor_waypoints_for(rx, ry, tx, ty); !wps.empty()) {
+      const double px = wps.size() > 1 ? wps[wps.size() - 2][0] : rx;
+      const double py = wps.size() > 1 ? wps[wps.size() - 2][1] : ry;
+      rx = wps.back()[0];
+      ry = wps.back()[1];
+      ryaw = std::atan2(ry - py, rx - px);
+    }
     const double base = std::atan2(ty - ry, tx - rx);
     const double dist_to_target = std::hypot(tx - rx, ty - ry);
     const auto discs = trash_discs(t.id);
-    const bool upright = t.height_m >= 0.085;
+    const bool upright = target_upright_.count(t.id) > 0 ||
+      (t.height_m >= 0.085 && target_lying_.count(t.id) == 0);
     const double want_front = vla_want_standoff(t);
     const bool gpt_omni = (pick_backend_ == "gpt_action");
+    const bool vla_omni = (pick_backend_ == "vla");
+    const bool omni_turret = (gpt_omni || vla_omni);
+    const double max_omni_j1_rad = 2.55;
     // Radius of `t`'s own circular TrashMarkLayer disc (unmarked to "approaching" before the final ApproachPoint glide)
     const double self_disc_r = std::max(0.045, 0.5 * std::max<double>(t.length_m, t.width_m)) + 0.035;
-    // For gpt_action (360-deg analytical IK + cuRobo RAG `[218, 342] mm` grasp ring), `0.274 m` for lying items and
-    // `0.258 m` for upright items gives a steep top-down jaw pitch while keeping pre-stops clear of TrashMarkLayer.
-    const double r_j1_side = upright ? 0.258 : (gpt_omni ? 0.274 : 0.302);
+    // Unified omni-turret docking radius for both gpt_action/gemini_action and V7 VLA (`0.258 m` upright / `0.274 m` lying)
+    const double r_j1_side = upright ? 0.258 : (omni_turret ? 0.274 : 0.302);
     const auto it_lost = target_pick_lost_.find(t.id);
-    const bool allow_passby_side = pick_backend_ != "vla" &&
-      (it_lost == target_pick_lost_.end() || it_lost->second == 0) &&
-      (gpt_omni || dist_to_target <= 0.72);
+    const bool allow_passby_side = (it_lost == target_pick_lost_.end() || it_lost->second == 0) &&
+      (omni_turret || dist_to_target <= 0.72);
 
     std::vector<ApproachCand> raw;
     auto target_hits_chassis = [&](double bx, double by) {
@@ -6444,8 +10720,11 @@ private:
         const double jy = ty - r_j1_side * std::sin(arm_ray);
         const double px = jx - arm_joint1_x_m_ * c;
         const double py = jy - arm_joint1_x_m_ * s;
-        // At `(px, py)` `t` is already unmarked ("approaching"): ignore `t`'s own circular disc, check all real walls/LiDAR!
+        // At `(px, py)` `t` is already unmarked ("approaching"): ignore `t`'s own circular disc, check all real walls/LiDAR,
+        // PLUS require >= 55 mm extra front-bumper wall clearance so side-reach never parks nose-first < 4 cm from a wall
+        // where `bumper_guard` blocks the final glide (real 20261210-162400 target_2 facing North wall at +97 deg, 3.3 cm)!
         if (footprint_wall_hit_except(px, py, yaw, tx, ty, self_disc_r)) {return;}
+        if (footprint_wall_hit_except(px + 0.055 * c, py + 0.055 * s, yaw, tx, ty, self_disc_r)) {return;}
         if (footprint_hit(discs, px, py, yaw) != nullptr) {return;}
         if (bin_at(px, py, bin_skip_radius_m_ + 0.12) >= 0) {return;}
         const double bx_t = c * (tx - px) + s * (ty - py);
@@ -6557,7 +10836,7 @@ private:
       for (double off_deg : approach_angles(t, rx, ry)) {
         try_add_front(base + off_deg * M_PI / 180.0);
       }
-      if (gpt_omni && allow_passby_side) {
+      if (omni_turret && allow_passby_side) {
         static constexpr double kOmniJ1Deg[] = {
           18.0, -18.0, 36.0, -36.0, 54.0, -54.0, 72.0, -72.0,
           90.0, -90.0, 108.0, -108.0, 126.0, -126.0, 144.0, -144.0};
@@ -6566,11 +10845,13 @@ private:
             const double ray_pen = (ray_off == 0.0) ? 0.0 : (axis_from_gpt ? 0.45 : 0.14);
             const double end = end_base + ray_off;
             for (double j1_deg : kOmniJ1Deg) {
-              try_add_side(end, j1_deg * M_PI / 180.0, false, ray_pen);
+              const double j1_rad = j1_deg * M_PI / 180.0;
+              if (std::abs(j1_rad) > max_omni_j1_rad + 1e-6) {continue;}
+              try_add_side(end, j1_rad, false, ray_pen);
             }
             for (double h : {ryaw, base}) {
               const double j1_exact = std::remainder(end - h, 2.0 * M_PI);
-              if (std::abs(j1_exact) >= 0.22 && std::abs(j1_exact) <= 2.55) {
+              if (std::abs(j1_exact) >= 0.22 && std::abs(j1_exact) <= max_omni_j1_rad) {
                 try_add_side(end, j1_exact, false, ray_pen);
               }
             }
@@ -6594,7 +10875,7 @@ private:
     //    For upright items (h >= 85 mm, e.g. standing carton/can), grasp is omni-directional in azimuth while diagonal side-reach
     //    (|joint1| ~ 30..50 deg at z=50 mm) intersects the Waffle Pi front wheel keepout: prefer straight-in front poses (`joint1 ~ 0`)
     //    sampled every 15..25 deg around 360 deg so the robot stops straight along its arrival direction without spinning!
-    const bool add_open_fallback = !axis_opt.has_value() || upright || raw.empty() || (gpt_omni && !axis_from_gpt);
+    const bool add_open_fallback = !axis_opt.has_value() || upright || raw.empty() || (omni_turret && !axis_from_gpt);
     if (add_open_fallback) {
       const double fb_pen = (axis_opt.has_value() && !upright && !raw.empty()) ? 0.85 : 0.0;
       for (double off_deg : {0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0, 65.0, -65.0,
@@ -6604,7 +10885,7 @@ private:
       }
       // Also allow exact current-heading straight-in front arrival if obstacle-free
       try_add_front(ryaw, fb_pen);
-      if ((!upright && gpt_omni) || raw.empty()) {
+      if ((!upright && omni_turret) || raw.empty()) {
         for (double h_off_deg : {0.0, 20.0, -20.0, 45.0, -45.0}) {
           const double h = base + h_off_deg * M_PI / 180.0;
           for (double j1_deg : {25.0, -25.0, 45.0, -45.0, 68.0, -68.0, 90.0, -90.0}) {
@@ -6624,7 +10905,7 @@ private:
     // Deduplicate nearby `(park_x, park_y, yaw)` poses and rank by TOTAL chassis rotation (depart + arrival hook +
     // post-pick bin direction) so the robot glides straight in at whatever front/diagonal/side angle turns the base least!
     std::vector<ApproachCand> uniq;
-    const double j1_weight = gpt_omni ? 0.05 : 0.22;
+    const double j1_weight = omni_turret ? 0.05 : 0.22;
     for (auto & c : raw) {
       bool dup = false;
       for (const auto & u : uniq) {
@@ -6642,12 +10923,22 @@ private:
       const double depart_turn = std::abs(std::remainder(travel_dir - ryaw, 2.0 * M_PI));
       const double hook_turn = std::abs(std::remainder(c.yaw - travel_dir, 2.0 * M_PI));
       const double to_bins_dir = std::atan2(0.32 - c.park_y, 1.45 - c.park_x);
-      const double post_turn = gpt_omni ? std::abs(std::remainder(to_bins_dir - c.yaw, 2.0 * M_PI)) : 0.0;
+      const double post_turn = omni_turret ? std::abs(std::remainder(to_bins_dir - c.yaw, 2.0 * M_PI)) : 0.0;
+      // room around the body at the Nav2 stop, the leg bank's stop rule (tools/leg_bank: the approach direction with
+      // the most wall room; 512/512 legs ok). Without it the turn terms parked target #2 (-143, 1045) mm at +123 deg,
+      // 9 cm off the North partition corner (Nav2 stalled 260 s, Isaac 20261209-165624); +90 deg has 22 cm.
+      // a stop the approach controller reaches straight (short leg, no Nav2) needs no room for Nav2: with the term the
+      // start pose's +18 deg side reach 0.2 m away lost to a +36 deg one behind a depart turn (Isaac 20261209-174634,
+      // Nav2 stalled twice beside the start)
+      const bool short_leg = short_leg_direct_m_ > 0.0 &&
+        std::hypot(c.nav_x - rx, c.nav_y - ry) <= short_leg_direct_m_;
+      const double room = short_leg ? stop_room_max_m_ : stop_room(c.nav_x, c.nav_y, c.yaw);
       c.turn_cost =
         0.46 * hook_turn +
         0.26 * depart_turn +
         0.15 * post_turn +
         j1_weight * std::abs(c.j1) +
+        stop_room_weight_ * (stop_room_max_m_ - room) +
         c.axis_penalty;
       uniq.push_back(c);
     }
@@ -6663,6 +10954,40 @@ private:
         return score_of(a) < score_of(b);
       });
     return uniq;
+  }
+
+  // free room [m] around the body at (x, y, yaw): largest pad in 0..stop_room_max_m (2 cm steps) with no lethal cell
+  double stop_room(double x, double y, double yaw)
+  {
+    double best = 0.0;
+    for (double pad = 0.02; pad <= stop_room_max_m_ + 1e-6; pad += 0.02) {
+      if (footprint_lethal_hit(x, y, yaw, pad)) {break;}
+      best = pad;
+    }
+    return best;
+  }
+
+  // free room [m] around the body along the straight glide nav -> park at the candidate's heading (lethal cells, this
+  // target drawn): largest pad in 0..10 cm that stays clear; -1 = the body itself hits at some point
+  double approach_clearance(const ApproachCand & c)
+  {
+    auto clear = [&](double pad) {
+        const double d = std::hypot(c.park_x - c.nav_x, c.park_y - c.nav_y);
+        for (double s = 0.0; s <= d + 1e-9; s += 0.03) {
+          const double f = d > 1e-6 ? s / d : 0.0;
+          if (footprint_lethal_hit(c.nav_x + f * (c.park_x - c.nav_x), c.nav_y + f * (c.park_y - c.nav_y), c.yaw, pad)) {
+            return false;
+          }
+        }
+        return !footprint_lethal_hit(c.park_x, c.park_y, c.yaw, pad);
+      };
+    if (!clear(0.0)) {return -1.0;}
+    double best = 0.0;
+    for (double pad = 0.02; pad <= 0.1001; pad += 0.02) {
+      if (!clear(pad)) {break;}
+      best = pad;
+    }
+    return best;
   }
 
   // Nav2 global plan from the robot to the best approach candidate of `t` (comparing up to top 5 candidates
@@ -6699,6 +11024,127 @@ private:
       return std::make_pair(off_deg, best_raw_len);
     }
     return std::nullopt;
+  }
+
+  // the stop decided after the search when the target has not moved (> 6 cm), else a new one (kept as the plan)
+  std::optional<std::pair<double, double>> planned_or_new(const factrio_interfaces::msg::TrashTarget & t, double rx,
+    double ry)
+  {
+    if (const auto it = stop_plan_.find(t.id); it != stop_plan_.end() &&
+      std::hypot(it->second.tx - t.position.x, it->second.ty - t.position.y) <= 0.06)
+    {
+      const auto & c = it->second.c;
+      const auto len = approach_clearance(c) >= 0.0 ? plan_length_m(c.nav_x, c.nav_y, c.yaw) : std::nullopt;
+      if (!len) {
+        emit_event("SEARCH", "STOP PLAN #" + std::to_string(t.id) + ": planned stop no longer passes (body or path) "
+          "-> choosing again");
+      } else {
+        planned_cand_[t.id] = c;
+        const double base = std::atan2(t.position.y - ry, t.position.x - rx);
+        return std::make_pair(std::remainder(c.yaw - base, 2.0 * M_PI) * 180.0 / M_PI,
+          *len + std::hypot(c.park_x - c.nav_x, c.park_y - c.nav_y));
+      }
+    }
+    const auto plan = approach_plan_m(t, rx, ry);
+    if (plan) {
+      if (const auto pc = planned_cand_.find(t.id); pc != planned_cand_.end()) {
+        stop_plan_[t.id] = {pc->second, t.position.x, t.position.y};
+      }
+    }
+    return plan;
+  }
+
+  // Right after the search: decide every open target's stop now (nose-on first, side reach only when cheaper by
+  // more than side_reach_penalty_m) and log it, so the run follows one plan made from the full picture
+  void plan_all_stops()
+  {
+    double rx = 0, ry = 0, ryaw = 0;
+    if (!map_pose(rx, ry, ryaw) || !path_client_->action_server_is_ready()) {return;}
+    for (const auto & t : registry()) {
+      if (abort_) {return;}
+      if (t.status != "candidate" || bin_at(t.position.x, t.position.y) >= 0) {continue;}
+      stop_plan_.erase(t.id);
+      const auto plan = planned_or_new(t, rx, ry);
+      char buf[240];
+      if (const auto it = stop_plan_.find(t.id); plan && it != stop_plan_.end()) {
+        const auto & c = it->second.c;
+        std::snprintf(buf, sizeof(buf), "STOP PLAN #%d (%.0f, %.0f) mm: %s, Nav2 goal (%.0f, %.0f) mm %.0f deg, park "
+          "(%.0f, %.0f) mm, joint1 %+.0f deg, plan %.0f mm", t.id, t.position.x * 1000, t.position.y * 1000,
+          c.side_reach ? "side reach" : "nose-on", c.nav_x * 1000, c.nav_y * 1000, c.yaw * 180 / M_PI,
+          c.park_x * 1000, c.park_y * 1000, c.j1 * 180 / M_PI, plan->second * 1000);
+        emit_event("SEARCH", buf);
+        std::snprintf(buf, sizeof(buf), "STOP PLAN #%d candidates:", t.id);
+        emit_event("SEARCH", std::string(buf) + " " + last_cand_table_);
+        continue;
+      } else {
+        std::snprintf(buf, sizeof(buf), "STOP PLAN #%d (%.0f, %.0f) mm: no reachable stop from here",
+          t.id, t.position.x * 1000, t.position.y * 1000);
+      }
+      emit_event("SEARCH", buf);
+    }
+  }
+
+  // Right after the search: GPT posture per candidate (tools/target_pose/target_pose_gpt.py). Lying with an axis ->
+  // target_axis_ (the same slot the look's gpt_action measurement fills later); standing -> any heading. The look
+  // still re-measures before the grasp.
+  void ask_target_poses()
+  {
+    if (target_pose_wait_s_ <= 0.0 || !pose_req_pub_) {return;}
+    std::vector<int> ids;
+    for (const auto & t : registry()) {
+      if (t.status == "candidate" && bin_at(t.position.x, t.position.y) < 0) {ids.push_back(t.id);}
+    }
+    if (ids.empty()) {return;}
+    {
+      std::lock_guard<std::mutex> lock(pose_mutex_);
+      pose_results_.clear();
+    }
+    std_msgs::msg::String req;
+    req.data = nlohmann::json({{"ids", ids}}).dump();
+    pose_req_pub_->publish(req);
+    const auto timer = ros_timer();
+    std::set<int> got;
+    while (!abort_ && got.size() < ids.size() && !timer.expired(target_pose_wait_s_)) {
+      std::vector<std::string> batch;
+      {
+        std::lock_guard<std::mutex> lock(pose_mutex_);
+        batch.swap(pose_results_);
+      }
+      for (const auto & raw : batch) {
+        try {
+          const auto j = nlohmann::json::parse(raw);
+          const int id = j.value("id", -1);
+          if (id < 0 || got.count(id)) {continue;}
+          // a failed query (e.g. no frame showed it yet) is asked again by the node with newer frames: keep waiting
+          if (j.contains("error") && !timer.expired(0.7 * target_pose_wait_s_)) {continue;}
+          got.insert(id);
+          const std::string posture = j.value("posture", std::string("unknown"));
+          char buf[260];
+          if (posture == "lying" && j.contains("axis_yaw_map") && j["axis_yaw_map"].is_number()) {
+            target_axis_[id] = j["axis_yaw_map"].get<double>();
+            target_lying_.insert(id);
+            target_upright_.erase(id);
+          } else if (posture == "standing") {
+            target_upright_.insert(id);
+            target_lying_.erase(id);
+            target_axis_.erase(id);
+          }
+          std::snprintf(buf, sizeof(buf), "POSE_GPT #%d: %s %s, axis %s, depth yaw %.0f deg, range %.2f m, crop %s%s",
+            id, j.value("class", std::string("?")).c_str(), posture.c_str(),
+            (j.contains("axis_yaw_map") && j["axis_yaw_map"].is_number()) ?
+            (std::to_string(std::lround(j["axis_yaw_map"].get<double>() * 180 / M_PI)) + " deg").c_str() : "-",
+            j.value("depth_yaw_map", 0.0) * 180 / M_PI, j.value("range_m", 0.0),
+            j.value("crop", std::string("-")).c_str(),
+            j.contains("error") ? (" error " + j["error"].get<std::string>()).c_str() : "");
+          emit_event("SEARCH", buf);
+        } catch (const std::exception &) {}
+      }
+      std::this_thread::sleep_for(100ms);
+    }
+    if (got.size() < ids.size()) {
+      emit_event("SEARCH", "POSE_GPT: " + std::to_string(got.size()) + "/" + std::to_string(ids.size()) +
+        " answered in " + std::to_string(std::lround(target_pose_wait_s_)) + " s; the rest use the depth footprint");
+    }
   }
 
   // Nav2 global plan length [m] from the robot's current pose to (x, y, yaw); nullopt = no plan
@@ -6801,6 +11247,153 @@ private:
     return n;
   }
 
+  // The three full-mission requirements are bin classes, not a raw count of depth blobs.
+  int known_trash_type_tag(const std::string & label) const
+  {
+    const std::string s = ascii_lower(label);
+    if (s == "can" || s == "can_body" || s.find("캔") != std::string::npos) {return tag_can_;}
+    if (s == "pet" || s == "pet_bottle" || s == "pet_body" || s.find("페트") != std::string::npos) {
+      return tag_pet_;
+    }
+    if (s == "carton" || s == "paper" || s == "paper_pack" || s.find("종이") != std::string::npos ||
+      s.find("팩") != std::string::npos)
+    {
+      return tag_paper_;
+    }
+    // Rich close-range labels use the same vocabulary as target_tag_for_class().
+    if (s.find("can") != std::string::npos || s.find("coke") != std::string::npos ||
+      s.find("cola") != std::string::npos || s.find("soda") != std::string::npos)
+    {
+      return tag_can_;
+    }
+    if (s.find("pet") != std::string::npos || s.find("bottle") != std::string::npos ||
+      s.find("plastic") != std::string::npos)
+    {
+      return tag_pet_;
+    }
+    if (s.find("carton") != std::string::npos || s.find("paper") != std::string::npos ||
+      s.find("pack") != std::string::npos || s.find("tetra") != std::string::npos ||
+      s.find("cardboard") != std::string::npos)
+    {
+      return tag_paper_;
+    }
+    return -1;
+  }
+
+  std::set<int> known_candidate_types()
+  {
+    std::set<int> types;
+    const auto reg = registry();
+    for (const auto & t : reg) {
+      if (t.status != "candidate" && t.status != "blocked" && t.status != "approaching") {continue;}
+      const auto it = target_type_tags_.find(t.id);
+      if (it != target_type_tags_.end() && !near_given_up(t, reg) && bin_at(t.position.x, t.position.y) < 0) {
+        types.insert(it->second);
+      }
+    }
+    return types;
+  }
+
+  bool requires_all_trash_types() const
+  {
+    return require_all_trash_types_ && run_mode_ != "unit_eval";
+  }
+
+  int items_still_needed(int collected) const
+  {
+    if (!requires_all_trash_types()) {return std::max(0, target_trash_count_ - collected);}
+    return std::max(0, 3 - static_cast<int>(delivered_type_tags_.size()));
+  }
+
+  bool mission_complete(int collected) const
+  {
+    if (!requires_all_trash_types()) {return collected >= target_trash_count_;}
+    return delivered_type_tags_.count(tag_can_) && delivered_type_tags_.count(tag_pet_) &&
+           delivered_type_tags_.count(tag_paper_);
+  }
+
+  int due_targets()
+  {
+    int n = 0;
+    const auto reg = registry();
+    for (const auto & t : reg) {
+      if (t.n_obs >= pick_min_obs_ && target_due(t) && !near_given_up(t, reg) &&
+        bin_at(t.position.x, t.position.y) < 0)
+      {
+        ++n;
+      }
+    }
+    return n;
+  }
+
+  int confirmed_due_targets(bool require_vlm_confirm)
+  {
+    int n = 0;
+    const auto reg = registry();
+    for (const auto & t : reg) {
+      if (t.n_obs >= pick_min_obs_ && target_due(t) && !near_given_up(t, reg) &&
+        bin_at(t.position.x, t.position.y) < 0 &&
+        (!require_vlm_confirm || vlm_confirmed_ids_.count(t.id) > 0))
+      {
+        ++n;
+      }
+    }
+    return n;
+  }
+
+  int orientation_retryable_targets()
+  {
+    int n = 0;
+    for (const auto & t : registry()) {
+      if (t.status == "skipped" &&
+        orientation_skipped_ids_.count(t.id) > 0 &&
+        orientation_retried_ids_.count(t.id) == 0 &&
+        bin_at(t.position.x, t.position.y) < 0 &&
+        t.n_obs >= pick_min_obs_ &&
+        deferred_fails_at(t.position.x, t.position.y) < 2)
+      {
+        ++n;
+      }
+    }
+    return n;
+  }
+
+  // Re-open `pick_bad_orientation`-skipped real targets at most once after all other candidates have been handled,
+  // using the latest 3D axis (`target_axis_`) and footprint center (`target_gpt_xy_`) measured before the skip.
+  bool reopen_orientation_skipped_targets(int need)
+  {
+    if (need <= 0 || stuck_ || abort_) {return false;}
+    std::string reopened;
+    for (const auto & t : registry()) {
+      if (t.status != "skipped" ||
+        orientation_skipped_ids_.count(t.id) == 0 ||
+        orientation_retried_ids_.count(t.id) > 0 ||
+        bin_at(t.position.x, t.position.y) >= 0 ||
+        t.n_obs < pick_min_obs_ ||
+        deferred_fails_at(t.position.x, t.position.y) >= 2)
+      {
+        continue;
+      }
+      orientation_skipped_ids_.erase(t.id);
+      orientation_retried_ids_.insert(t.id);
+      target_blocks_.erase(t.id);
+      target_blocked_until_.erase(t.id);
+      stop_plan_.erase(t.id);
+      planned_cand_.erase(t.id);
+      planned_dir_.erase(t.id);
+      mark_target(t.id, "candidate");
+      const auto ax = target_axis(t);
+      const std::string ax_txt = ax ? (std::to_string(std::lround(*ax * 180.0 / M_PI)) + " deg") : "none";
+      reopened += (reopened.empty() ? "#" : ", #") + std::to_string(t.id) + " (axis " + ax_txt + ")";
+    }
+    if (reopened.empty()) {return false;}
+    emit_event("SEARCH", "orientation retry pass (1/1): " + std::to_string(need) +
+      " item(s) still needed; re-opened skipped pick_bad_orientation target(s) " + reopened +
+      " with latest 3D axis");
+    std::this_thread::sleep_for(300ms);
+    return true;
+  }
+
   bool explore_left() const
   {
     return explore_enabled_ && !explore_exhausted_ && explore_count_ < explore_max_viewpoints_ &&
@@ -6813,8 +11406,11 @@ private:
   {
     const int n = ++target_blocks_[t.id];
     if (n >= target_block_max_) {
-      mark_target(t.id, "skipped");
-      emit_event("SEARCH", "target #" + std::to_string(t.id) + " unreachable " + std::to_string(n) + "x: skipped");
+      target_blocks_[t.id] = 0;
+      target_blocked_until_[t.id] = ros_s() + std::max(blocked_retry_s_, 30.0);
+      mark_target(t.id, "blocked");
+      emit_event("SEARCH", "target #" + std::to_string(t.id) + " unreachable " + std::to_string(n) +
+        "x: deferred for a longer retry; target remains required");
       return;
     }
     target_blocked_until_[t.id] = ros_s() + blocked_retry_s_;
@@ -6867,10 +11463,18 @@ private:
       {
         continue;
       }
+      // orientation-skipped targets already given their 1-time 3D-axis retry stay closed
+      if (orientation_retried_ids_.count(t.id) > 0) {continue;}
       // its delivery failed twice at this spot already: the per-item cap counts across passes
       if (deferred_fails_at(t.position.x, t.position.y) >= 2) {continue;}
+      if (orientation_skipped_ids_.erase(t.id) > 0) {
+        orientation_retried_ids_.insert(t.id);
+      }
       target_blocks_.erase(t.id);
       target_blocked_until_.erase(t.id);
+      stop_plan_.erase(t.id);
+      planned_cand_.erase(t.id);
+      planned_dir_.erase(t.id);
       mark_target(t.id, "candidate");
       reopened += (reopened.empty() ? "#" : ", #") + std::to_string(t.id) + " (was " + t.status + ")";
     }
@@ -6889,15 +11493,15 @@ private:
   // Drive to next-best viewpoints (viewpoint_planner_node) and scan until `need` open targets are known, the
   // planner sees nothing worth scanning, or the per-run budget is spent. A viewpoint Nav2 cannot reach is
   // excluded until its blocked_until passes. false only on abort.
-  bool explore(int need, const std::string & why)
+  bool explore(int need, const std::string & why, bool exit_on_first_due = false)
   {
     if (!explore_left()) {return !abort_;}
     emit_event("SEARCH", "explore (" + why + "): " + std::to_string(open_targets()) + " open targets, need " +
-      std::to_string(need));
+      std::to_string(need) + (exit_on_first_due ? " (return on first ready candidate)" : ""));
     int waits = 0;
     bool scanned_any = false;
     std::vector<std::array<double, 2>> failed_here;   // viewpoints Nav2 did not reach in this call
-    while (!abort_ && !stuck_ && open_targets() < need) {
+    while (!abort_ && !stuck_ && open_targets() < need && !(exit_on_first_due && due_targets() >= 1)) {
       if (!explore_left()) {
         char buf[120];
         std::snprintf(buf, sizeof(buf), "explore budget spent: %d/%d viewpoints, %.0f/%.0f s",
@@ -6973,11 +11577,12 @@ private:
         explore_spent_s_ += leg_timer.elapsed();
         continue;
       }
-      const bool scanned = run_search_scan(label, res->frame_q);
+      const bool scanned = run_search_scan(label, res->frame_q, exit_on_first_due);
       explore_spent_s_ += leg_timer.elapsed();
       scanned_any = true;
       if (!scanned) {return false;}
       std::this_thread::sleep_for(300ms);   // last registry message
+      drain_candidate_checks(5.0);
       emit_event("SEARCH", "targets after " + label + ": " + registry_text());
     }
     if (scanned_any) {stow_arm_home(false);}
@@ -7186,7 +11791,9 @@ private:
       std::string outcome;
       approach_start_valid_ = odom_xy(approach_start_x_, approach_start_y_);
       bool ok = call_approach(build_side_goal(ox, oy, yaw_off), label + "_side_glide", outcome);
-      if (!ok && !abort_ && outcome.find("canceled") == std::string::npos) {
+      if (!ok && !abort_ && outcome.find("canceled") == std::string::npos &&
+        outcome.find("bumper_guard") == std::string::npos)
+      {
         emit_event("NAV", label + ": side-reach glide failed (" + outcome + ") -> waiting 0.5 s and retrying once");
         sleep_abortable(0.5);
         if (!abort_ && map_to_odom(chosen.park_x, chosen.park_y, ox, oy, yaw_off)) {
@@ -7233,7 +11840,9 @@ private:
     std::string outcome;
     approach_start_valid_ = odom_xy(approach_start_x_, approach_start_y_);
     bool ok = call_approach(build_front_goal(ox, oy), label, outcome);
-    if (!ok && !abort_ && outcome.find("canceled") == std::string::npos) {
+    if (!ok && !abort_ && outcome.find("canceled") == std::string::npos &&
+      outcome.find("bumper_guard") == std::string::npos)
+    {
       emit_event("NAV", label + ": approach failed (" + outcome + ") -> waiting 0.5 s and retrying once");
       sleep_abortable(0.5);
       if (!abort_ && map_to_odom(tx, ty, ox, oy, yaw_off)) {
@@ -7262,16 +11871,20 @@ private:
     return true;   // the look-pose VLA decides (HOLD when nothing is there)
   }
 
-  // the item of target `id` got away again (after the lift, on the way, set down): false + `failed` once this
-  // happened target_pick_max times. A re-found item far from its pick spot gets a new id (handle_drop): the run
-  // budget bounds that case.
+  // the item of target `id` got away again (missed grasp, after the lift, on the way, set down). It is never given
+  // up (2026-12-09: a lost item is found again and picked again): true = back to `candidate` now; false = it got away
+  // target_pick_max times or more in a row, so it waits `blocked` for blocked_retry_s and the other items go first.
+  // A re-found item far from its pick spot gets a new id (handle_drop); the run budget bounds the whole loop.
   bool lost_item_retry(int id, const std::string & label)
   {
     const int n = ++target_pick_lost_[id];
     if (n < target_pick_max_) {return true;}
-    mark_target(id, "failed");
-    emit_event("PICK", label + ": item lost " + std::to_string(n) + "x (target_pick_max " +
-      std::to_string(target_pick_max_) + ") -> failed");
+    target_blocked_until_[id] = ros_s() + blocked_retry_s_;
+    mark_target(id, "blocked");
+    char buf[200];
+    std::snprintf(buf, sizeof(buf), "%s: item lost %dx (target_pick_max %d) -> blocked_until +%.0f s, other items "
+      "first, then picked again", label.c_str(), n, target_pick_max_, blocked_retry_s_);
+    emit_event("PICK", buf);
     return false;
   }
 
@@ -7291,21 +11904,68 @@ private:
     explore_budget_s_ = explore_budget_s_param_;
     target_waits_ = 0;
     target_axis_.clear();
+    target_gpt_xy_.clear();
+    target_type_tags_.clear();
+    delivered_type_tags_.clear();
     planned_dir_.clear();
     planned_cand_.clear();
+    stop_plan_.clear();
     target_pick_lost_.clear();
+    vla_hold_retried_ids_.clear();
+    orientation_skipped_ids_.clear();
+    orientation_retried_ids_.clear();
+    bin_interior_baselines_.clear();
     dup_of_.clear();
     deferred_spots_.clear();
     run_transport_drops_ = 0;
     pocket_ctx_ = PocketContext{};
-    bin_slots_flat_ = bin_slots_nominal_flat_;
+    {
+      std::lock_guard<std::mutex> slk(slot_mutex_);
+      bin_slots_flat_ = bin_slots_nominal_flat_;
+      slot_lidar_refined_.assign(3, false);
+    }
+    vlm_rejected_spots_.clear();
+    vlm_confirmed_ids_.clear();
+    {
+      std::lock_guard<std::mutex> lk(cand_check_mutex_);
+      active_cand_run_id_ = current_run_id_;
+      pending_cand_keys_.clear();
+      completed_cand_keys_.clear();
+      cand_capture_xy_.clear();
+      cand_check_inbox_.clear();
+    }
+    struct CandRunScope
+    {
+      MissionNode * m;
+      ~CandRunScope()
+      {
+        std::lock_guard<std::mutex> lk(m->cand_check_mutex_);
+        m->active_cand_run_id_.clear();
+        m->pending_cand_keys_.clear();
+        m->cand_check_inbox_.clear();
+      }
+    } cand_run_scope{this};
+    {
+      std::lock_guard<std::mutex> lk(pi_tag_mutex_);
+      latest_pi_tags_.clear();
+    }
+    {
+      std::lock_guard<std::mutex> tlk(trail_mutex_);
+      trail_.clear();
+      trail_pose_meta_.clear();
+    }
     {
       std::lock_guard<std::mutex> lock(bin_mutex_);
       bins_.clear();   // bins may have been moved since the last run
+      locked_bin_tags_.clear();
+      bin_survey_complete_ = false;
+      bin_ubox_poses_.clear();
+      bin_forget_gen_.clear();
       far_votes_.clear();
       far_y_.clear();
+      bin_needs_read_.clear();
+      bin_needs_close_read_.clear();
     }
-    bin_needs_read_.clear();
     const auto reset = call_service(reset_client_, std::make_shared<std_srvs::srv::Trigger::Request>(), 3.0);
     if (!reset) {
       emit_event("FAIL", "trash_search_node not available (/trash_search_node/reset); search impossible");
@@ -7320,10 +11980,13 @@ private:
       const std::vector<double> & postures = v == 0 ? search_postures_v1_ : search_postures_v2_;
       if (v > 0 && skip_viewpoints_when_found_ && pick_enabled_) {
         std::this_thread::sleep_for(300ms);   // last registry message
+        drain_candidate_checks(4.5);
         const int n_open = open_targets();
-        if (n_open >= target_trash_count_) {
-          emit_event("SEARCH", vp_label + " skipped: " + std::to_string(n_open) + " candidates already (need " +
-            std::to_string(target_trash_count_) + ")");
+        const auto seen_types = known_candidate_types();
+        if (requires_all_trash_types() ? seen_types.size() >= 3 : n_open >= target_trash_count_) {
+          emit_event("SEARCH", vp_label + " skipped: requirement already represented (" +
+            std::to_string(n_open) + " open candidates, " + std::to_string(seen_types.size()) +
+            "/3 known classes)");
           continue;
         }
       }
@@ -7347,8 +12010,10 @@ private:
     }
     if (abort_) {return;}
     std::this_thread::sleep_for(300ms);   // last registry message
+    drain_candidate_checks(4.5);
     refine_bin_slots_from_scan();
     emit_event("SEARCH", "targets after search: " + registry_text());
+    if (pick_enabled_ && !abort_) {ask_target_poses();}
     if (bin_tag_camera_ == "wrist" && pick_enabled_ && enable_drop_leg_) {
       // read the bins once, now, with the arm free -- unless the far reads (search frames) already placed two bins:
       // ray y on the slot plane, the third is the slot left over
@@ -7363,6 +12028,7 @@ private:
       } else {
         survey_bins();
       }
+      bin_survey_complete_ = true;
     } else if (bin_far_look_.size() >= 3 && pick_enabled_ && enable_drop_leg_) {
       // read the bin slots from afar once, before the first pick: no bin look legs later
       bool all = true;
@@ -7409,6 +12075,7 @@ private:
         stow_arm_home(false);
       }
     }
+    bin_survey_complete_ = true;
     emit_event("LOC3D", "bins after search: " + bins_text());
     // ---- 1b. not enough found by the fixed scans: explore unseen floor
     if (!explore(target_trash_count_, "after the fixed scans")) {return;}
@@ -7426,7 +12093,7 @@ private:
     priority_target_id_ = -1;
     deliver_blocker_id_ = -1;
     int item_no = 0;
-    while (!abort_ && !stuck_ && collected < target_trash_count_) {
+    while (!abort_ && !stuck_ && !mission_complete(collected)) {
       const double run_s = (now() - run_t0_).seconds();
       if (run_budget_s_ > 0.0 && run_s > run_budget_s_) {
         char buf[120];
@@ -7435,15 +12102,17 @@ private:
         break;
       }
       auto t = next_target();
-      if (!t && open_targets() < target_trash_count_ - collected && explore_left()) {
-        // fewer known than still needed (gone / failed / skipped ones): look at more floor
-        if (!explore(target_trash_count_ - collected, "pick loop: no candidate left")) {return;}
+      const int still_needed = items_still_needed(collected);
+      if (!t && (open_targets() + orientation_retryable_targets()) < still_needed && explore_left()) {
+        // fewer known+recoverable than still needed: scan until at least 1 ready candidate is found, then pick immediately
+        if (!explore(1, "pick loop: no candidate left", true)) {return;}
         t = next_target();
       }
       if (!t) {
         if (wait_for_blocked_target()) {continue;}
         if (abort_) {return;}
-        if (start_retry_pass(target_trash_count_ - collected)) {continue;}
+        if (reopen_orientation_skipped_targets(still_needed)) {continue;}
+        if (start_retry_pass(still_needed)) {continue;}
         emit_event("SEARCH", "no candidate targets left");
         break;
       }
@@ -7467,9 +12136,34 @@ private:
         ~BudgetScope() {m->budget_stop();}
       } budget_scope{this};
       bool inline_slid = false;
-      for (int repos = 0;; ++repos) {
-        if (!inline_slid && !approach_target(cur, label, true, repos == 0)) {
+      // gpt_action answers pick_cut_off (lying item off the image top) only while a re-approach is left; on the last
+      // visit it grasps what it sees
+      struct RepositionScope
+      {
+        MissionNode * m;
+        ~RepositionScope()
+        {
+          m->gpt_reposition_ok_ = false;
+          m->gpt_cut_off_ok_ = false;
+        }
+      } reposition_scope{this};
+      int cut_off_repos = 0;
+      constexpr int kCutOffRepositionMax = 1;
+      for (int repos = 0;;) {
+        gpt_reposition_ok_ = repos < pick_reposition_max_;
+        gpt_cut_off_ok_ = cut_off_repos < kCutOffRepositionMax;
+        const bool first_approach = (repos == 0 && cut_off_repos == 0);
+        if (!inline_slid && !approach_target(cur, label, true, first_approach)) {
           if (abort_) {return;}
+          if (last_nav_error_code_ == nav2_msgs::action::ComputePathToPose::Result::START_OCCUPIED &&
+            escape_start_occupied(label + "_start_occ"))
+          {
+            stuck_ = false;
+            emit_event("NAV", label + ": cleared Start-occupied footprint -> preserving target #" + std::to_string(cur.id));
+            mark_target(cur.id, "candidate");
+            next_target_now = true;
+            break;
+          }
           if (stuck_) {break;}
           block_target(cur);   // blocked_until: other targets / exploration first, then try it again
           next_target_now = true;
@@ -7482,23 +12176,47 @@ private:
         }
         std::array<double, 4> obs_q;
         const SpotCheck seen = verify_target(cur, obs_q);
-        if (abort_) {return;}
+        if (abort_) {
+          gpt_prefetch_drop("abort");
+          return;
+        }
+        if (seen != SpotCheck::FOUND || max_abs_diff(obs_q, gpt_prefetch_q_) > 1e-6) {
+          gpt_prefetch_drop(seen == SpotCheck::GONE ? "target gone" : seen == SpotCheck::UNSEEN ?
+            "target not seen in the re-check" : "target seen from another re-check posture");
+        }
         if (const auto it = dup_of_.find(cur.id); it != dup_of_.end() && seen != SpotCheck::UNSEEN) {
           emit_event("SEARCH", "target #" + std::to_string(cur.id) + (seen == SpotCheck::GONE ?
             ": duplicate of picked #" + std::to_string(it->second) + " confirmed (bare floor at the look re-check)" :
             ": not a duplicate of #" + std::to_string(it->second) + " (something still stands there)"));
         }
         if (seen == SpotCheck::GONE) {
-          mark_target(cur.id, "gone");
+          // The old coordinate is empty; the item may have been pushed or rolled away. Keep it unresolved and
+          // sweep the nearby floor from this safe stopped pose before allowing the mission to move on.
+          mark_target(cur.id, "blocked");
+          target_blocked_until_[cur.id] = ros_s() + blocked_retry_s_;
+          emit_event("SEARCH", label + ": old spot is bare; keeping target unresolved and running a local reacquisition sweep");
+          run_search_scan(label + "_reacquire", search_postures_v1_);
+          drain_candidate_checks(4.5);
           stow_arm_home(false);
           retrace_approach(label);
           next_target_now = true;
           break;
         }
-        // Refresh close-range target coordinates measured during verify_target, and in VLA mode micro-trim to exact
-        // trained sweet-spot standoff (`0.184 m` upright / `0.200 m` lying elongated / `0.205 m` compact, `bearing = 0 deg`)
-        // so the 4-DOF jaws descend steeply (~75 deg pitch) onto the thick middle body instead of the front cap/neck!
-        if (pick_backend_ == "vla" && !skip_nav_) {
+        if (seen != SpotCheck::FOUND && vla_hold_retried_ids_.count(cur.id) > 0) {
+          // After a prior VLA HOLD, require a fresh unambiguous SpotCheck::FOUND confirmation before attempting another pick!
+          emit_event("PICK", label + ": VLA HOLD re-observation did not confirm target #" +
+            std::to_string(cur.id) + " -> defer and retry after the next search pass");
+          mark_target(cur.id, "blocked");
+          target_blocked_until_[cur.id] = ros_s() + blocked_retry_s_;
+          stow_arm_home(false);
+          retrace_approach(label);
+          next_target_now = true;
+          break;
+        }
+        // Refresh close-range target coordinates measured during verify_target (both gpt_action and VLA!), and re-check
+        // `skip_if_bin` so an item already inside a recycling bin or a bin-rim depth blob (real 20261210-144738 #5) is
+        // never picked out of the bin!
+        if (seen == SpotCheck::FOUND) {
           const int match_id = (last_verified_target_id_ >= 0) ? last_verified_target_id_ : cur.id;
           for (const auto & rt : registry()) {
             if (rt.id == match_id) {
@@ -7507,14 +12225,33 @@ private:
               cur.length_m = rt.length_m;
               cur.width_m = rt.width_m;
               cur.yaw_rad = rt.yaw_rad;
+              cur.n_obs = rt.n_obs;
+              cur.n_pts = rt.n_pts;
               break;
             }
           }
+          if (skip_if_bin(cur)) {
+            gpt_prefetch_drop("verified target lies inside a recycling bin");
+            stow_arm_home(false);
+            retrace_approach(label);
+            next_target_now = true;
+            break;
+          }
+        }
+        // Identical to Gemini/gpt_action: once VERIFY (`seen == SpotCheck::FOUND`) confirms the target inside the
+        // `[0.218, 0.335] m` grasp ring from `obs_q`, go straight into `attempt_pick(..., obs_q)` without extra base moves!
+        if (pick_backend_ == "vla" && !skip_nav_) {
           double rx = 0, ry = 0, ryaw = 0;
           double r_cur = 0.0, j1_cur = 0.0;
-          if (map_pose(rx, ry, ryaw) && target_from_joint1(cur.position, r_cur, j1_cur)) {
-            if (std::abs(j1_cur) > 0.38) {
-              // Side-reach turret pick (`|joint1| > 22 deg`): NEVER turn the chassis perpendicular!
+          const bool verified_in_ring = (seen == SpotCheck::FOUND) &&
+            map_pose(rx, ry, ryaw) && target_from_joint1(cur.position, r_cur, j1_cur) &&
+            r_cur >= 0.218 && r_cur <= 0.335 &&
+            std::abs(std::remainder(j1_cur - obs_q[0], 2.0 * M_PI)) <= 0.24;
+          if (!verified_in_ring && map_pose(rx, ry, ryaw) && target_from_joint1(cur.position, r_cur, j1_cur)) {
+            const bool is_turret_approach =
+              (std::abs(obs_q[0] - kLookPose[0]) > 0.10) || (std::abs(j1_cur) > 0.14);
+            if (is_turret_approach) {
+              // Side-reach / turret pick (`|joint1| > ~8 deg`): NEVER turn the chassis perpendicular or reset joint1 to 0!
               // Slide purely forward/back along `ryaw` only if `joint1` needs >= 18 mm along-track shift to match
               // `cur`'s close-range axis, then re-aim `obs_q[0] = j1_fresh` directly at `cur.position`.
               double desired_ray = ryaw + j1_cur;
@@ -7587,82 +12324,112 @@ private:
         inline_slid = false;
         if (res != PickOutcome::REPOSITION) {break;}
         update_target_from_gpt(cur);
+        if (skip_if_bin(cur)) {
+          // VLM localized an item already placed inside a recycling bin (real 20261210-144738 target #5 -> (1660, 297) mm inside bin 30)
+          stow_arm_home(false);
+          retrace_approach(label);
+          next_target_now = true;
+          break;
+        }
         const auto axis = target_axis(cur);
         // Fast inline straight-slide realignment: if a <= 160 mm forward/back glide along the current chassis heading puts
         // `joint1` straight onto `*axis` within `[225, 330] mm` reach without hitting walls/chassis/other trash, glide
         // in place via `approach_controller` instead of backing out 250 mm and running a full Nav2 loop!
-        if (repos < pick_reposition_max_ && !skip_nav_ && pick_backend_ == "gpt_action" && axis.has_value()) {
-          double rx = 0.0, ry = 0.0, ryaw = 0.0;
-          if (map_pose(rx, ry, ryaw)) {
-            const double c = std::cos(ryaw), s = std::sin(ryaw);
-            const double dx = cur.position.x - (rx + arm_joint1_x_m_ * c);
-            const double dy = cur.position.y - (ry + arm_joint1_x_m_ * s);
+        // cut off: the slide keeps the item where the look view clips it -> full re-approach (item mid-view)
+        if (repos < pick_reposition_max_ && !skip_nav_ && pick_backend_ == "gpt_action" && axis.has_value() &&
+          last_pick_res_ != "pick_cut_off")
+        {
+          double rx = 0.0, ry = 0.0, ryaw0 = 0.0;
+          if (map_pose(rx, ry, ryaw0)) {
             const double self_disc_r = std::max(0.045, 0.5 * std::max<double>(cur.length_m, cur.width_m)) + 0.035;
             const auto discs = trash_discs(cur.id);
             auto hits_chassis = [](double bx, double by) {
                 return (bx >= -0.220 && bx <= 0.095 && std::abs(by) <= 0.165) ||
                        (std::abs(bx) <= 0.058 && std::abs(by) <= 0.192);
               };
-            double best_slide = 1e9, best_r = 0.0, best_j1 = 0.0;
-            for (double a_end : {*axis, *axis + M_PI}) {
-              const double j1_new = std::remainder(a_end - ryaw, 2.0 * M_PI);
-              const double det = std::sin(j1_new);
-              if (std::abs(j1_new) > 2.50 || std::abs(det) < 0.25) {continue;}
-              const double ca = std::cos(a_end), sa = std::sin(a_end);
-              const double slide = (dx * sa - dy * ca) / det;
-              const double r_new = (c * dy - s * dx) / det;
-              if (std::abs(slide) < 0.015 || std::abs(slide) > 0.16 || r_new < 0.225 || r_new > 0.330) {continue;}
-              if (slide < 0.0 && !rear_blocked(rx, ry, ryaw, -slide + 0.02).empty()) {continue;}
-              if (slide > 0.0 && !band_blocked(rx, ry, ryaw, front_band(slide + 0.02), "ahead", cur.id).empty()) {continue;}
-              bool path_ok = true;
-              const int n_steps = std::max(1, static_cast<int>(std::ceil(std::abs(slide) / 0.03)));
-              for (int k = 1; k <= n_steps; ++k) {
-                const double u = slide * (static_cast<double>(k) / static_cast<double>(n_steps));
-                const double gx = rx + u * c, gy = ry + u * s;
-                if (footprint_wall_hit_except(gx, gy, ryaw, cur.position.x, cur.position.y, self_disc_r) ||
-                  footprint_hit(discs, gx, gy, ryaw) != nullptr)
-                {
-                  path_ok = false;
-                  break;
+            // small turn in place (dh) + straight slide along the new heading, so joint1 lands on the item's axis within
+            // reach. dh = 0 is the old slide; with the item straight ahead (nose-on) only a turn changes the arm's view
+            // angle, so the old slide never fired and the robot backed out 250 mm and ran Nav2 again (Isaac 20261209-
+            // 161127 / -163007). Cost: |slide| + 0.25 m/rad * |dh|
+            double best_cost = 1e9, best_slide = 1e9, best_r = 0.0, best_j1 = 0.0, best_dh = 0.0;
+            for (double dh : {0.0, 0.10, -0.10, 0.20, -0.20, 0.30, -0.30, 0.40, -0.40, 0.52, -0.52, 0.61, -0.61}) {
+              const double ryaw = ryaw0 + dh;
+              if (std::abs(dh) > 1e-6 && !sweep_clear(rx, ry, ryaw0, dh, 0.01)) {continue;}
+              const double c = std::cos(ryaw), s = std::sin(ryaw);
+              const double dx = cur.position.x - (rx + arm_joint1_x_m_ * c);
+              const double dy = cur.position.y - (ry + arm_joint1_x_m_ * s);
+              for (double a_end : {*axis, *axis + M_PI}) {
+                const double j1_new = std::remainder(a_end - ryaw, 2.0 * M_PI);
+                const double det = std::sin(j1_new);
+                if (std::abs(j1_new) > 2.50 || std::abs(det) < 0.25) {continue;}
+                const double ca = std::cos(a_end), sa = std::sin(a_end);
+                const double slide = (dx * sa - dy * ca) / det;
+                const double r_new = (c * dy - s * dx) / det;
+                if (std::abs(slide) > 0.16 || r_new < 0.225 || r_new > 0.330) {continue;}
+                if (std::abs(dh) < 1e-6 && std::abs(slide) < 0.015) {continue;}   // nothing to do: same pose failed
+                if (slide < 0.0 && !rear_blocked(rx, ry, ryaw, -slide + 0.02).empty()) {continue;}
+                if (slide > 0.0 && !band_blocked(rx, ry, ryaw, front_band(slide + 0.02), "ahead", cur.id).empty()) {continue;}
+                bool path_ok = true;
+                const int n_steps = std::max(1, static_cast<int>(std::ceil(std::abs(slide) / 0.03)));
+                for (int k = 0; k <= n_steps; ++k) {
+                  const double u = slide * (static_cast<double>(k) / static_cast<double>(n_steps));
+                  const double gx = rx + u * c, gy = ry + u * s;
+                  if (footprint_wall_hit_except(gx, gy, ryaw, cur.position.x, cur.position.y, self_disc_r) ||
+                    footprint_hit(discs, gx, gy, ryaw) != nullptr)
+                  {
+                    path_ok = false;
+                    break;
+                  }
+                  const double bx_u = c * (cur.position.x - gx) + s * (cur.position.y - gy);
+                  const double by_u = -s * (cur.position.x - gx) + c * (cur.position.y - gy);
+                  if (hits_chassis(bx_u, by_u)) {
+                    path_ok = false;
+                    break;
+                  }
                 }
-                const double bx_u = c * (cur.position.x - gx) + s * (cur.position.y - gy);
-                const double by_u = -s * (cur.position.x - gx) + c * (cur.position.y - gy);
-                if (hits_chassis(bx_u, by_u)) {
-                  path_ok = false;
-                  break;
+                const double cost = std::abs(slide) + 0.25 * std::abs(dh);
+                if (path_ok && cost < best_cost) {
+                  best_cost = cost;
+                  best_slide = slide;
+                  best_r = r_new;
+                  best_j1 = j1_new;
+                  best_dh = dh;
                 }
-              }
-              if (path_ok && std::abs(slide) < std::abs(best_slide)) {
-                best_slide = slide;
-                best_r = r_new;
-                best_j1 = j1_new;
               }
             }
-            if (std::abs(best_slide) <= 0.16) {
+            if (best_cost < 1e8) {
+              const double ryaw = ryaw0 + best_dh;
+              const double c = std::cos(ryaw), s = std::sin(ryaw);
+              const bool turned = std::abs(best_dh) < 1e-6 || checked_turn(best_dh);
               const double sx = rx + best_slide * c, sy = ry + best_slide * s;
               double ox = 0.0, oy = 0.0, yoff = 0.0;
-              if (map_to_odom(sx, sy, ox, oy, yoff)) {
+              if (turned && map_to_odom(sx, sy, ox, oy, yoff)) {
                 TargetGazeScope slide_gaze(this, cur, label + "_axis_slide");
-                ApproachPoint::Goal g;
-                g.target.header.frame_id = "odom";
-                g.target.header.stamp = now();
-                g.target.point.x = ox;
-                g.target.point.y = oy;
-                g.standoff_m = 0.0;
-                g.camera_offset_m = 0.0;
-                g.reverse_max_m = best_slide < 0.0 ? std::min(0.18, -best_slide + 0.03) : 0.0;
-                g.align_final_yaw = true;
-                g.final_yaw = ryaw + yoff;
-                std::string slide_out;
-                if (call_approach(g, label + "_axis_slide", slide_out)) {
-                  char sbuf[220];
+                bool slid = std::abs(best_slide) < 0.015;
+                std::string slide_out = "no slide";
+                if (!slid) {
+                  ApproachPoint::Goal g;
+                  g.target.header.frame_id = "odom";
+                  g.target.header.stamp = now();
+                  g.target.point.x = ox;
+                  g.target.point.y = oy;
+                  g.standoff_m = 0.0;
+                  g.camera_offset_m = 0.0;
+                  g.reverse_max_m = best_slide < 0.0 ? std::min(0.18, -best_slide + 0.03) : 0.0;
+                  g.align_final_yaw = true;
+                  g.final_yaw = ryaw + yoff;
+                  slid = call_approach(g, label + "_axis_slide", slide_out);
+                }
+                if (slid) {
+                  char sbuf[240];
                   std::snprintf(
                     sbuf, sizeof(sbuf),
-                    "%s: inline axis slide %+.0f mm (no 250 mm reverse / Nav2) -> r_j1=%.0f mm, joint1 %+.1f deg, axis %+.0f deg",
-                    label.c_str(), best_slide * 1000.0, best_r * 1000.0,
-                    best_j1 * 180.0 / M_PI, *axis * 180.0 / M_PI);
+                    "%s: inline axis realign: turn %+.0f deg + slide %+.0f mm (no 250 mm reverse / Nav2) -> r_j1=%.0f mm, "
+                    "joint1 %+.1f deg, axis %+.0f deg", label.c_str(), best_dh * 180.0 / M_PI, best_slide * 1000.0,
+                    best_r * 1000.0, best_j1 * 180.0 / M_PI, *axis * 180.0 / M_PI);
                   emit_event("NAV", sbuf);
                   inline_slid = true;
+                  ++repos;
                   continue;
                 }
               }
@@ -7671,49 +12438,197 @@ private:
         }
         if (!target_gaze_enabled_) {stow_arm_home(false);}
         retrace_approach(label);
+        if (last_pick_res_ == "pick_cut_off") {
+          if (cut_off_repos >= kCutOffRepositionMax || !budget_left("goal")) {
+            emit_event("SEARCH", label + ": not graspable after cut-off re-approach (" + gpt_reject_reason_ + ")" +
+              (tb_.spent.empty() ? "" : ", budget: " + tb_.spent));
+            block_target(cur);
+            next_target_now = true;
+            break;
+          }
+          ++cut_off_repos;
+          if (tb_.active) {
+            tb_.goals_max += 1;
+            tb_.angles_max += 1;
+          }
+          char cbuf[220];
+          std::snprintf(cbuf, sizeof(cbuf),
+            "%s: cut-off re-approach %d/%d (orientation quota %d/%d preserved), target (%.0f, %.0f) mm, axis %s deg",
+            label.c_str(), cut_off_repos, kCutOffRepositionMax, repos, pick_reposition_max_,
+            cur.position.x * 1000, cur.position.y * 1000,
+            axis ? std::to_string(std::lround(*axis * 180.0 / M_PI)).c_str() : "none");
+          emit_event("SEARCH", cbuf);
+          mark_target(cur.id, "candidate");
+          continue;
+        }
         if (repos >= pick_reposition_max_ || !budget_left("goal")) {
           emit_event("SEARCH", label + ": not graspable after " + std::to_string(repos) +
             " re-approaches (" + gpt_reject_reason_ + ")" + (tb_.spent.empty() ? "" : ", budget: " + tb_.spent));
+          if (last_pick_res_ == "pick_bad_orientation" && orientation_retried_ids_.count(cur.id) == 0) {
+            orientation_skipped_ids_.insert(cur.id);
+          }
           block_target(cur);
           next_target_now = true;
           break;
         }
+        ++repos;
         char buf[200];
         std::snprintf(buf, sizeof(buf), "%s: re-approach %d/%d, target (%.0f, %.0f) mm, axis %s deg",
-          label.c_str(), repos + 1, pick_reposition_max_, cur.position.x * 1000, cur.position.y * 1000,
+          label.c_str(), repos, pick_reposition_max_, cur.position.x * 1000, cur.position.y * 1000,
           axis ? std::to_string(std::lround(*axis * 180.0 / M_PI)).c_str() : "none");
         emit_event("SEARCH", buf);
         mark_target(cur.id, "candidate");   // in the costmaps again: the Nav2 leg goes round it, not over it
       }
+      if (res == PickOutcome::ABORT || abort_) {return;}
       budget_stop();
       if (stuck_) {break;}
       if (next_target_now) {continue;}
-      if (res == PickOutcome::ABORT) {return;}
       if (res != PickOutcome::PICKED) {
-        mark_target(t->id, res == PickOutcome::HOLD ? "skipped" : "failed");
         stow_arm_home(false);
-        retrace_approach(label);
+        retrace_approach(label);   // off the item first: it is drawn again once it is a candidate
+        if (res == PickOutcome::HOLD || (res == PickOutcome::FAILED && last_pick_res_ == "pick_too_wide")) {
+          if (res == PickOutcome::HOLD && pick_backend_ == "vla" && vla_hold_retried_ids_.insert(t->id).second) {
+            emit_event("PICK", label + ": VLA hold after approach -> 1-time re-observation queued for target #" +
+              std::to_string(t->id));
+            mark_target(t->id, "candidate");
+          } else {
+            mark_target(t->id, "blocked");
+            target_blocked_until_[t->id] = ros_s() + blocked_retry_s_;
+          }
+        } else if (lost_item_retry(t->id, label)) {
+          emit_event("PICK", label + ": pick missed -> target #" + std::to_string(t->id) + " candidate again");
+          mark_target(t->id, "candidate");
+        }
         continue;
+      }
+      const bool approach_start_saved = approach_start_valid_;
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        fold_watch_samples_ = 0;
+        fold_watch_min_m_ = gripper_pos_m_;
+        fold_watch_max_m_ = gripper_pos_m_;
+        fold_watch_active_ = true;
       }
       retrace_approach(label, true);   // gpt_action's image grasp check runs meanwhile
-      if (grasp_check() == 0) {
-        emit_event("PICK", label + ": image grasp check says nothing between the fingers -> failed");
-        stow_arm_home(false);   // opens the gripper
-        mark_target(t->id, "failed");
+      // the carry fold deliver_item starts with, done now so it also overlaps the image check (its frame was taken
+      // before the pick result): real run 20261209-115209 waited 1.3 s for the check, then folded 4.4 s
+      if (enable_drop_leg_) {stow_arm_home(true);}
+      const auto gverdict = grasp_check();
+      uint64_t fold_samples = 0;
+      double fold_min_m = 0.0, fold_max_m = 0.0;
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        fold_watch_active_ = false;
+        fold_samples = fold_watch_samples_;
+        fold_min_m = fold_watch_min_m_;
+        fold_max_m = fold_watch_max_m_;
+      }
+      if (abort_) {return;}
+      const auto gs = read_grip_snapshot();
+      const std::string gs_txt = format_grip_snapshot(gs);
+      const double upper_band_m = gripper_open_m_ - 0.0015;
+      double empty_below_m = holding_threshold_m_;
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        empty_below_m = empty_below_m_unlocked();
+      }
+      const bool fold_dipped = (!dry_run_ && fold_samples > 0 &&
+        (fold_min_m <= empty_below_m || fold_max_m >= upper_band_m));
+      if (!dry_run_ && !gs.fresh) {
+        // Unknown / stale gripper feedback: neither start delivery blindly nor snap open in mid-air
+        emit_event("WARN", label + ": gripper feedback stale after fold (" + gs_txt + ") -> holding closed, gentle release");
+        if (!gentle_release_and_stow(arm_q()[0])) {
+          if (!abort_) {
+            abort_ = true;
+            publish_hold();
+            emit_event("HOLD_STOP", label + ": low release unverified on stale grip -> run stopped, gripper kept closed");
+          }
+          return;
+        }
+        approach_start_valid_ = approach_start_saved;
+        retrace_approach(label);
+        if (lost_item_retry(t->id, label)) {mark_target(t->id, "candidate");}
         continue;
       }
-      // the image is taken right after the lift; the item can still slip out while backing out (Isaac
-      // run_1796443963: bottle held in the image, gripper fully closed after the 25 cm retrace)
-      if (!is_physically_holding()) {
-        emit_event("PICK", label + ": dropped after the lift (" + gripper_text() + ")");
+      if (!gs.in_holding_band || fold_dipped) {
+        emit_event("PICK", label + ": dropped after the lift (" + gs_txt +
+          (fold_samples > 0 ? ", fold_min=" + std::to_string(std::lround(fold_min_m * 1000)) + " mm" : "") + ")");
         stow_arm_home(false);
-        // the re-approach's depth re-check finds it again (or reports gone), up to target_pick_max losses
         if (!lost_item_retry(t->id, label)) {continue;}
         mark_target(t->id, "candidate");
         continue;
       }
+      const bool gpt_obj_tr = gpt_object_.is_object() && gpt_object_.contains("transparent") &&
+        gpt_object_["transparent"].is_boolean() && gpt_object_["transparent"].get<bool>();
+      const bool is_transparent_target = gverdict.transparent || gpt_obj_tr ||
+        latched_class.find("투명") != std::string::npos ||
+        latched_class.find("페트") != std::string::npos ||
+        latched_class.find("pet") != std::string::npos ||
+        latched_class.find("PET") != std::string::npos;
+      const bool fold_steady = dry_run_ || (fold_samples >= 3 && (fold_max_m - fold_min_m) <= 0.0025);
+      if (gverdict.status == GraspCheckVerdict::UNCLEAR) {
+        emit_event(
+          "PICK", label + ": image grasp check unclear (" + gverdict.reason + "), physical " +
+          gs_txt + " steady across fold -> keep holding");
+      } else if (gverdict.status == GraspCheckVerdict::EMPTY) {
+        const double tr_hi = std::min(transparent_hold_max_m_, gripper_open_m_ - 0.0020);
+        if (trust_gripper_on_transparent_ && is_transparent_target && gs.fresh && fold_steady &&
+          gs.pos_m >= transparent_hold_min_m_ && gs.pos_m <= tr_hi)
+        {
+          // Clear PET plastic lets the wrist camera see carpet right through the bottle body (real 20261209-203137:
+          // PET held at 6.5 mm for 9 s, GPT said empty, mid-air open dropped it). Keep jaws closed when settled and
+          // steady across the carry fold in [1.0, 17.0] mm; bin placement check still verifies 3D delivery.
+          const nlohmann::json gdec = {
+            {"frame", gverdict.frame_id}, {"img_status", "empty"}, {"transparent", is_transparent_target},
+            {"grip_m", gs.pos_m}, {"fold_min_m", fold_min_m}, {"fold_max_m", fold_max_m},
+            {"fold_samples", fold_samples}, {"band_m", {transparent_hold_min_m_, tr_hi}}, {"action", "keep_holding"}
+          };
+          char tbuf[320];
+          std::snprintf(tbuf, sizeof(tbuf),
+            "%s: image grasp check reported empty on transparent target, but gripper held %.1f mm steady in "
+            "[%.1f, %.1f] mm across fold -> keep holding | grasp_decision=",
+            label.c_str(), gs.pos_m * 1000.0, transparent_hold_min_m_ * 1000.0, tr_hi * 1000.0);
+          emit_event("PICK", std::string(tbuf) + gdec.dump());
+        } else {
+          emit_event("PICK", label + ": image grasp check says nothing between the fingers -> lower gently, back off, pick again");
+          if (!gentle_release_and_stow(arm_q()[0])) {
+            if (!abort_) {
+              abort_ = true;
+              publish_hold();
+              emit_event("HOLD_STOP", label + ": low release unverified on empty check -> run stopped, gripper kept closed");
+            }
+            return;
+          }
+          // the minimal retrace kept the robot beside the item (forward path clear): back out along the approach now,
+          // before the item is drawn again (Isaac 20261209-142358: left `failed` beside it -> Start occupied, 18
+          // approach directions of the next target refused)
+          approach_start_valid_ = approach_start_saved;
+          retrace_approach(label);
+          if (lost_item_retry(t->id, label)) {mark_target(t->id, "candidate");}
+          continue;
+        }
+      }
+      if (abort_) {return;}
+      update_target_from_gpt(cur);
       mark_target(t->id, "picked");
+      if (last_verified_target_id_ >= 0 && last_verified_target_id_ != t->id) {
+        const int vid = last_verified_target_id_;
+        for (const auto & rt : registry()) {
+          if (rt.id == vid && rt.status != "picked" && rt.status != "gone") {
+            const double d_orig = std::hypot(rt.position.x - t->position.x, rt.position.y - t->position.y);
+            const double d_cur = std::hypot(rt.position.x - cur.position.x, rt.position.y - cur.position.y);
+            if (std::min(d_orig, d_cur) <= dup_max_m_) {
+              mark_target(vid, "picked");
+            }
+            break;
+          }
+        }
+      }
+      last_verified_target_id_ = -1;
       flag_duplicates(*t);
+      if (cur.id != t->id || std::hypot(cur.position.x - t->position.x, cur.position.y - t->position.y) > 0.01) {
+        flag_duplicates(cur);
+      }
       dropped_ = false;
       carrying_ = true;   // watched at 10 Hz until the place: a gripper that closes fully = item lost on the way
       const bool delivered = deliver_item(latched_class, vla_prompt);
@@ -7733,6 +12648,7 @@ private:
         // the way to the bin is shut by other trash: set this item aside, the blocker is picked next, then this one
         ++bin_block_swaps_;
         priority_target_id_ = deliver_blocker_id_;
+        priority_reason_ = "it blocked the way to a bin";
         deliver_blocker_id_ = -1;
         emit_event("PICK", label + ": bin way shut -> item aside, trash #" + std::to_string(priority_target_id_) +
           " next (swap " + std::to_string(bin_block_swaps_) + "/" + std::to_string(bin_block_swap_max_) + ")");
@@ -7746,9 +12662,10 @@ private:
         ++bin_fail_items;
         const int prev_dfails = deferred_fails_at(t->position.x, t->position.y);
         // the bin may not stand where it was registered (moved, far read on the slot plane, wrong guess): the next
-        // delivery to it reads its tag again instead of driving to the same pose — EXCEPT when pocket_enter already
-        // reached the slot and refused solely due to physical bay clearance (forgetting there also breaks inferred slots).
-        if (!pocket_geometry_refused_) {
+        // delivery to it reads its tag again instead of driving to the same pose — ONLY when the robot actually
+        // arrived at the bin slot (`deliver_reached_bin_slot_`) and tag confirmation / placement failed there (never
+        // when Nav2 merely stalled in the corridor before reaching the bin, or pocket_enter refused bay clearance).
+        if (deliver_reached_bin_slot_ && !pocket_geometry_refused_ && !dropped_) {
           forget_bin(last_deliver_tag_, "delivery failed");
         }
         if (is_physically_holding()) {
@@ -7768,9 +12685,10 @@ private:
               }
             }
             if (near.size() == 1) {
-              mark_target(near[0], "skipped");
+              mark_target(near[0], "blocked");
+              target_blocked_until_[near[0]] = ros_s() + std::max(blocked_retry_s_, 30.0);
               emit_event("PICK", label + ": delivery failed " + std::to_string(dfails) +
-                "x at set-down spot -> target #" + std::to_string(near[0]) + " skipped (also in the retry pass)");
+                "x at set-down spot -> target #" + std::to_string(near[0]) + " deferred; target remains required");
             } else {
               emit_event("PICK", label + ": delivery failed " + std::to_string(dfails) + "x at set-down spot, " +
                 std::to_string(near.size()) + " candidates there -> none skipped, they stay deferred");
@@ -7787,11 +12705,45 @@ private:
         }
         // the gripper is empty now: read that bin's tag with the wrist camera before the next pick (while carrying only
         // the Pi camera may look, and it may not see the tag / not exist in the sim)
+        // ... unless trash lies right beside the robot: driving off to the bin look first left the robot boxed in by
+        // those marks (real 20261209-200819: set down beside #0/#2, then no Nav2 plan out of there, stuck). Pick the
+        // nearest one first; the bin's tag is read again on the way to the next delivery.
+        bool needs_close_read = false;
+        if (last_deliver_tag_ >= 0) {
+          std::lock_guard<std::mutex> lock(bin_mutex_);
+          needs_close_read = bin_needs_close_read_.count(last_deliver_tag_) > 0;
+        }
+        if (!abort_ && !stuck_ && !carrying_ && last_deliver_tag_ >= 0 && !usable_bin(last_deliver_tag_) &&
+          !needs_close_read && bin_reread_skip_near_m_ > 0.0)
+        {
+          double rx = 0, ry = 0, ryaw = 0;
+          int near_id = -1;
+          double near_d = bin_reread_skip_near_m_;
+          if (map_pose(rx, ry, ryaw)) {
+            for (const auto & o : registry()) {
+              if (!target_due(o) || deferred_fails_at(o.position.x, o.position.y) > 0) {continue;}
+              const double d = std::hypot(o.position.x - rx, o.position.y - ry);
+              if (d < near_d) {near_d = d; near_id = o.id;}
+            }
+          }
+          if (near_id >= 0) {
+            priority_target_id_ = near_id;
+            priority_reason_ = "right beside the robot after the set-down (bin re-read later)";
+            emit_event("LOC3D", "bin tag " + std::to_string(last_deliver_tag_) + " unknown after the failed delivery, "
+              "but trash #" + std::to_string(near_id) + " is " + std::to_string(std::lround(near_d * 1000)) +
+              " mm away -> pick it first, read the bin on the way to place");
+            continue;
+          }
+        }
         if (!abort_ && !stuck_ && !carrying_ && last_deliver_tag_ >= 0 && !usable_bin(last_deliver_tag_)) {
           emit_event("LOC3D", "bin tag " + std::to_string(last_deliver_tag_) + " unknown after the failed delivery: "
             "reading it now with the arm free");
           stow_arm_home(false);
           find_bin(last_deliver_tag_);
+          {
+            std::lock_guard<std::mutex> lock(bin_mutex_);
+            bin_needs_close_read_.erase(last_deliver_tag_);
+          }
           if (pocket_ctx_.state != PocketState::OUTSIDE && !pocket_exit_retry(0.0, 0.0, 0.0, "bin_reread_exit")) {
             abort_ = true;
             publish_hold();
@@ -7805,6 +12757,18 @@ private:
       // only a placement the image check confirmed counts; unverified stays out of the numerator
       if (place_verified_) {
         ++collected;
+        int type_tag = known_trash_type_tag(latched_class);
+        if (type_tag < 0) {
+          const auto type_it = target_type_tags_.find(cur.id);
+          if (type_it != target_type_tags_.end()) {type_tag = type_it->second;}
+        }
+        if (type_tag >= 0) {
+          delivered_type_tags_.insert(type_tag);
+          emit_event("PICK", "verified delivery class=" + std::to_string(type_tag) + " | completed types=" +
+            std::to_string(delivered_type_tags_.size()) + "/3");
+        } else if (requires_all_trash_types()) {
+          emit_event("WARN", "placement verified but trash class is unknown; full mission remains incomplete");
+        }
       } else {
         ++unverified;
       }
@@ -7813,7 +12777,7 @@ private:
       emit_event("PICK", "completed_items=" + std::to_string(collected) + "/" + std::to_string(target_trash_count_) +
         (unverified ? ", unverified " + std::to_string(unverified) : std::string()));
       if (run_mode_ == "unit_eval") {break;}
-      if (open_targets() > 0) {read_other_bins_after_place();}   // more items to go: settle the bins now
+      // Bin tags were surveyed once before picking. Keep their cached poses for the rest of this mission.
     }
     if (abort_) {return;}
     if (!stuck_) {
@@ -7830,11 +12794,14 @@ private:
   {
     result_emitted_ = true;
     const int need = run_mode_ == "unit_eval" ? 1 : target_trash_count_;
+    const bool classes_complete = !requires_all_trash_types() ||
+      (delivered_type_tags_.count(tag_can_) && delivered_type_tags_.count(tag_pet_) &&
+      delivered_type_tags_.count(tag_paper_));
     const std::string counts = "collected=" + std::to_string(collected) + "/" + std::to_string(need) +
       ", unverified=" + std::to_string(unverified) + (stuck_ ? ", STUCK" : "");
     std::string targets;
     if (search_enabled_) {targets = " | targets: " + registry_text();}
-    if (collected >= need && !stuck_) {
+    if (collected >= need && classes_complete && !stuck_) {
       emit_event("SUCCESS", what + ", " + counts + targets);
     } else if (collected > 0) {
       emit_event("FAIL", what + ", partial: " + counts + targets);
@@ -7856,7 +12823,7 @@ private:
     for (double waited = 0.0; min_clock_rate_ > 0.0 && rate < min_clock_rate_ && waited < clock_wait_s_ && !abort_;
       waited += 3.0)
     {
-      RCLCPP_WARN(get_logger(), "clock rate %.2f < min_clock_rate %.2f: measuring again (%.0f / %.0f s)", rate,
+      RCLCPP_WARN(get_logger(), "시뮬레이션 시계 속도 %.2f < 기준 %.2f | 재측정 중 (%.0f/%.0f초)", rate,
         min_clock_rate_, waited, clock_wait_s_);
       std::this_thread::sleep_for(2s);
       rate = measure_clock_rate(1.0);
@@ -7882,7 +12849,7 @@ private:
         for (double waited = 0.0; !nav_ok && waited < nav_server_wait_s_ && !abort_; waited += 5.0) {
           nav_ok = nav_client_->wait_for_action_server(5s);
           if (!nav_ok) {
-            RCLCPP_WARN(get_logger(), "NavigateToPose action server not discovered yet (%.0f / %.0f s)", waited + 5.0,
+            RCLCPP_WARN(get_logger(), "Nav2 이동 서버 검색 중 (%.0f/%.0f초)", waited + 5.0,
               nav_server_wait_s_);
           }
         }
@@ -7908,7 +12875,7 @@ private:
         if (std::fmod(waited + 0.25, 4.0) < 0.26) {
           RCLCPP_WARN(
             get_logger(),
-            "Waiting for robot hardware DDS match (joint_states=%d, arm_subs=%zu, gripper_subs=%zu, %.0f/%.0f s)...",
+            "로봇 연결 대기 | 관절=%d, 팔 구독=%zu, 그리퍼 구독=%zu, %.0f/%.0f초",
             js_seen ? 1 : 0, arm_pub_->get_subscription_count(), gripper_pub_->get_subscription_count(),
             waited + 0.25, hw_wait_max_s);
         }
@@ -7999,6 +12966,10 @@ private:
 
       consecutive_empty_wps = 0;
       if (!deliver_item(latched_item_class, vla_prompt)) {
+        if (abort_ || uncertain_low_release_latched_.load()) {
+          stop_base();
+          return;
+        }
         return_to_start_safely("bin_nav_failed_recovering_home");
         return;
       }
@@ -8030,8 +13001,11 @@ private:
   bool return_to_start_always_{true};
 
   int target_trash_count_{3};
+  bool require_all_trash_types_{true};
+  std::map<int, int> target_type_tags_;
+  std::set<int> delivered_type_tags_;
   int max_retries_{2};
-  double holding_threshold_m_{-0.007};
+  double holding_threshold_m_{-0.0063};
   double gripper_open_m_{0.019};
   double gripper_close_m_{-0.0084};
   double retreat_distance_m_{0.0};
@@ -8063,19 +13037,50 @@ private:
   mutable std::mutex battery_mutex_;
   std::deque<std::pair<double, double>> battery_v_;
   double battery_median_v_{-1.0}, battery_t_{0.0};
-  double battery_min_start_v_{11.8}, battery_warn_v_{11.8}, battery_stop_v_{11.6};
+  double battery_min_start_v_{11.7}, battery_warn_v_{11.7}, battery_stop_v_{11.6};
   bool battery_warned_{false};
   std::atomic<bool> battery_armed_{false};
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr hold_pub_;
   rclcpp::TimerBase::SharedPtr hold_timer_;
   std::atomic<bool> vla_hold_{false};
   std::atomic<bool> vla_done_{false};
+  std::atomic<bool> vla_rear_guard_busy_{false};
   std::thread worker_;
 
   std::mutex state_mutex_;
   double gripper_pos_m_{0.0};
+  bool gripper_current_ok_{false};
+  std::deque<std::pair<std::chrono::steady_clock::time_point, double>> gripper_current_hist_;   // |A|
+  double grasp_current_min_a_{0.10};
+  double grasp_current_window_s_{0.3};
+  bool depth_grasp_check_{true};
+  double depth_grasp_window_s_{2.5};
+  double depth_grasp_body_mm_{55.0};
+  double depth_grasp_near_mm_{200.0};
+  double depth_grasp_held_min_{0.20};
+  double depth_grasp_empty_max_{0.10};
+  int depth_grasp_min_frames_{4};
   bool gripper_seen_{false};
+  uint64_t gripper_seq_{0};
+  std::chrono::steady_clock::time_point gripper_rx_steady_{};
+  bool fold_watch_active_{false};
+  uint64_t fold_watch_samples_{0};
+  double fold_watch_min_m_{0.0}, fold_watch_max_m_{0.0};
+  bool release_watch_active_{false};
+  bool release_watch_verified_{false};
+  int release_watch_hits_{0};
+  int64_t release_watch_causal_floor_ns_{0};
+  int64_t release_watch_post_floor_ns_{0};
+  std::chrono::steady_clock::time_point release_watch_post_t0_{};
+  std::array<double, 4> release_watch_target_q_{0.0, 0.0, 0.0, 0.0};
+  std::array<double, 4> release_watch_min_q_{0.0, 0.0, 0.0, 0.0};
+  std::array<double, 4> release_watch_max_q_{0.0, 0.0, 0.0, 0.0};
+  int64_t release_watch_anchor_stamp_ns_{0};
+  std::chrono::steady_clock::time_point release_watch_anchor_rx_{};
+  int64_t release_watch_prev_stamp_ns_{0};
+  std::chrono::steady_clock::time_point release_watch_prev_rx_{};
   std::string latest_detected_class_;
+  std::string latest_gpt_width_class_;
   std::map<std::string, int> class_votes_;
 
   std::mutex frame_mutex_;
@@ -8088,6 +13093,13 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr vla_stop_pub_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_pub_;
   rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr arm_pub_;
+  rclcpp_action::Client<FollowJointTrajectory>::SharedPtr arm_fjt_client_;
+  rclcpp_action::Client<FollowJointTrajectory>::SharedPtr gripper_fjt_client_;
+  std::shared_ptr<ActiveArmFjtOwner> active_arm_fjt_;
+  std::mutex arm_fjt_owner_mutex_;
+  std::atomic<bool> arm_motion_inhibited_until_fjt_clear_{false};
+  std::atomic<bool> uncertain_low_release_latched_{false};
+  std::deque<ArmPoseSample> arm_pose_hist_;
   rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr gripper_pub_;
   rclcpp_action::Client<NavigateToPose>::SharedPtr nav_client_;
   rclcpp_action::Client<Spin>::SharedPtr spin_client_;
@@ -8135,10 +13147,23 @@ private:
   double target_gaze_turn_hold_rad_s_{0.0}, target_gaze_xy_tau_s_{0.30}, target_gaze_j1_max_rad_{3.05};
   double face_target_min_deg_{0.0};
   std::atomic<bool> target_gaze_run_{false};
+  std::atomic<bool> target_gaze_paused_{false};
   std::thread target_gaze_thread_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  std::mutex odom_twist_mutex_;
+  bool odom_twist_valid_{false};
+  double odom_vx_{0.0}, odom_wz_{0.0};
+  std::chrono::steady_clock::time_point odom_twist_rx_{};
+  std::chrono::steady_clock::time_point last_base_motion_tp_{};
+  double pi_cam_yaw_bias_rad_{0.0};
+  double bin_tag_max_wall_res_m_{0.032};
+  bool rear_cam_check_enabled_{true};
+  double rear_cam_min_dist_m_{0.03}, rear_cam_stop_margin_m_{0.060};
+  int rear_cam_min_pts_{14};
+  double rear_cam_min_z_m_{0.024}, rear_cam_max_z_m_{0.360};
   double arm_joint1_x_m_{-0.080}, reach_margin_m_{0.010}, reach_axis_max_rad_{0.61};
   double given_up_radius_m_{0.15};
-  double bin_exit_min_m_{0.10}, depart_creep_max_m_{0.40};
+  double bin_exit_min_m_{0.16}, depart_creep_max_m_{0.40};
   bool axis_approach_now_{false};   // approach_target() is driving to a lying item's axis end (clear_goal keeps the line)
   std::vector<double> reach_upright_r_{0.235, 0.292}, reach_lying_r_{0.208, 0.352};
   double pick_nav_standoff_m_{0.45};
@@ -8152,10 +13177,25 @@ private:
   double axis_approach_min_len_m_{0.085};
   std::vector<double> axis_approach_offsets_deg_;
   int pick_reposition_max_{1};
+  bool gpt_reposition_ok_{false};   // next gpt_action pick request still has orientation / reach re-approach left
+  bool gpt_cut_off_ok_{false};      // next gpt_action pick request still has 1-time cut-off backoff left
+  std::string last_pick_res_;       // last attempt_pick backend result
   std::map<int, double> target_axis_;   // long axis (map, rad) measured at look; overrides the search footprint
+  // search-time posture from tools/target_pose/target_pose_gpt.py (GPT crop -> axis ends -> floor plane)
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pose_req_pub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr pose_res_sub_;
+  std::mutex pose_mutex_;
+  std::vector<std::string> pose_results_;
+  std::set<int> target_upright_;   // GPT: standing (any heading grasps)
+  std::set<int> target_lying_;     // GPT: lying (only along its axis)
+  double target_pose_wait_s_{0.0};
   nlohmann::json gpt_object_;           // "object" of the last /gpt_action/result (base_link)
   std::string gpt_reject_reason_;
   std::array<double, 4> arm_q_{0.0, 0.0, 0.0, 0.0};
+  std::array<uint64_t, 4> arm_seq_{0, 0, 0, 0};
+  std::array<int64_t, 4> arm_stamp_ns_{0, 0, 0, 0};
+  std::array<std::chrono::steady_clock::time_point, 4> arm_rx_steady_{};
+  int64_t gripper_stamp_ns_{0};
   rclcpp::Client<SearchCapture>::SharedPtr capture_client_;
   rclcpp::Client<MarkTarget>::SharedPtr mark_client_;
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr reset_client_;
@@ -8240,19 +13280,39 @@ private:
   double pocket_entry_back_m_{0.10}, pocket_exit_drive_m_{0.45}, pocket_direct_max_m_{1.0}, sweep_pad_m_{0.01};
   bool corridor_waypoints_enabled_{true};
   double corridor_wp_handoff_m_{0.20};
+  double pocket_stage_m_{0.20};
+  double short_leg_direct_m_{0.50};
   std::vector<double> corridor_hubs_xy_{-0.08, 0.30, 0.55, 0.28, 1.05, 0.30, 0.98, 0.78};
   double bin_route_radius_m_{0.60}, bin_direct_max_m_{1.0};
   double bin_route_detour_max_m_{0.40}, bin_block_line_m_{0.45};
   bool bin_survey_at_start_{false};
   int bin_block_swap_max_{2}, bin_block_swaps_{0};
   int priority_target_id_{-1};
+  std::string priority_reason_;   // event text for the priority pick
+  double bin_reread_skip_near_m_{0.60};
+  bool trust_gripper_on_transparent_{true};
+  double transparent_hold_min_m_{0.0010};
+  double transparent_hold_max_m_{0.0170};
   std::optional<std::array<double, 2>> gpt_place_xy_;   // next gpt_action floor place: this spot (base_link)   // trash that shut the way to a bin: picked next
   int deliver_blocker_id_{-1};   // set by deliver_item: no way to the bin, this trash is in it
   std::map<int, double> planned_dir_;   // target id -> approach direction (map, rad) the selection planned
-  std::map<int, ApproachCand> planned_cand_;   // target id -> best approach candidate (side-reach or nose-on)
+  std::map<int, ApproachCand> planned_cand_;
+  // stop decided right after the search, per target id: the candidate and the target position it was planned for
+  struct StopPlan {ApproachCand c; double tx, ty;};
+  std::map<int, StopPlan> stop_plan_;
+  double side_reach_penalty_m_{1.0};
+  double stop_room_max_m_{0.25};
+  double stop_room_weight_{4.0};
+  std::string last_cand_table_;   // candidates of the last approach_plan_m (log)   // target id -> best approach candidate (side-reach or nose-on)
   double pocket_exit_max_head_err_rad_{0.79};
+  double side_align_min_rad_{0.14}, vla_side_yaw_tol_rad_{0.70};
+  double side_dock_clear_m_{0.025}, side_dock_retreat_max_m_{0.05}, side_dock_away_max_m_{0.04};
+  double side_dock_min_clear_m_{0.010};
+  double bin_check_wall_m_{0.012}, bin_check_min_z_m_{0.012}, bin_check_max_z_m_{0.150};
+  int bin_check_min_pts_{40};
   double pocket_turn_dist_m_{0.42}, pocket_entry_m_{0.55}, pocket_min_gap_m_{0.46}, pocket_turn_bias_m_{0.038};
   bool pocket_geometry_refused_{false};
+  bool deliver_reached_bin_slot_{false};
   int pocket_open_side_{1};
   enum class PocketState {OUTSIDE, ENTERING, AT_TURN, AT_PLACE, RETURNING, EXITING};
   struct PocketContext
@@ -8293,13 +13353,12 @@ private:
   double transit_prev_t_{-1.0}, transit_prev_yaw_{0.0};
   std::map<int, int> transit_n0_;     // tag -> near reads when the camera went on
   std::atomic<bool> transit_active_{false}, transit_turning_{false};
-  struct BinSum
-  {
-    int n{0};
-    double sx{0}, sy{0}, sc{0}, ss{0};   // map position sums, inward heading as unit-vector sums
-  };
   std::mutex bin_mutex_;
   std::map<int, BinSum> bins_;
+  std::set<int> locked_bin_tags_;
+  bool bin_survey_complete_{false};
+  std::map<int, DockUBoxEntry> bin_ubox_poses_;
+  std::map<int, uint64_t> bin_forget_gen_;
   std::mutex targets_mutex_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
   std::mutex map_mutex_;
@@ -8320,7 +13379,7 @@ private:
   sensor_msgs::msg::LaserScan::ConstSharedPtr scan_;
   bool nav_reverse_recovery_{true};
   double nav_reverse_m_{0.08};
-  double nav_reverse_speed_mps_{0.04};
+  double nav_reverse_speed_mps_{0.05};
   double nav_reverse_margin_m_{0.03};
   int nav_reverse_max_per_leg_{1};
   double approach_retrace_max_m_{0.25};
@@ -8342,9 +13401,10 @@ private:
   int last_deliver_tag_{-1};
   std::atomic<int> pi_tag_msgs_{0};   // /pi_cam/bin_tag_pose messages received (any range), for the transit log
   int transit_pi_msgs0_{0};
-  double bin_skip_margin_m_{0.04};
+  double bin_skip_margin_m_{0.055};
   std::vector<int> last_bin_n_;
   std::set<int> bin_needs_read_;   // bins forgotten after a failed delivery: read their tag again (per run)
+  std::set<int> bin_needs_close_read_;   // uncontradicted FAR_VOTE missed close confirm while carrying: 1-shot wrist read when empty
   double clock_wait_s_{30.0};
   double nav_server_wait_s_{60.0};
   int run_collected_{0}, run_unverified_{0};
@@ -8354,15 +13414,32 @@ private:
   bool place_verified_{true};   // last gpt_action bin place: image check confirmed the item inside the bin
   double trail_escape_m_{0.30}, trail_step_m_{0.02}, trail_keep_m_{1.5}, bin_exit_retrace_m_{0.60};
   rclcpp::TimerBase::SharedPtr trail_timer_;
+  struct TrailPoseMeta
+  {
+    double x{0.0}, y{0.0}, yaw{0.0};
+    std::chrono::steady_clock::time_point rx{};
+  };
   std::mutex trail_mutex_;
   std::deque<std::array<double, 2>> trail_;   // odom xy, oldest first
+  std::deque<TrailPoseMeta> trail_pose_meta_;
   std::atomic<bool> trail_paused_{false};
   double grasp_check_wait_s_{5.0};
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr grasp_check_sub_;
+  bool rear_vlm_check_{true};
+  double rear_vlm_timeout_s_{8.0}, rear_vlm_stop_margin_m_{0.03};
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr rear_vlm_pub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr rear_vlm_sub_;
+  std::map<std::string, std::string> rear_vlm_by_id_;   // gpt_mutex_
+  uint64_t rear_vlm_seq_{0};
   std::string grasp_check_raw_;
+  std::map<int64_t, std::string> grasp_check_by_id_;
   std::chrono::steady_clock::time_point grasp_check_rx_{}, gpt_result_rx_{};
-  int64_t gpt_next_id_{0}, gpt_expect_id_{-1};   // /gpt_action request ids (gpt_mutex_)
+  int64_t gpt_next_id_{0}, gpt_expect_id_{-1}, gpt_last_completed_id_{-1};   // /gpt_action request ids (gpt_mutex_)
   bool gpt_other_result_{false};                 // a result for another request arrived (gpt_mutex_)
+  int64_t gpt_prefetch_id_{-1};                  // held pick request sent at the re-check (gpt_mutex_)
+  std::array<double, 4> gpt_prefetch_q_{{9.0, 9.0, 9.0, 9.0}};   // re-check posture it was sent from
+  bool gpt_prefetch_pick_{true};
+  bool home_free_yaw_{true};
   double axis_end_clearance_tie_m_{0.03};
   double axis_end_detour_max_m_{0.6};
   bool approach_start_valid_{false};
@@ -8419,6 +13496,9 @@ private:
   struct PiTagObs
   {
     std::array<double, 3> pos_base{0.0, 0.0, 0.0};
+    std::array<double, 2> pos_odom{0.0, 0.0};
+    bool have_odom{false};
+    uint64_t gen{0};
     std::chrono::steady_clock::time_point rx{};
   };
   std::mutex pi_tag_mutex_;
@@ -8427,8 +13507,43 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr start_sub_;
   rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr abort_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr vla_done_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr vla_rear_busy_sub_;
   rclcpp::Subscription<factrio_interfaces::msg::VlmDecision>::SharedPtr vlm_sub_;
   rclcpp::Subscription<factrio_interfaces::msg::ActionCandidate>::SharedPtr candidate_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr cand_frame_meta_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr cand_check_sub_;
+  struct PendingCandMeta
+  {
+    std::chrono::steady_clock::time_point sent{};
+    double x{0.0};
+    double y{0.0};
+    bool has_xy{false};
+    std::string label;
+  };
+  struct CandCapSpot
+  {
+    double x{0.0};
+    double y{0.0};
+    bool valid{false};
+  };
+  std::mutex cand_check_mutex_;
+  std::condition_variable cand_check_cv_;
+  std::string active_cand_run_id_;
+  std::map<std::pair<uint64_t, int>, PendingCandMeta> pending_cand_keys_;
+  std::set<std::pair<uint64_t, int>> completed_cand_keys_;
+  std::map<int, CandCapSpot> cand_capture_xy_;
+  std::vector<nlohmann::json> cand_check_inbox_;
+  std::vector<std::array<double, 2>> vlm_rejected_spots_;
+  std::set<int> vlm_confirmed_ids_;
+  std::set<int> vla_hold_retried_ids_;
+  std::map<int, std::array<double, 2>> target_gpt_xy_;
+  std::set<int> orientation_skipped_ids_;
+  std::set<int> orientation_retried_ids_;
+  std::map<int, BinBaseline> bin_interior_baselines_;
+  bool place_does_tag_parking_{false};
+  std::mutex gaze_arm_pub_mutex_;
+  std::mutex slot_mutex_;
+  std::vector<bool> slot_lidar_refined_{false, false, false};
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
   rclcpp::Subscription<factrio_interfaces::msg::RgbdFrame>::SharedPtr frame_sub_;
   rclcpp::Subscription<factrio_interfaces::msg::ObjectPose>::SharedPtr pi_tag_sub_;

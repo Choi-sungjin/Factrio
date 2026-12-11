@@ -129,9 +129,13 @@ class FoxgloveVizRelay(Node):
         # TRANSIENT_LOCAL /tf before discovering AMCL ("Incompatible subscriber QoS settings for topic /tf").
         self._tf_volatile_anchor = self.create_publisher(TFMessage, "/tf", 10)
 
-        # 6. In sim/bag mode (use_sim_time=true, localhost-only), periodically refresh latched /map and /tf_static
-        # so reconnecting or multi-tab Foxglove clients always receive the static TF tree and map immediately.
+        # 6. In sim/bag mode (use_sim_time=true, localhost-only), periodically refresh latched /tf_static so
+        # reconnecting or multi-tab Foxglove clients always receive the static TF tree immediately. /map is sent
+        # at most once: every /map message makes AMCL rebuild its filter and the costmaps reload the static layer
+        # (Isaac 20261209-171244: republished every 3 s, controller fell from 20 to 6.7 Hz and Nav2 stalled).
+        # With a live map_server it is not sent at all (map_server's own latched /map already serves Foxglove).
         self._cached_map: OccupancyGrid | None = None
+        self._map_republished = False
         self._cached_tf_static = TFMessage()
         if bool(self.get_parameter("use_sim_time").value):
             tf_static_sub_qos = QoSProfile(
@@ -178,7 +182,11 @@ class FoxgloveVizRelay(Node):
     def _refresh_latched_for_foxglove(self) -> None:
         if self._cached_tf_static.transforms:
             self._tf_static_repub.publish(self._cached_tf_static)
-        if self._cached_map is not None:
+        if self._cached_map is not None and not self._map_republished:
+            self._map_republished = True
+            map_pubs = self.get_publishers_info_by_topic("/map")
+            if any(info.node_name == "map_server" for info in map_pubs):
+                return
             self._map_repub.publish(self._cached_map)
 
     def _viz_subscriber_count(self) -> int:

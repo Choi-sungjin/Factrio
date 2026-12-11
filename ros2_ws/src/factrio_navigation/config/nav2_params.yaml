@@ -1,6 +1,6 @@
 # Factrio Nav2 params (ROS 2 Lyrical). Based on nav2_bringup/params/nav2_params.yaml, tuned for the
 # Project 3 arena (1 set = 1.862 x 2.202 m, 394 mm dividers) and the calibrated base cap
-# (velocity_smoother_tuning.yaml: 0.21 m/s, 1.10 rad/s). Footprint = Waffle Pi + stowed OpenMANIPULATOR-X.
+# (velocity_smoother_tuning.yaml: 0.25 m/s, 1.10 rad/s; 0.21 until 2026-12-09). Footprint = Waffle Pi + stowed OpenMANIPULATOR-X.
 # Map comes from Cartographer (cartographer.launch.xml) -> save_map.sh -> AMCL here.
 # Loaded by navigation.launch.xml (own launch, not nav2_bringup): only the servers Factrio runs are
 # configured here, and nav2_bringup RewrittenYaml placeholders (KEEPOUT_ZONE_ENABLED ...) do not work.
@@ -175,11 +175,11 @@ controller_server:
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
-      vx_max: 0.21
+      vx_max: 0.21         # 2026-12-10: 0.25 -> 0.21 (below 0.229 m/s wheel motor saturation so outer wheel never clips curvature on corridor turns!)
       vx_min: 0.0          # 2026-12-09: forward / turn-in-place only in MPPI (rear 56 deg 144..200 deg is occluded by
                            # the arm tower on coin_d4_driver; controlled straight reverse stays in approach_controller / trail_retrace)
       vy_max: 0.5
-      wz_max: 1.10
+      wz_max: 0.95
       iteration_count: 1
       temperature: 0.3
       gamma: 0.015
@@ -195,8 +195,7 @@ controller_server:
       TrajectoryValidator:
         # The validator can be configured with additional parameters if needed.
         plugin: "mppi::DefaultOptimalTrajectoryValidator"
-        collision_lookahead_time: 0.8  # 2.0 -> 0.8 (2026-12-09): real run 20261208-225414 had 1543 validator soft resets near walls
-                                       # (2 s footprint rollouts hit inflation by the wall -> command dropped -> stop-and-go); CostCritic still checks the full footprint
+        collision_lookahead_time: 0.85 # >= 0.81 s braking time from vx_max=0.21 at -0.26 m/s^2 (within 2.80 s MPPI horizon)
         consider_footprint: true  # Whether to consider the full robot's footprint (or circle) in trajectory validation collision checks
       critics:
         [
@@ -282,8 +281,10 @@ local_costmap:
       footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
       # 2026-12-09 (GPT cross-review): 5x5 m rolling window covers the entire 1.86 x 2.20 m arena (diagonal 2.88 m); 4x4 (2026-12-09, less SHM load) still reaches 2 m each way so
       # dynamic LiDAR walls/partitions never scroll out when visiting far bin pockets; static_layer + voxel_layer +
-      # trash_layer + bin_layer BEFORE a single unified inflation_layer (0.28 m >= 0.267 m circumscribed radius, 15.0).
-      plugins: ["static_layer", "voxel_layer", "trash_layer", "bin_layer", "inflation_layer"]
+      # bin_layer BEFORE the inflation_layer (0.35 m, 10.0), trash_layer after it (see below).
+      plugins: ["static_layer", "voxel_layer", "bin_layer", "inflation_layer", "trash_layer"]
+      # trash_layer AFTER inflation again (2026-12-09, real 20261209-200819): under the 0.35 m wall inflation the
+      # trash discs boxed the robot in after a set-down (no Nav2 plan out); trash gets only its own 0.03 m non-lethal slope
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
         plugin: "factrio_navigation::TrashMarkLayer"
@@ -292,8 +293,8 @@ local_costmap:
         padding_m: 0.01
         min_radius_m: 0.03
         clearance_m: 0.0
-        gradient_m: 0.0             # inflated uniformly by inflation_layer (0.28 m, scaling 15.0)
-        cost_scaling_factor: 15.0
+        gradient_m: 0.12            # 12 cm soft preference band: encourage body-edge clearance without growing lethal space
+        cost_scaling_factor: 6.5    # slower decay keeps the planner preferring a wider path beside floor trash
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
@@ -358,9 +359,11 @@ global_costmap:
       footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
       resolution: 0.05            # 0.025 -> 0.05 (2026-12-04): SmacPlannerLattice needs the primitives' grid (5 cm)
       track_unknown_space: true
-      # 2026-12-09 (GPT cross-review): all lethal sources (static walls, LiDAR obstacles, camera trash discs, bin boxes)
-      # feed into one unified inflation_layer (0.28 m >= 0.267 m circumscribed radius, scaling 15.0).
-      plugins: ["static_layer", "obstacle_layer", "trash_layer", "bin_layer", "inflation_layer"]
+      # 2026-12-09 (GPT cross-review): lethal sources (static walls, LiDAR obstacles, bin boxes)
+      # feed into one inflation_layer (0.35 m, scaling 10.0) except the camera trash discs (after it, own 0.03 m non-lethal slope).
+      plugins: ["static_layer", "obstacle_layer", "bin_layer", "inflation_layer", "trash_layer"]
+      # trash_layer AFTER inflation again (2026-12-09, real 20261209-200819): under the 0.35 m wall inflation the
+      # trash discs boxed the robot in after a set-down (no Nav2 plan out); trash gets only its own 0.03 m non-lethal slope
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
         plugin: "factrio_navigation::TrashMarkLayer"
@@ -369,8 +372,8 @@ global_costmap:
         padding_m: 0.01
         min_radius_m: 0.03
         clearance_m: 0.0
-        gradient_m: 0.0             # inflated uniformly by inflation_layer (0.28 m, scaling 15.0)
-        cost_scaling_factor: 15.0
+        gradient_m: 0.12            # match the local soft 12 cm preference band; no increase to lethal core
+        cost_scaling_factor: 6.5    # match global costmap so planner and MPPI prefer similar clearance
         skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
@@ -456,7 +459,9 @@ planner_server:
       # unknown, and its 33 inner unknown specks (96 cells) all sit within 1 cell of a wall (inside the
       # wall inflation), so arena goals are unaffected.
       allow_unknown: false
-      allow_reverse_expansion: true    # limited reverse: lattice may back up, at reverse_penalty
+      allow_reverse_expansion: false   # true -> false (2026-12-09): MPPI vx_min 0.0 / smoother min 0 cannot follow a planned
+                                       # back-up; real run 20261209-200819 target_2 plan started with a 20 cm reverse -> 8 s at 0 m/s.
+                                       # Reverse stays in the mission (trail escape / approach retrace, rear band checked)
       max_iterations: 1000000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
@@ -516,10 +521,10 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.21, 0.0, 1.10]
-    min_velocity: [0.0, 0.0, -1.10]     # forward / turn-in-place only in Nav2, matched to MPPI vx_min: 0.0
-    max_accel: [0.26, 0.0, 1.10]
-    max_decel: [-0.30, 0.0, -1.40]
+    max_velocity: [0.21, 0.0, 0.95]   # matched to MPPI vx_max=0.21 / wz_max=0.95 (below 0.229 m/s wheel saturation)
+    min_velocity: [0.0, 0.0, -0.95]     # forward / turn-in-place only in Nav2, matched to MPPI vx_min: 0.0
+    max_accel: [0.22, 0.0, 0.90]        # matched 1:1 to robot_controllers.yaml GyroDiffDriveController (OPEN_LOOP smoother)
+    max_decel: [-0.26, 0.0, -0.90]
     odom_topic: "odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]

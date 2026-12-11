@@ -52,6 +52,8 @@ public:
 
   // Open the WebSocket now so the first request does not pay for the handshake. Returns seconds.
   double warmup();
+  // WebSocket only: reconnect in the background after idle_s without a request (see OpenAiWebSocket::refresh_if_idle)
+  double keep_warm(double idle_s);
 
   // Sends system prompt + user text + one JPEG image and asks for JSON that
   // follows `schema` (structured outputs).

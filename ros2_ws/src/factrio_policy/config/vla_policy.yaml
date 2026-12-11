@@ -1,0 +1,48 @@
+# Factrio — C++ VLA Policy & Safety Adapter Node Config (`vla_policy_node`)
+# Matched 1:1 to the V5 3,000-episode Sport 10Hz SmolVLA dataset (`logs/synth_curobo_8d/`)
+# and calibrated TurtleBot3 Waffle Pi + OpenMANIPULATOR-X hardware limits.
+#
+# Supports all 3 evaluation modes (`AGENTS.md`):
+#   1. live_model   : `/vla/model_raw` from `learning/vla_infer_worker.py` (or built-in ONNX) -> safety validation -> robot execution
+#   2. test_input   : `/vla/test_raw` (out-of-range test vectors, e.g. 29mm gripper) -> rejected without command transmission
+#   3. recorded_raw : `/vla/replay_raw` (ROS 2 bag replay) -> deterministic recalculation from raw_output alone
+
+vla_policy_node:
+  ros__parameters:
+    onnx_path: ""                  # Empty = accept `.safetensors` GPU chunks from `vla_infer_worker.py` on `/vla/model_raw`
+    env: "real"                    # "real" | "sim" | "offline"
+    run_id: "run_001"
+    dry_run: true                  # Safety default: pass `dry_run:=false` for live hardware / Isaac Sim execution
+    move_time_s: 0.20              # Clean 1-point JTC horizon (covers 100 ms step + ~93 ms 6-step GPU forward pass smoothly)
+    img_size: 224
+    cmd_vel_stamped: true          # `GyroDiffDriveController` & Nav2 require `geometry_msgs/msg/TwistStamped` on `/cmd_vel`
+    enable_base: true
+    cmd_vel_topic: "/cmd_vel"
+    arm_topic: "/arm_controller/joint_trajectory"
+    gripper_topic: "/gripper_controller/joint_trajectory"
+    frame_topic: "/rgbd/frame"
+
+    # 8D control layout arriving on `/vla/model_raw`: [vx, wz, j1, j2, j3, j4, gripper, status_gate]
+    # (`vla_infer_worker.py` splits 11D SmolVLA output into 8D `/vla/model_raw` + 3D `/perception/vlm_decision`)
+    expected_dim: 8
+    raw_is_normalized: false       # Postprocessor outputs unnormalized physical units [m/s, rad/s, rad x4, m, gate]
+    max_linear_vel_mps: 0.20       # Accommodates V5 dataset [-0.18, +0.18] m/s inside calibrated [-0.20, +0.22] m/s
+    max_angular_vel_rps: 0.90      # Accommodates V5 dataset [-0.81, +0.81] rad/s inside calibrated [-1.10, +1.10] rad/s
+    joint_margin_rad: 0.03         # Calibrated hardware joint margin (`alimit` 2026-12-02)
+    gripper_min_m: -0.015          # Calibrated closed = -0.0084 m (allows small regression margin, blocks jamming)
+    gripper_max_m: 0.020           # Calibrated open   = +0.0192 m (rejects e.g. +0.029 m boundary test input!)
+    max_step_delta_rad: 0.55       # Accommodates Sport 2.8 rad/s @ 10 Hz (0.28 rad/step) + tracking lag, blocks violent jumps
+    ws_x_min_m: -0.460             # Full 360-deg turret reach around joint1 (-0.080 m)
+    ws_x_max_m: 0.380
+    ws_y_abs_max_m: 0.385
+    ws_z_min_m: -0.008             # Allows flat-crushed cans/packs above floor_z (-0.010 m), blocks floor strike
+    ws_z_max_m: 0.415
+
+    # 5-Layer Spike-Proof Pre-Reverse 3D Rear Depth + 2D LiDAR Guard (active whenever VLA outputs vx <= -0.015 m/s)
+    rear_depth_guard_enabled: true
+    rear_stop_margin_m: 0.055          # 55 mm minimum rear bumper-to-obstacle reserve
+    rear_min_useful_reverse_m: 0.020   # < 20 mm usable reverse -> hold 0 m/s & re-check at 1.0 Hz (empty gripper)
+    rear_max_grant_reverse_m: 0.180    # Per-grant max reverse distance before re-observation
+    rear_min_rel_obstacle_h_m: 0.032   # >= 32 mm above local estimated floor plane (ignores carpet texture/pitch tilt)
+    rear_min_patch_obs_pts: 14         # >= 14 points across >= 2 adjacent 25x25 mm XY cells (ignores isolated depth spikes)
+    rear_max_wait_polls: 30            # Up to 30 x 1.0 Hz checks while blocked before safe zero-reverse latch

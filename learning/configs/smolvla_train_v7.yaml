@@ -1,0 +1,116 @@
+# Factrio — SmolVLA V7 Official LeRobot 0.7+ Fine-Tuning & Runtime Config
+# Tailored 1:1 to the V7 424x240 (16:9) 4,000-episode Anti-Shortcut + P4 Wall-Constrained Dataset
+# (`logs/synth_curobo_8d_v7/lerobot`, 4,000 episodes / 12 tasks).
+
+dataset:
+  repo_id: "factrio/recycling_curobo_8d_v7"
+  root: "logs/synth_curobo_8d_v7/lerobot"
+  fps: 10.0
+  video_backend: "pyav"
+  return_uint8: true
+  use_imagenet_stats: false
+  enable_image_transforms: true          # Enables brightness/contrast/hue/sharpness augmentation for real classroom lighting
+  eval_split: 0.05
+
+  rename_map:
+    "observation.images.front": "observation.images.camera1"
+
+  state_names: ["joint1", "joint2", "joint3", "joint4", "gripper_left_joint"]   # 5D
+  action_names:                                                                  # 11D = 8D control + 3D class one-hot
+    - "vx"
+    - "wz"
+    - "joint1"
+    - "joint2"
+    - "joint3"
+    - "joint4"
+    - "gripper"
+    - "status_gate"
+    - "is_can"
+    - "is_pet_bottle"
+    - "is_paper_pack"
+
+model:
+  base_model: "lerobot/smolvla_base"
+  vlm_backbone: "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
+  reset_input_features: true
+  empty_cameras: 0
+  chunk_size: 16
+  n_action_steps: 6                      # Smooth 0.60 s closed-loop chunks matching runtime execution
+  num_steps: 16
+  tokenizer_max_length: 48
+  pad_language_to: "longest"
+  freeze_vision_encoder: true
+  train_expert_only: true
+  train_state_proj: true
+
+training:
+  active_profile: "rtx5060_fast"
+
+  batch_size: 32
+  grad_accum_steps: 2                    # Effective batch size = 64
+  steps: 20000                           # 20,000 * 32 = 640,000 frames (~3.5 epochs over 4,000 V7 episodes; 10,000 optimizer updates)
+  learning_rate: 1.0e-4
+  decay_lr: 1.0e-6
+  warmup_steps: 800
+  weight_decay: 1.0e-10
+  grad_clip_norm: 1.0
+  use_ema: true
+  ema_type: "warmup"
+  ema_max_decay: 0.999
+  mixed_precision: "bf16"
+  tf32: true
+  num_workers: 4
+  seed: 1007
+  keep_last_checkpoints: 3
+
+  log_freq: 100
+  save_freq: 2000
+  eval_steps: 2000
+  max_eval_samples: 512
+  trackio_enable: false
+  output_dir: "logs/checkpoints/smolvla_curobo_v7"
+  job_name: "factrio_smolvla_v7_11d"
+
+profiles:
+  rtx5060_8gb:
+    batch_size: 16
+    grad_accum_steps: 4
+    steps: 24000
+    warmup_steps: 800
+    save_freq: 2000
+    eval_steps: 2000
+    num_workers: 4
+    mixed_precision: "bf16"
+
+  rtx5060_fast:
+    batch_size: 32
+    grad_accum_steps: 2
+    steps: 20000
+    warmup_steps: 800
+    save_freq: 2000
+    eval_steps: 2000
+    num_workers: 4
+    mixed_precision: "bf16"
+
+  workstation_64gb:
+    batch_size: 64
+    grad_accum_steps: 1
+    steps: 10000
+    warmup_steps: 500
+    save_freq: 2000
+    eval_steps: 1000
+    num_workers: 6
+    mixed_precision: "bf16"
+
+runtime:
+  rate_hz: 10.0
+  move_time_s: 0.12
+  adapter_expected_dim: 8
+  inference_noise_scale: 0.0
+  runtime_n_action_steps: 6
+  runtime_num_steps: 8
+  camera_aspect_crop_4_3: false          # Native 424x240 (16:9) training -> preserve full 69.8-deg horizontal FoV at runtime!
+  hold_gate_threshold: -0.5
+  done_gate_threshold: 0.5
+  class_conf_threshold: 0.35
+  class_order: ["can", "pet_bottle", "paper_pack"]

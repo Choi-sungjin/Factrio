@@ -48,11 +48,12 @@ diff_drive_controller:
 
     # Limits: same names and sign rules as diff_drive_controller
     #   max_deceleration, max_acceleration_reverse, min_jerk <= 0; the others >= 0
-    # Velocity caps [m/s, rad/s] (0.220 m/s keeps both wheels below 0.229 m/s true saturation at r_eff = 31.41 mm)
+    # Velocity caps [m/s, rad/s] (0.220 m/s keeps both wheels below 0.229 m/s true saturation at r_eff = 31.41 mm so
+    # outer wheel never saturates and clips turning curvature on corridor arcs; 2026-12-10 real run 162400 verified)
     linear.x.max_velocity: 0.220
     linear.x.min_velocity: -0.20
-    angular.z.max_velocity: 1.10
-    angular.z.min_velocity: -1.10
+    angular.z.max_velocity: 0.95
+    angular.z.min_velocity: -0.95
     # Anti-slip linear acceleration / deceleration [m/s^2] & S-curve jerk [m/s^3]
     # Softened launch/jerk prevents initial tire traction break (~2.5 deg slip seen at 0.28 m/s^2)
     linear.x.max_acceleration: 0.22
@@ -102,6 +103,10 @@ arm_controller:
     joints: [joint1, joint2, joint3, joint4]
     command_interfaces: [position]
     state_interfaces: [position, velocity]
+    # a new trajectory starts from the last commanded state, not the measured one: the drives lag the command, so
+    # restarting each 10 Hz VLA step from the lagging measurement pulled the target back and the arm braked every step
+    # (Isaac 2026-12-11: arm speed dips 29.8% of moving samples -> 8.0% with this, 0% with VLA chunk blending)
+    interpolate_from_desired_state: true
 
 gripper_controller:
   ros__parameters:

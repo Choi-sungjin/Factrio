@@ -10,16 +10,16 @@
       floor_inlier_m: 0.012
       floor_min_pts: 300
       floor_max_tilt_deg: 4.0
-      min_height_m: 0.02           # trash: >= 2 cm above the fitted floor
+      min_height_m: 0.024          # trash: >= 2.4 cm above the fitted floor (filters 20..23 mm carpet tilt ripples)
       max_height_m: 0.30
       cell_m: 0.02
       min_pts_cell: 3
-      min_blob_pts: 25
-      far_range_m: 0.8             # beyond it a blob needs far_min_blob_pts: phantoms 33-50 pts at 1.05-1.10 m
-      far_min_blob_pts: 100        # (real 2026-12-08), real trash >= 405 pts beyond 1 m (12/04 captures)
+      min_blob_pts: 80             # real trash >= 300..9000 pts (<0.8 m); bare-floor carpet phantoms were 28..57 pts (2026-12-10)
+      far_range_m: 0.8             # beyond it a blob needs far_min_blob_pts: phantoms 33-112 pts at 0.9-1.10 m
+      far_min_blob_pts: 140        # (real 2026-12-08/10), real trash >= 405 pts beyond 1 m (12/04 captures)
       upright_min_height_m: 0.10   # taller = standing item: footprint = extent across the camera ray (the D435
                                    # stretches it 2-3x along the ray: standing can read 212 mm, carton 207 mm)
-      min_extent_m: 0.03
+      min_extent_m: 0.045          # smallest real standing can chord >= 48..53 mm; filters 38x27 mm carpet noise blob
       max_extent_m: 0.35
       wall_margin_m: 0.06          # wall/bin points (map occupied cells) are not trash
       blob_wall_margin_m: 0.12     # blob centre within 12 cm of a map wall/divider = panel end / post foot
@@ -44,9 +44,9 @@
     # no Wi-Fi lag); only map -> odom from the PC /tf. Virtual test (joint1 sweep 0.6 rad/s, PC /tf 1.5 s late):
     # 20.3 mm vs still 19.8 mm; PC /tf path 97 mm mean. Frames without it (old bag) use the fallback below.
     use_frame_tf: true
-    # Fallback, PC /tf at the frame stamp; if the map chain is behind it (RPi-PC clock skew / Wi-Fi, 12/04: 1.0-4.7 s
-    # "extrapolation into the future") use latest map->odom, then latest odom->camera when it is at most
-    # max_tf_lag_s from the frame (captures are taken standing still). Per capture: tf_mode, tf_lag_ms.
+    # Fallback, PC /tf at the frame stamp; when packed robot TF is missing on a frame, accept latest odom->camera
+    # ONLY within max_tf_lag_s (0.25 s) and otherwise retry the next /rgbd/frame (2.7 s lag during arm pan created
+    # ghost duplicate #0 in real run 20261211-104612). Per capture: tf_mode, tf_lag_ms.
     odom_frame: odom
     tf_timeout_s: 0.5
-    max_tf_lag_s: 6.0
+    max_tf_lag_s: 0.25

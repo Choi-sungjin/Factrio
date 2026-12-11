@@ -18,6 +18,7 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <std_msgs/msg/bool.hpp>
 
 #include "factrio_interfaces/action/approach_point.hpp"
 
@@ -35,23 +36,35 @@ public:
   : Node("approach_controller_node")
   {
     rate_hz_ = declare_parameter<double>("rate_hz", 30.0);
-    max_linear_ = declare_parameter<double>("max_linear", 0.10);
+    max_linear_ = declare_parameter<double>("max_linear", 0.18);
     min_linear_ = declare_parameter<double>("min_linear", 0.025);
-    max_angular_ = declare_parameter<double>("max_angular", 0.6);
+    max_reverse_linear_ = std::clamp(
+      declare_parameter<double>("max_reverse_linear", 0.06), min_linear_, std::max(min_linear_, 0.10));
+    max_angular_ = declare_parameter<double>("max_angular", 0.85);
     min_angular_ = declare_parameter<double>("min_angular", 0.12);
-    k_linear_ = declare_parameter<double>("k_linear", 0.8);
-    k_angular_ = declare_parameter<double>("k_angular", 1.5);
-    max_accel_ = declare_parameter<double>("max_accel", 0.2);
+    k_linear_ = declare_parameter<double>("k_linear", 1.00);
+    k_angular_ = declare_parameter<double>("k_angular", 1.75);
+    max_accel_ = declare_parameter<double>("max_accel", 0.22);
+    max_ang_decel_ = std::max(0.2, declare_parameter<double>("max_ang_decel", 0.72));
     turn_in_place_deg_ = declare_parameter<double>("turn_in_place_deg", 25.0);
     tolerance_m_ = declare_parameter<double>("tolerance_m", 0.008);
     timeout_s_ = declare_parameter<double>("timeout_s", 40.0);
     creep_radius_m_ = declare_parameter<double>("creep_radius_m", 0.04);
     yaw_tolerance_deg_ = declare_parameter<double>("yaw_tolerance_deg", 1.0);
     odom_stale_abort_s_ = std::max(0.3, declare_parameter<double>("odom_stale_abort_s", 1.5));
+    bumper_abort_s_ = std::max(0.15, declare_parameter<double>("bumper_abort_s", 0.40));
     const auto cmd_vel_topic = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");
     const auto odom_topic = declare_parameter<std::string>("odom_topic", "/odom");
+    const auto bumper_topic = declare_parameter<std::string>("bumper_active_topic", "/bumper_guard/active");
 
     cmd_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(cmd_vel_topic, 10);
+    bumper_sub_ = create_subscription<std_msgs::msg::Bool>(
+      bumper_topic, 10,
+      [this](std_msgs::msg::Bool::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(odom_mutex_);
+        bumper_active_ = msg->data;
+        bumper_rx_ = std::chrono::steady_clock::now();
+      });
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       odom_topic, rclcpp::SensorDataQoS(),
       [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
@@ -144,7 +157,7 @@ private:
           if (!irev && ivx > 0.0) {
             v_prev = std::clamp(ivx, 0.0, max_linear_);
           } else if (irev && ivx < 0.0) {
-            v_prev = std::clamp(ivx, -max_linear_, 0.0);
+            v_prev = std::clamp(ivx, -max_reverse_linear_, 0.0);
           }
         }
       }
@@ -173,6 +186,8 @@ private:
       };
 
     // ---- phase 1: reach the standoff
+    int bumper_blocked_ticks = 0;
+    const int bumper_abort_ticks = std::max(3, static_cast<int>(std::ceil(bumper_abort_s_ * rate_hz_)));
     while (rclcpp::ok()) {
       if (gh->is_canceling()) {
         gh->canceled(finish(false, "canceled", 0.0));
@@ -182,9 +197,10 @@ private:
         gh->abort(finish(false, "timeout", 0.0));
         return;
       }
-      double x, y, yaw, odom_age = 0.0;
-      if (!odom(x, y, yaw, nullptr, &odom_age)) {
+      double x, y, yaw, cur_vx = 0.0, odom_age = 0.0;
+      if (!odom(x, y, yaw, &cur_vx, &odom_age)) {
         v_prev = 0.0;
+        bumper_blocked_ticks = 0;
         publish(0.0, 0.0);
         if (odom_age < odom_stale_abort_s_) {
           std::this_thread::sleep_for(std::chrono::duration<double>(dt));
@@ -215,23 +231,53 @@ private:
         if (std::abs(along) <= tolerance_m_) {
           break;
         }
-        v = std::copysign(std::clamp(std::abs(k_linear_ * along), min_linear_, max_linear_), along);
+        const double v_cap = along < 0.0 ? max_reverse_linear_ : max_linear_;
+        v = std::copysign(std::clamp(std::abs(k_linear_ * along), min_linear_, v_cap), along);
         v = std::clamp(v, v_prev - max_accel_ * dt, v_prev + max_accel_ * dt);
       } else {
         if (remaining <= tolerance_m_) {
           break;
         }
         const double dir = reverse ? -1.0 : 1.0;
+        const double w_brake = std::sqrt(2.0 * max_ang_decel_ * std::abs(err));
         if (std::abs(err) > turn_in_place_deg_ * M_PI / 180.0) {
-          w = std::copysign(std::clamp(std::abs(k_angular_ * err), min_angular_, max_angular_), err);
+          const double w_mag = std::clamp(std::min(std::abs(k_angular_ * err), w_brake), min_angular_, max_angular_);
+          w = std::copysign(w_mag, err);
         } else {
-          v = dir * std::clamp(k_linear_ * remaining, min_linear_, max_linear_) * std::cos(err);
-          w = std::clamp(k_angular_ * err, -max_angular_, max_angular_);
+          const double v_cap = dir < 0.0 ? max_reverse_linear_ : max_linear_;
+          const double v_brake = std::sqrt(2.0 * max_accel_ * std::max(0.0, remaining));
+          v = dir * std::clamp(std::min(k_linear_ * remaining, v_brake), min_linear_, v_cap) * std::cos(err);
+          const double w_mag = std::min({std::abs(k_angular_ * err), w_brake, max_angular_});
+          w = std::copysign(w_mag, err);
         }
         v = dir > 0 ? std::min(v, v_prev + max_accel_ * dt) : std::max(v, v_prev - max_accel_ * dt);
+        if (v < 0.0) {v = std::max(v, -max_reverse_linear_);}
       }
       v_prev = v;
       publish(v, w);
+      bool b_active = false;
+      {
+        std::lock_guard<std::mutex> lock(odom_mutex_);
+        b_active = bumper_active_ && bumper_rx_.time_since_epoch().count() > 0 &&
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - bumper_rx_).count() < 1.2;
+      }
+      if (std::abs(v) >= 0.9 * min_linear_ && b_active && std::abs(cur_vx) < 0.010) {
+        if (++bumper_blocked_ticks >= bumper_abort_ticks) {
+          v_prev = 0.0;
+          // If already within 45 mm of the fine park pose and final yaw alignment was requested, align heading in place
+          // (bumper_guard passes angular.z) instead of hanging 40 s pushing into the wall/bin!
+          if (goal->align_final_yaw && std::abs(remaining) <= 0.045) {
+            RCLCPP_WARN(
+              get_logger(), "bumper_guard held linear motion %.0f mm from stop -> proceeding to final_yaw turn",
+              remaining * 1000.0);
+            break;
+          }
+          gh->abort(finish(false, "blocked by bumper_guard", err));
+          return;
+        }
+      } else {
+        bumper_blocked_ticks = 0;
+      }
       std::this_thread::sleep_for(std::chrono::duration<double>(dt));
     }
     if (!rclcpp::ok()) {
@@ -273,23 +319,29 @@ private:
         gh->succeed(finish(true, "reached standoff + final yaw", e));
         return;
       }
-      publish(0.0, std::copysign(std::clamp(std::abs(k_angular_ * e), min_angular_, max_angular_), e));
+      const double w_fin = std::clamp(
+        std::min(std::abs(k_angular_ * e), std::sqrt(2.0 * max_ang_decel_ * std::abs(e))),
+        min_angular_, max_angular_);
+      publish(0.0, std::copysign(w_fin, e));
       std::this_thread::sleep_for(std::chrono::duration<double>(dt));
     }
     stop();
   }
 
-  double rate_hz_, max_linear_, min_linear_, max_angular_, min_angular_, k_linear_, k_angular_;
-  double max_accel_, turn_in_place_deg_, tolerance_m_, timeout_s_, creep_radius_m_, yaw_tolerance_deg_;
-  double odom_stale_abort_s_{1.5};
+  double rate_hz_, max_linear_, max_reverse_linear_{0.06}, min_linear_, max_angular_, min_angular_, k_linear_, k_angular_;
+  double max_accel_, max_ang_decel_{0.72}, turn_in_place_deg_, tolerance_m_, timeout_s_, creep_radius_m_, yaw_tolerance_deg_;
+  double odom_stale_abort_s_{1.5}, bumper_abort_s_{0.40};
 
   std::mutex odom_mutex_;
   double x_{0.0}, y_{0.0}, yaw_{0.0}, vx_{0.0};
   std::chrono::steady_clock::time_point odom_rx_{};
+  bool bumper_active_{false};
+  std::chrono::steady_clock::time_point bumper_rx_{};
   std::atomic<bool> busy_{false};
 
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr bumper_sub_;
   rclcpp_action::Server<ApproachPoint>::SharedPtr server_;
 };
 

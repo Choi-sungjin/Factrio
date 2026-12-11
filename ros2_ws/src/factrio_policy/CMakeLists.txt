@@ -56,9 +56,30 @@ target_include_directories(openai_client PUBLIC
 target_link_libraries(openai_client PUBLIC CURL::libcurl nlohmann_json::nlohmann_json
   Boost::headers OpenSSL::SSL OpenSSL::Crypto)
 
+add_library(gemini_client src/gemini_client.cpp)
+target_include_directories(gemini_client PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(gemini_client PUBLIC openai_client CURL::libcurl nlohmann_json::nlohmann_json)
+
 add_executable(gpt_action_node src/gpt_action_node.cpp)
 target_link_libraries(gpt_action_node
   openai_client
+  curobo_rag_db
+  rclcpp::rclcpp
+  rclcpp_action::rclcpp_action
+  ${std_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${trajectory_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${nav2_msgs_TARGETS}
+  ${factrio_interfaces_TARGETS}
+  ${OpenCV_LIBS})
+
+add_executable(gemini_action_node src/gemini_action_node.cpp)
+target_link_libraries(gemini_action_node
+  gemini_client
   curobo_rag_db
   rclcpp::rclcpp
   rclcpp_action::rclcpp_action
@@ -94,6 +115,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/vla_policy_node.cpp")
     ${std_msgs_TARGETS}
     ${sensor_msgs_TARGETS}
     ${geometry_msgs_TARGETS}
+    ${nav_msgs_TARGETS}
     ${trajectory_msgs_TARGETS}
     ${factrio_interfaces_TARGETS}
     ${OpenCV_LIBS})
@@ -118,7 +140,9 @@ install(TARGETS
   action_adapter
   curobo_rag_db
   openai_client
+  gemini_client
   gpt_action_node
+  gemini_action_node
   ${POLICY_TOOLS}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
@@ -127,6 +151,11 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_grasp_orienta
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_grasp_orientation test/test_grasp_orientation.cpp)
   target_include_directories(test_grasp_orientation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_rear_depth_guard.cpp")
+    ament_add_gtest(test_rear_depth_guard test/test_rear_depth_guard.cpp)
+    target_include_directories(test_rear_depth_guard PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(test_rear_depth_guard ${sensor_msgs_TARGETS} ${OpenCV_LIBS})
+  endif()
 endif()
 
 install(DIRECTORY include/ DESTINATION include)

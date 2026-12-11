@@ -37,7 +37,16 @@ target_link_libraries(odom_imu_compare_node
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS})
 
-install(TARGETS approach_controller_node motor_accel_tuner_node odom_imu_compare_node DESTINATION lib/${PROJECT_NAME})
+# Robot-local LiDAR bumper gate /cmd_vel -> diff_drive_controller (robot.launch.py bumper_guard:=true)
+find_package(std_msgs REQUIRED)
+add_executable(bumper_guard_node src/bumper_guard_node.cpp)
+target_link_libraries(bumper_guard_node
+  rclcpp::rclcpp
+  ${geometry_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS})
+
+install(TARGETS approach_controller_node motor_accel_tuner_node odom_imu_compare_node bumper_guard_node DESTINATION lib/${PROJECT_NAME})
 
 if(nav2_msgs_FOUND)
   find_package(rcl_interfaces REQUIRED)

@@ -35,7 +35,7 @@ gpt_action_node:
     rag_top_k: 3
     pick_mode: curobo_rag_arc     # "curobo_rag_arc" (direct 20Hz smooth dome-arc, no MoveIt needed) | "moveit"
     use_hw_sag_comp: true         # applies calibrated servo (k_sag) + structural (0.0222 m/Nm) Z lift
-    holding_threshold_m: -0.0034  # gripper_left_joint > -0.0034 m after close => holding object
+    holding_threshold_m: -0.0063  # gripper_left_joint > -0.0063 m after close => holding (empty closed = -0.0084 m; squeezed carton ~ -0.0041 m)
 
     max_distance_m: 0.3
     max_angle_deg: 90.0

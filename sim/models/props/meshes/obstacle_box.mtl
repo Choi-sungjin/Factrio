@@ -1,0 +1,8 @@
+newmtl Cardboard
+Ka 1.000 1.000 1.000
+Kd 1.000 1.000 1.000
+Ks 0.060 0.060 0.060
+Ns 18.0
+d 1.0
+illum 2
+map_Kd ../textures/obstacle_box.jpg

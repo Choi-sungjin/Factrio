@@ -1,0 +1,201 @@
+# Factrio — Teleop-Free LEGS-Lite 11D VLA Dataset & Autonomous Recycling Config
+# Grounded in exact repository hardware URDF (`turtlebot3_manipulation.urdf.xacro`),
+# classroom photo calibration (`sim/models/maze_parts/textures/`), and `sim/config/mission_props.json`.
+#
+# Tomorrow (Day 1): Drop smartphone 3D scans (`.obj` + `.jpg/.png` or `.glb` from Scaniverse/Polycam)
+# into `trash_catalog.<class>.scan_mesh_path` & `scan_texture_path` and `color_calibration.json`!
+
+mission:
+  version: "v1.0"
+  target_trash_count: 3           # 3 trash items on the floor (classes sampled WITH replacement: e.g. 2 PET + 1 can, 3 cans, or 1 of each)
+  num_bins: 3                     # 3 White PLA sorting bins along the North wall
+  max_retries: 2                  # Up to 1 initial + 2 automatic retries = 3 attempts per item (autonomous)
+  return_to_start_always: true    # If 0 trash left (or retries exhausted), ALWAYS stow arm & return to start_xyyaw
+  retreat_distance_m: 0.08        # Base backup distance before each VLA retry to re-acquire rolled trash in view
+  retreat_speed_mps: 0.06
+  holding_threshold_m: -0.0034    # Measured holding threshold from `jog.yaml` / `arm_limits_latest.yaml`
+
+arena_poses:
+  # Converted from `sim/config/mission_props.json` (1862 x 2202 mm set, center origin = [931, 1101] mm)
+  start_xyyaw: [0.439, -0.639, 1.5708]   # project3_closed_layout.png start arrow, facing +Y North
+  search_waypoints_xyyaw:
+    - [0.250, -0.640, 0.0]        # ZoneSouthEast
+    - [0.120, -0.040, 1.5708]     # ZoneCenter
+    - [-0.440, 0.160, 2.20]       # ZoneWestMid
+  bin_zone_xyyaw: [0.002, 0.650, 1.5708]   # Facing +Y North toward the 3 White PLA bins (y = +0.982 m; paper -0.486 / PET 0.002 / can +0.488)
+
+apriltag_bins:
+  family: "36h11"
+  tag_size_m: 0.060
+  # Matches `sim/models/props/recycle_bin.usda` & `sim/config/mission_props.json`:
+  # Inner back-wall tag at z=100mm inside White PLA bin (depth 196mm, low 25mm front lip)
+  class_to_tag_id:
+    can: 30
+    pet_bottle: 31
+    paper_pack: 32
+  standoff_from_back_tag_m: 0.34  # Places bin center (~9.5 cm ahead of back-wall tag) right at x_base ~ 0.245 m!
+
+robot:
+  arm_geometry:
+    joint1_x_m: -0.080
+    joint1_y_m: 0.000
+    shoulder_z_m: 0.1675
+    upper_fwd_m: 0.024
+    upper_up_m: 0.128
+    forearm_m: 0.124
+    tool_m: 0.126
+    floor_z_m: -0.010
+    # Measured real hardware limits [rad] with Wrist-D435 + Pi Camera V2 (2026-12-02 `alimit`)
+    joint_limits_rad:
+      - [-3.1032, 3.0986]
+      - [-2.0985, 1.5064]
+      - [-1.5324, 1.5064]
+      - [-1.1965, 1.9313]
+  poses:
+    home_joints_rad: [0.0, -1.05, 1.05, 0.0]
+    standby_joints_rad: [0.0, -1.95, 1.45, 0.55]
+    ready_joints_rad: [0.0169, -0.9173, 0.5952, 0.9403]   # Calibrated `pose_look` from `jog.yaml`
+    flat_joints_rad: [0.0, 1.3854, -1.3854, 0.0]
+  motion_limits:
+    preset_max_vel_rad_s: 2.80    # Sport high-speed swing cap (< Dynamixel pv=145 = 3.48 rad/s)
+    approach_vel_rad_s: 1.50      # Smooth touch-down taper cap (~86 deg/s)
+    lift_vel_rad_s: 1.75          # Upward+inward lift speed cap (~1.0-1.1 s lift)
+    accel_margin_s: 0.16          # Crisp S-curve ramp margin
+    max_acc_rad_s2: 12.00
+    max_jerk_rad_s3: 60.00
+    k_sag_rad_per_nm: [0.0, 0.0280, 0.0478, 0.0330]
+  gripper:
+    open_m: 0.0192
+    closed_m: -0.0084
+    max_graspable_width_m: 0.062
+  adapter:
+    expected_dim: 8               # [vx, wz, j1, j2, j3, j4, gripper, status_gate]
+    raw_is_normalized: false
+    max_linear_vel_mps: 0.20      # Within calibrated diff_drive [-0.20, +0.235] m/s
+    max_angular_vel_rps: 0.90     # Within calibrated diff_drive [-1.10, +1.10] rad/s
+    joint_margin_rad: 0.03        # Matches calibrated `safety_margin_rad: 0.03`
+    gripper_min_m: -0.015
+    gripper_max_m: 0.020
+    max_step_delta_rad: 0.35      # Supports Sport 2.80 rad/s @ 10-20Hz (<=0.28 rad/step)
+    ws_x_min_m: -0.460            # Unlocks full 360-deg (-175..+175 deg) side & rear reach around joint1 (-0.080m)!
+    ws_x_max_m: 0.380
+    ws_y_abs_max_m: 0.385         # Unlocks full +/-90 deg lateral reach!
+    ws_z_min_m: 0.001             # Unlocks flat-crushed cans/packs (z=+0.002m = 12mm above -0.010m floor)
+    ws_z_max_m: 0.415
+
+camera:
+  # Exact Eye-in-Hand Wrist RealSense D435 (`link5 -> wrist_bracket -> camera_color_frame`)
+  # from `project3_cameras.xacro` (xyz=[0.03254423, 0, 0.05809733], pitch=+30 deg) + `d435.urdf.xacro`
+  renderer_backend: "pbr"         # Khronos glTF 2.0 Metallic-Roughness PBR + Metric Contact SSAO ("pbr" | "mujoco")
+  mount_frame: "link5"            # Eye-in-Hand wrist camera moving dynamically with `link5`!
+  mount_xyz_m: [0.04797, 0.0325, 0.06362]
+  mount_rpy_deg: [0.0, 30.0, 0.0] # +30 deg downward tilt on R6 wrist bracket
+  width: 640
+  height: 480
+  fx: 457.6
+  fy: 457.6
+  cx: 320.0
+  cy: 240.0
+  extrinsic_jitter_m: 0.004
+  extrinsic_jitter_deg: 1.2
+  # Real classroom textures & 3DGS / RealSense background hooks
+  carpet_texture_jpg: "sim/models/maze_parts/textures/carpet_tile.jpg"
+  classroom_pano_jpg: "sim/models/maze_parts/textures/classroom_pano.jpg"
+  real_colors_json: "sim/models/maze_parts/textures/real_colors.json"
+  color_calibration_json: ""      # Output of `tools/color_calibrate.py` tomorrow
+  background_rgbd_dir: ""         # Optional RealSense `/rgbd/frame` floor capture folder
+  gsplat_ply_path: ""             # Disabled (uses crisp Mode A: real `carpet_tile.jpg` + PBR arena + `classroom_pano.jpg`)
+
+trash_catalog:
+  can:
+    usda_path: "sim/models/props/can_slim.usda"
+    shape: "cylinder"
+    height_m: 0.133
+    diameter_m: 0.0525
+    alpha: 1.0
+    shininess: 0.92
+    prompts:
+      - "pick up the can"
+      - "pick nearest trash"
+    bin_place_prompts:
+      - "place the can into the can recycling bin"
+      - "put held trash gently into the sorting bin"
+    floor_place_prompts:
+      - "gently place the can down"
+      - "set the held item neatly on the floor"
+  pet_bottle:
+    usda_path: "sim/models/props/pet_bottle.usda"
+    shape: "bottle"
+    height_m: 0.170
+    diameter_m: 0.0528
+    neck_diameter_m: 0.023
+    alpha: 0.85
+    shininess: 0.86
+    prompts:
+      - "pick up the pet bottle"
+      - "pick nearest trash"
+    bin_place_prompts:
+      - "place the pet bottle into the pet recycling bin"
+      - "put held trash gently into the sorting bin"
+    floor_place_prompts:
+      - "gently place the pet bottle down"
+      - "set the held item neatly on the floor"
+  paper_pack:
+    usda_path: "sim/models/props/paper_pack.usda"
+    shape: "box"
+    height_m: 0.118
+    width_m: 0.050
+    depth_m: 0.037
+    alpha: 1.0
+    shininess: 0.22
+    prompts:
+      - "pick up the paper pack"
+      - "pick nearest trash"
+    bin_place_prompts:
+      - "place the paper pack into the paper recycling bin"
+      - "put held trash gently into the sorting bin"
+    floor_place_prompts:
+      - "gently place the paper pack down"
+      - "set the held item neatly on the floor"
+
+dataset_generation:
+  num_episodes: 3000
+  fps: 10.0                       # 10 Hz Sport rate (dt=0.10s -> <=0.28 rad/step @ 2.80 rad/s!)
+  image_size: [480, 640]
+  opensource_manifest_json: "logs/opensource_trash_assets/manifest.json"  # Multi-variant HOPE + YCB + TrashNet pool!
+  class_order: ["can", "pet_bottle", "paper_pack"]
+  total_scene_trash_range: [1, 3]
+  episode_types:
+    standard_pick: 0.32
+    retry_recovery: 0.16
+    bin_approach_and_place: 0.26
+    gentle_floor_place: 0.14
+    empty_or_entangled_hold: 0.12
+  deformation_probs:
+    clean: 0.30
+    dented_squeeze: 0.20
+    crushed_axial: 0.18
+    crushed_kink: 0.16
+    crushed_side: 0.16
+  upright_prob_when_clean: 0.32   # Majority (~72% overall) lie fallen/tilted on floor (`mission_props.json`)
+  upright_prob_when_dented: 0.22
+  upright_prob_when_axial: 0.30
+
+training:
+  # Synchronized with `learning/configs/smolvla_train.yaml` (LeRobot 0.7+ micro-batch step convention)
+  base_model: "lerobot/smolvla_base"
+  chunk_size: 16
+  n_action_steps: 5
+  batch_size: 16
+  grad_accum_steps: 4
+  learning_rate: 1.0e-4
+  decay_lr: 2.5e-6
+  warmup_steps: 1000
+  steps: 30000
+  eval_split: 0.05
+  eval_steps: 2500
+  save_freq: 5000
+  freeze_vision_encoder: true
+  train_expert_only: true
+  train_state_proj: true
+  use_bf16: true

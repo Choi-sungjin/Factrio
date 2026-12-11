@@ -21,6 +21,7 @@ set -eo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT"
+source "$ROOT/scripts/log_style.sh"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
@@ -37,29 +38,44 @@ fi
 set -u
 
 POLICY_BACKEND="${POLICY_BACKEND:-gpt_action}"   # "gpt_action" | "vla"
-EFFECTIVE_PLACE_BACKEND="${PLACE_BACKEND:-$([[ "$POLICY_BACKEND" == "vla" ]] && echo mission || echo gpt_action)}"
-VLA_CHECKPOINT="${VLA_CHECKPOINT:-$ROOT/logs/checkpoints/smolvla_curobo_v5/final}"
+if [[ -z "${VLM_BACKEND:-}" ]]; then
+  if [[ -f "$ROOT/.env" ]] && (set -a; source "$ROOT/.env" >/dev/null 2>&1; [[ -n "${GEMINI_API_KEY:-}" && -z "${OPENAI_API_KEY:-}" ]]); then
+    VLM_BACKEND="gemini"
+  else
+    VLM_BACKEND="gpt"
+  fi
+fi
+EFFECTIVE_PLACE_BACKEND="${PLACE_BACKEND:-gpt_action}"
+VLA_CHECKPOINT="${VLA_CHECKPOINT:-$ROOT/logs/checkpoints/smolvla_curobo_v7/best}"
 VLA_DUMMY="${VLA_DUMMY:-false}"
 MAP_YAML="${MAP:-$ROOT/ros2_ws/src/factrio_navigation/maps/project3_arena_real.yaml}"
 
-if [[ "$POLICY_BACKEND" == "gpt_action" && ! -f "$ROOT/.env" ]]; then
-  echo "[real_mission] 오류: $ROOT/.env 파일이 없습니다 (OPENAI_API_KEY 필요)." >&2
-  exit 1
+if [[ "$VLM_BACKEND" != "none" ]]; then
+  if [[ "$VLM_BACKEND" != "gpt" && "$VLM_BACKEND" != "gemini" ]]; then
+    factrio_log 오류 실물 "지원하지 않는 VLM_BACKEND=$VLM_BACKEND (gpt/gemini/none만 가능)" >&2
+    exit 1
+  fi
+  if [[ ! -f "$ROOT/.env" ]]; then
+    factrio_log 오류 실물 ".env 파일이 없습니다 (${VLM_BACKEND^^} API 설정 필요)" >&2
+    exit 1
+  fi
+  if [[ "$VLM_BACKEND" == "gemini" ]] && ! (set -a; source "$ROOT/.env" >/dev/null 2>&1; [[ -n "${GEMINI_API_KEY:-}" ]]); then
+    factrio_log 오류 실물 ".env에 GEMINI_API_KEY가 없습니다" >&2
+    exit 1
+  fi
 fi
 if [[ ! -f "$MAP_YAML" ]]; then
-  echo "[real_mission] 오류: 지도 파일을 찾을 수 없습니다: $MAP_YAML" >&2
+  factrio_log 오류 실물 "지도 파일을 찾을 수 없습니다: $MAP_YAML" >&2
   exit 1
 fi
 
 # Guard against leftover sim/PC nodes on the same machine
 if pgrep -u "$UID" -f "rgbd_relay_node" >/dev/null 2>&1; then
-  echo "[real_mission] 오류: PC에서 rgbd_relay_node가 실행 중입니다! (실물 Wi-Fi 대역폭 고갈 원인)" >&2
-  echo "  -> 먼저 종료하세요: pkill -INT -f rgbd_relay_node" >&2
+  factrio_log 오류 실물 "PC에서 RGB-D 중계 노드가 실행 중입니다. Wi-Fi 대역폭을 위해 먼저 종료하세요." >&2
   exit 1
 fi
-if pgrep -u "$UID" -f "factrio_mission/lib/factrio_mission/mission_node|gpt_action_node" >/dev/null 2>&1; then
-  echo "[real_mission] 오류: 기존 mission_node 또는 gpt_action_node가 아직 실행 중입니다." >&2
-  echo "  -> 먼저 종료하세요: pkill -INT -f 'mission_node|gpt_action_node'" >&2
+if pgrep -u "$UID" -f "factrio_mission/lib/factrio_mission/mission_node|gpt_action_node|gemini_action_node" >/dev/null 2>&1; then
+  factrio_log 오류 실물 "기존 미션 또는 GPT/Gemini 조작 노드가 실행 중입니다. 먼저 종료하세요." >&2
   exit 1
 fi
 
@@ -93,15 +109,16 @@ printf 'ROS_DOMAIN_ID=%s ROS_STATIC_PEERS=%s RUN_MODE=%s BAG=%s %q ' \
   "$ROS_DOMAIN_ID" "${ROS_STATIC_PEERS:-}" "${RUN_MODE:-practice}" "${BAG:-0}" "$0" "$@" > "$LOG/command.txt"
 echo >> "$LOG/command.txt"
 
-echo "=================================================================="
-echo " [real_mission] 실물 전체 미션 원클릭 런처"
-echo "  - Robot SSH       : $TARGET (Peer IP: ${ROS_STATIC_PEERS:-unknown}, PC IP: $PC_PEER)"
-echo "  - ROS_DOMAIN_ID   : $ROS_DOMAIN_ID"
-echo "  - Mode / Version  : ${RUN_MODE:-practice} / ${MISSION_VERSION:-v1.0}"
-echo "  - Policy / Bag    : $POLICY_BACKEND (place=$EFFECTIVE_PLACE_BACKEND) / BAG=${BAG:-0}"
-echo "  - Logs            : $LOG"
-echo "  - 비상정지/종료   : 이 창에서 Ctrl+C (/mission/abort 즉시 전송 후 전체 종료)"
-echo "=================================================================="
+case "$VLM_BACKEND" in gemini) EFFECTIVE_VLM_LABEL="Gemini" ;; gpt) EFFECTIVE_VLM_LABEL="GPT" ;; *) EFFECTIVE_VLM_LABEL="끄기" ;; esac
+case "$POLICY_BACKEND" in vla) PICK_LABEL="SmolVLA" ;; *) PICK_LABEL="GPT" ;; esac
+case "$EFFECTIVE_PLACE_BACKEND" in vla) PLACE_LABEL="SmolVLA" ;; mission) PLACE_LABEL="미션 제어" ;; *) PLACE_LABEL="GPT" ;; esac
+RUN_MODE_LABEL="${RUN_MODE:-practice}"
+[[ "$RUN_MODE_LABEL" == "practice" ]] && RUN_MODE_LABEL="연습"
+[[ "$RUN_MODE_LABEL" == "full_eval" ]] && RUN_MODE_LABEL="전체 평가"
+factrio_banner 실물 "전체 미션 시작 준비"
+factrio_log 정보 실물 "인식=$EFFECTIVE_VLM_LABEL | 집기=$PICK_LABEL | 놓기=$PLACE_LABEL | 모드=$RUN_MODE_LABEL"
+factrio_log 정보 실물 "로봇=$TARGET | ROS 도메인=$ROS_DOMAIN_ID | 로그=$LOG"
+factrio_log 정보 실물 "중단하려면 Ctrl+C (미션 중단 신호 전송 후 종료)"
 
 set -m
 GROUPS_=()
@@ -112,7 +129,7 @@ TAIL_PID=""
 stop_all() {
   trap - EXIT INT TERM HUP
   echo ""
-  echo "[real_mission] 비상정지(/mission/abort) 전송 및 스택 종료 중..."
+  factrio_log 주의 실물 "미션 중단 신호 전송 및 노드 종료 중"
   timeout 2 ros2 topic pub --once /mission/abort std_msgs/msg/Empty "{}" >/dev/null 2>&1 || true
   [[ -n "$TAIL_PID" ]] && kill "$TAIL_PID" 2>/dev/null || true
   for g in "${GROUPS_[@]}"; do kill -INT -- -"$g" 2>/dev/null || true; done
@@ -125,7 +142,7 @@ stop_all() {
   for g in "${GROUPS_[@]}"; do kill -TERM -- -"$g" 2>/dev/null || true; done
   sleep 2
   for g in "${GROUPS_[@]}"; do kill -KILL -- -"$g" 2>/dev/null || true; done
-  echo "[real_mission] 종료 완료. 로그: $LOG"
+  factrio_log 완료 실물 "종료 완료 | 로그=$LOG"
 }
 trap stop_all EXIT INT TERM HUP
 
@@ -141,8 +158,8 @@ wait_for() {   # file regex timeout_s
   until grep -qE "$2" "$1" 2>/dev/null; do
     sleep 2; t=$((t + 2))
     if [[ $t -ge "$3" ]]; then
-      echo "[real_mission] TIMEOUT waiting for '$2' in $1" >&2
-      tail -15 "$1" >&2 || true
+      factrio_log 오류 실물 "준비 시간 초과 | 대상=$(basename "$1" .log)" >&2
+      tail -8 "$1" >&2 || true
       exit 1
     fi
   done
@@ -153,16 +170,16 @@ RPI_RUNNING="$(ssh -o ConnectTimeout=5 "$TARGET" \
   "pgrep -u \$UID -f 'ros2 launch (turtlebot3_manipulation_bringup|factrio_bringup) robot.launch.py' || true" </dev/null)"
 
 if [[ -n "$RPI_RUNNING" && "${RESTART_RPI:-0}" != "1" ]]; then
-  echo "[real_mission] 로봇 브링업(robot.launch.py)이 이미 실행 중입니다 (PID: $(echo "$RPI_RUNNING" | tr '\n' ' ')) -> 그대로 재사용"
+  factrio_log 정보 실물 "로봇 구동 노드를 재사용합니다 | PID=$(echo "$RPI_RUNNING" | tr '\n' ' ')"
   echo "reused existing RPi bringup PID: $RPI_RUNNING" > "$LOG/bringup.log"
 else
   if [[ -n "$RPI_RUNNING" ]]; then
-    echo "[real_mission] RESTART_RPI=1 -> 기존 로봇 브링업 재시작 중..."
+    factrio_log 진행 실물 "기존 로봇 구동 노드를 재시작합니다"
     ssh -o ConnectTimeout=5 "$TARGET" \
       "pkill -INT -u \$UID -f 'ros2 launch (turtlebot3_manipulation_bringup|factrio_bringup) robot.launch.py' || true; sleep 4" \
       </dev/null
   fi
-  echo "[real_mission] SSH로 로봇 하드웨어 브링업 기동 중..."
+  factrio_log 진행 실물 "로봇 구동 노드를 시작합니다"
   OWNED_RPI_BRINGUP=1
   start bringup ssh -o ServerAliveInterval=10 "$TARGET" \
     "ROS_DOMAIN_ID='$ROS_DOMAIN_ID' PC_PEER='$PC_PEER' bash -lc '
@@ -187,7 +204,7 @@ else
 fi
 
 # Verify live topics from RPi actually arrive on PC over Wi-Fi FastDDS
-echo "[real_mission] 로봇 센서 토픽(/scan, /joint_states) 수신 확인 중..."
+factrio_log 진행 센서 "라이다·관절 상태 수신 확인"
 # Pass the type: without it `topic echo` exits at once when the topic is not discovered yet
 # (daemon was just stopped above), so all 3 tries finished in a few seconds (20261209-112311).
 for tp_ty in /scan:sensor_msgs/msg/LaserScan /joint_states:sensor_msgs/msg/JointState; do
@@ -195,32 +212,30 @@ for tp_ty in /scan:sensor_msgs/msg/LaserScan /joint_states:sensor_msgs/msg/Joint
   ok=0
   for _ in 1 2 3; do   # Wi-Fi discovery can take a while right after bringup
     if timeout 15 ros2 topic echo --once --no-daemon "$tp" "${tp_ty#*:}" >/dev/null 2>&1; then ok=1; break; fi
-    echo "[real_mission] $tp 아직 수신 안 됨, 재시도..."
+    factrio_log 주의 센서 "$tp 수신 대기 중 | 재시도"
   done
   if [[ $ok != 1 ]]; then
-    echo "[real_mission] 오류: PC에서 $tp 토픽이 수신되지 않습니다! (ROS_DOMAIN_ID=$ROS_DOMAIN_ID, Peer=${ROS_STATIC_PEERS:-})" >&2
-    echo "  -> sbr 로그($LOG/bringup.log) 또는 로봇/PC Wi-Fi IP(scripts/network.env)를 확인하세요." >&2
+    factrio_log 오류 센서 "$tp 수신 실패 | ROS 도메인=$ROS_DOMAIN_ID | 연결 설정과 bringup.log 확인" >&2
     exit 1
   fi
 done
-echo "[real_mission] 로봇 센서 수신 정상 (/scan, /joint_states OK)"
+factrio_log 완료 센서 "라이다·관절 상태 수신 완료"
 # Battery (OpenCR via battery_broadcaster): arm servos drop out near 11.6 V under load (20261208-223806)
 BATT_V="$(timeout 30 ros2 topic echo --once --no-daemon --field values /battery_broadcaster/values control_msgs/msg/Float64Values 2>/dev/null | head -1 | \
   python3 -c "import re,sys; n=re.findall(r'[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?', sys.stdin.read().split('[',1)[-1]); print(f'{float(n[0]):.2f}' if n else '')" 2>/dev/null || true)"
 if [[ -z "$BATT_V" ]]; then
-  echo "[real_mission] 경고: 배터리 전압 미수신 (/battery_broadcaster/values) -> 로봇 브링업이 예전 버전이면 RESTART_RPI=1"
-elif python3 -c "import sys; sys.exit(0 if float('$BATT_V') < float('${BATTERY_MIN_V:-11.8}') else 1)"; then
-  echo "[real_mission] 오류: 배터리 ${BATT_V} V < ${BATTERY_MIN_V:-11.8} V (11.6 V 근처에서 팔 서보가 꺼짐) -> 충전/교체 후 재시작" >&2
-  echo "  (무시하려면 BATTERY_MIN_V=0)" >&2
+  factrio_log 주의 배터리 "전압을 받지 못했습니다 | 구동 노드를 최신 코드로 재시작해 확인하세요"
+elif python3 -c "import sys; sys.exit(0 if float('$BATT_V') < float('${BATTERY_MIN_V:-11.4}') else 1)"; then
+  factrio_log 오류 배터리 "전압 ${BATT_V}V | 기준 ${BATTERY_MIN_V:-11.4}V 미만입니다. 충전 후 다시 실행하세요." >&2
   exit 1
 else
-  echo "[real_mission] 배터리 ${BATT_V} V (OK, 기준 ${BATTERY_MIN_V:-11.8} V)"
+  factrio_log 완료 배터리 "전압 ${BATT_V}V | 기준 ${BATTERY_MIN_V:-11.4}V 이상"
 fi
 
 # 3. Nav2 on saved real arena map (started FIRST on PC so any retry SHM clean never disturbs perception/policy/mission)
 nav_up=0
 for attempt in $(seq 0 "${NAV_RETRIES:-3}"); do
-  [[ "$attempt" -gt 0 ]] && echo "[real_mission] Nav2 활성화 재시도 $attempt/${NAV_RETRIES:-3}..."
+  [[ "$attempt" -gt 0 ]] && factrio_log 주의 Nav2 "활성화 재시도 $attempt/${NAV_RETRIES:-3}"
   [[ "$attempt" -gt 0 ]] && mv "$LOG/nav.log" "$LOG/nav_try$attempt.log"
   NAV_EXTRA=()
   [[ -n "${INIT_X:-}" ]] && NAV_EXTRA+=("init_x:=$INIT_X")
@@ -254,13 +269,13 @@ sys.exit(0 if ok else 1)
 " >>"$LOG/nav_probe.log" 2>&1; then
       probe_ok=1; break
     fi
-    echo "[real_mission] Nav2 액션 서버 탐색 대기 중... ($probe_try/3)"
+    factrio_log 진행 Nav2 "이동·경로 계산 서버 확인 | $probe_try/3"
     done
     if [[ $probe_ok == 1 ]]; then
       nav_up=1
       break
     fi
-    echo "[real_mission] 경고: Nav2 컨테이너는 켜졌으나 DDS에서 /navigate_to_pose 미발견 -> SHM 정리 후 재시도..."
+    factrio_log 주의 Nav2 "이동 서버 응답 없음 | 진단 기록 후 재시작"
     {
       echo "## ros2 daemon restarted, then:"; ros2 daemon stop >/dev/null 2>&1; ros2 daemon start >/dev/null 2>&1; sleep 3
       echo "## action list"; timeout 10 ros2 action list 2>&1
@@ -278,33 +293,45 @@ sys.exit(0 if ok else 1)
   command -v fastdds >/dev/null 2>&1 && fastdds shm clean >/dev/null 2>&1 || true
   rm -f /dev/shm/fastdds_* 2>/dev/null || true
 done
-[[ "$nav_up" == "1" ]] || { echo "[real_mission] 오류: Nav2 활성화 실패 ($LOG/nav.log 확인)" >&2; exit 1; }
-echo "[real_mission] Nav2 활성화 완료"
+[[ "$nav_up" == "1" ]] || { factrio_log 오류 Nav2 "활성화 실패 | nav.log 확인" >&2; exit 1; }
+factrio_log 완료 Nav2 "경로 계획·주행 준비 완료"
 
 # 4. Perception: trash_search + viewpoint_planner (receives /map immediately from active Nav2)
 start search ros2 launch factrio_perception trash_search.launch.xml \
   use_sim_time:=false save_dir:="$LOG/search_runs"
 wait_for "$LOG/search.log" "map [0-9]+x[0-9]+" 30
-echo "[real_mission] Perception(trash_search) 지도 수신 완료"
+factrio_log 완료 탐색 "지도 수신 및 물품 탐색 준비 완료"
 
-# 5. Policy backend (vla_policy and/or gpt_action_node — both start in hybrid POLICY_BACKEND=vla PLACE_BACKEND=gpt_action)
+# 5. Policy & VLM backend (always start VLM node unless VLM_BACKEND=none so Search VLM_SELECT & flow match 1:1!)
 if [[ "$POLICY_BACKEND" == "vla" || "$EFFECTIVE_PLACE_BACKEND" == "vla" ]]; then
-  start vla bash "$ROOT/scripts/vla_policy.sh" \
+  start vla env PYTHONUNBUFFERED=1 bash "$ROOT/scripts/vla_policy.sh" \
     "checkpoint:=$VLA_CHECKPOINT" "dummy:=$VLA_DUMMY" \
     use_sim_time:=false env:=real dry_run:=false
-  wait_for "$LOG/vla.log" "VLA worker ready" 90
+  wait_for "$LOG/vla.log" "\[준비 완료\] SmolVLA \| 모델=" 90
+  factrio_log 완료 SmolVLA "모델 추론기 준비 완료 | 모델=$(basename "$VLA_CHECKPOINT")"
 fi
-if [[ "$POLICY_BACKEND" == "gpt_action" || "$EFFECTIVE_PLACE_BACKEND" == "gpt_action" ]]; then
+if [[ "$VLM_BACKEND" != "none" ]]; then
   mkdir -p "$LOG/gpt_frames"
-  start gpt bash -c "set -a; source '$ROOT/.env'; set +a; exec ros2 run factrio_policy gpt_action_node --ros-args \
-    --params-file '$ROOT/ros2_ws/src/factrio_policy/config/gpt_action.yaml' \
-    -p use_sim_time:=false -p dry_run:=false \
-    -p enable_arm:=true -p enable_gripper:=true \
-    -p use_nav2_for_bins:=false -p allow_reverse:=false -p bin_tag_parking:=false \
-    -p save_dir:='$LOG/gpt_frames' -p timing_log:='$LOG/gpt_timing.csv'"
-  wait_for "$LOG/gpt.log" "gpt_action_node ====" 60
+  if [[ "$VLM_BACKEND" == "gemini" ]]; then
+    start gpt bash -c "set -a; source '$ROOT/.env'; set +a; exec ros2 run factrio_policy gemini_action_node --ros-args \
+      --params-file '$ROOT/ros2_ws/src/factrio_policy/config/gemini_action.yaml' \
+      -p use_sim_time:=false -p dry_run:=false \
+      -p enable_arm:=true -p enable_gripper:=true \
+      -p use_nav2_for_bins:=false -p allow_reverse:=false -p bin_tag_parking:=false \
+      -p save_dir:='$LOG/gpt_frames' -p timing_log:='$LOG/gpt_timing.csv'"
+    wait_for "$LOG/gpt.log" "\[준비 완료\] Gemini 조작 노드" 60
+    factrio_log 완료 Gemini "조작 노드 준비 완료"
+  else
+    start gpt bash -c "set -a; source '$ROOT/.env'; set +a; exec ros2 run factrio_policy gpt_action_node --ros-args \
+      --params-file '$ROOT/ros2_ws/src/factrio_policy/config/gpt_action.yaml' \
+      -p use_sim_time:=false -p dry_run:=false \
+      -p enable_arm:=true -p enable_gripper:=true \
+      -p use_nav2_for_bins:=false -p allow_reverse:=false -p bin_tag_parking:=false \
+      -p save_dir:='$LOG/gpt_frames' -p timing_log:='$LOG/gpt_timing.csv'"
+    wait_for "$LOG/gpt.log" "gpt_action_node ====" 60
+  fi
 fi
-echo "[real_mission] Policy($POLICY_BACKEND) 준비 완료"
+factrio_log 완료 정책 "집기=$POLICY_BACKEND | 놓기=$EFFECTIVE_PLACE_BACKEND"
 
 # 6. mission_node
 # shellcheck disable=SC2086
@@ -314,9 +341,10 @@ start mission ros2 run factrio_mission mission_node --ros-args \
   -p "place_backend:=$EFFECTIVE_PLACE_BACKEND" \
   -p "run_mode:=${RUN_MODE:-practice}" \
   -p "mission_version:=${MISSION_VERSION:-v1.0}" \
+  -p "pi_cam_yaw_bias_deg:=${PI_CAM_YAW_BIAS_DEG:-2.4}" \
   ${MISSION_ARGS:-}
-wait_for "$LOG/mission.log" "mission_node ready" 45
-echo "[real_mission] mission_node 준비 완료"
+wait_for "$LOG/mission.log" "\[준비 완료\] 미션 노드" 45
+factrio_log 완료 미션 "전체 미션 노드 준비 완료"
 
 # 7. Optional MCAP bag recording (NEVER include /pi_cam/* — subscribing keeps RPi camera on continuously!)
 # --disable-keyboard-controls: with `set -m` the recorder is a background job, and its keyboard handler touching the
@@ -324,33 +352,40 @@ echo "[real_mission] mission_node 준비 완료"
 if [[ "${BAG:-0}" == "1" ]]; then
   start bag ros2 bag record -s mcap -o "$LOG/bag" --disable-keyboard-controls --topics \
     /tf /tf_static /scan /odom /joint_states /rgbd/frame \
+    /cmd_vel /cmd_vel_guarded /bumper_guard/active /collision_monitor_state \
+    /arm_controller/joint_trajectory /gripper_controller/joint_trajectory \
     /mission/events /mission/hold /mission/bin_marks \
-    /trash_search_node/targets /trash_search_node/detections \
-    /gpt_action/instruction /gpt_action/result /gpt_action/raw /gpt_action/grasp_check \
-    /vla/instruction /vla/stop /vla/model_raw /vla/action_candidate /vla/done \
+    /trash_search_node/targets /trash_search_node/detections /trash_search_node/candidate_frame \
+    /gpt_action/instruction /gpt_action/result /gpt_action/raw /gpt_action/grasp_check /gpt_action/candidate_check \
+    /vla/instruction /vla/episode_lease /vla/rear_guard_busy /vla/stop /vla/model_raw /vla/action_candidate /vla/dispatch_note /vla/done \
     /perception/vlm_decision /perception/object_pose /amcl_pose /plan
   sleep 2
-  echo "[real_mission] Bag 기록 시작 ($LOG/bag)"
+  factrio_log 정보 기록 "기록 시작 | $LOG/bag"
 fi
 
 if [[ "${FOXGLOVE:-0}" == "1" ]]; then
   start foxglove bash "$ROOT/scripts/foxglove.sh"
-  echo "[real_mission] Foxglove 기동 완료 ($LOG/foxglove.log)"
+  factrio_log 완료 시각화 "실행 완료"
 fi
 
-# Stream [Run ...] mission events live to terminal (own process group under set -m so stop_all kills tail+grep)
-bash -c "tail -n +1 -f '$LOG/mission.log' | grep --line-buffered -E 'mission_node ready|\\[Run |bin tag '" &
+# Stream mission events + GPT input/output live to terminal, noise folded (own process group under set -m so
+# stop_all kills it). RAW_LOG=1: the old unfiltered [Run ...] stream. Afterwards: tools/mission_view.py "$LOG"
+if [[ "${RAW_LOG:-0}" == "1" ]]; then
+  bash -c "tail -n +1 -f '$LOG/mission.log' | grep --line-buffered -E '\\[준비 완료\\] 미션 노드|\\[미션\\]'" &
+else
+  python3 "$ROOT/tools/mission_view.py" -f "$LOG" &
+fi
 TAIL_PID=$!
 GROUPS_+=("$TAIL_PID")
 
 if [[ "${NO_START:-0}" != "1" ]]; then
   sleep 3
   ros2 topic pub --once -w 1 /mission/start std_msgs/msg/String "{data: '시작'}" >/dev/null
-  echo "[real_mission] /mission/start 전송 완료! (Ctrl+C 누르면 즉시 비상정지 및 전체 종료)"
+  factrio_log 시작 미션 "시작 신호 전송 완료 | Ctrl+C로 중단"
 else
-  echo "[real_mission] NO_START=1: 스택 대기 중. 시작하려면 다른 터미널에서:"
+  factrio_log 진행 미션 "시작 신호 대기 중 | 별도 터미널에서 다음 명령 실행"
   echo "  ros2 topic pub --once /mission/start std_msgs/msg/String \"{data: '시작'}\""
 fi
 
 wait -n "${CORE[@]}"
-echo "[real_mission] 핵심 노드 중 하나가 종료되었습니다 ($LOG 확인)"
+factrio_log 주의 실물 "핵심 노드 종료 | 상세 로그=$LOG"

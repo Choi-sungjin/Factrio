@@ -96,16 +96,47 @@ public:
   void updateBounds(
     double, double, double, double * min_x, double * min_y, double * max_x, double * max_y) override
   {
-    std::vector<Disc> discs;
-    if (enabled_) {
+    std::vector<Target> targets_snap;
+    const bool en = enabled_;
+    if (en) {
       std::lock_guard<std::mutex> lock(mutex_);
-      discs.reserve(targets_.size());
-      for (const auto & t : targets_) {
-        Disc d;
-        if (to_global(t, d)) {
-          discs.push_back(d);
+      targets_snap = targets_;
+    }
+    // Transform targets outside mutex_ so TF lookupTransform() never blocks on_targets() callbacks!
+    // Look up each source frame at most once per cycle; if TF is temporarily unavailable, keep previous discs_.
+    std::vector<Disc> discs;
+    bool tf_failed = false;
+    if (en) {
+      discs.reserve(targets_snap.size());
+      std::string cached_frame;
+      geometry_msgs::msg::TransformStamped cached_tf;
+      bool have_cached_tf = false;
+      for (const auto & t : targets_snap) {
+        if (t.frame.empty() || t.frame == global_frame_) {
+          discs.push_back({t.x, t.y, t.r, t.box, t.hl, t.hw, t.yaw});
+          continue;
         }
+        if (!have_cached_tf || cached_frame != t.frame) {
+          if (!lookup_frame_tf(t.frame, cached_tf)) {
+            tf_failed = true;
+            break;
+          }
+          cached_frame = t.frame;
+          have_cached_tf = true;
+        }
+        discs.push_back(apply_tf(t, cached_tf));
       }
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (tf_failed) {
+      for (const auto & d : discs_) {
+        const double R = d.r + clearance_m_ + gradient_m_;
+        *min_x = std::min(*min_x, d.x - R);
+        *min_y = std::min(*min_y, d.y - R);
+        *max_x = std::max(*max_x, d.x + R);
+        *max_y = std::max(*max_y, d.y + R);
+      }
+      return;
     }
     // Previous discs too: a removed target must be redrawn as free (the master grid resets only
     // inside the bounds).
@@ -126,8 +157,13 @@ public:
     if (!enabled_) {
       return;
     }
+    std::vector<Disc> discs_snap;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      discs_snap = discs_;
+    }
     const double res = master.getResolution();
-    for (const auto & d : discs_) {
+    for (const auto & d : discs_snap) {
       const double R = d.r + clearance_m_;
       const double G = R + gradient_m_;
       int i0, j0, i1, j1;
@@ -163,8 +199,12 @@ public:
               std::exp(-cost_scaling_factor_ * (e - clearance_m_)));
           }
           const unsigned char old = master.getCost(i, j);
+          // Only a physical LETHAL obstacle may overwrite NO_INFORMATION; non-lethal gradient/clearance must preserve
+          // unknown space so allow_unknown: false cannot plan through unknown cells beside a mark.
+          const bool overwrite_unknown =
+            (old == nav2_costmap_2d::NO_INFORMATION && cost == nav2_costmap_2d::LETHAL_OBSTACLE);
           if (cost != nav2_costmap_2d::FREE_SPACE &&
-            (old == nav2_costmap_2d::NO_INFORMATION || old < cost))
+            (overwrite_unknown || (old != nav2_costmap_2d::NO_INFORMATION && old < cost)))
           {
             master.setCost(i, j, cost);
           }
@@ -209,29 +249,28 @@ private:
     targets_ = std::move(targets);
   }
 
-  bool to_global(const Target & t, Disc & d)
+  bool lookup_frame_tf(const std::string & src_frame, geometry_msgs::msg::TransformStamped & tf)
   {
-    if (t.frame.empty() || t.frame == global_frame_) {
-      d = {t.x, t.y, t.r, t.box, t.hl, t.hw, t.yaw};
-      return true;
-    }
-    geometry_msgs::msg::TransformStamped tf;
     try {  // time 0 = latest: marks are static in the map
-      tf = tf_->lookupTransform(global_frame_, t.frame, tf2::TimePointZero,
+      tf = tf_->lookupTransform(global_frame_, src_frame, tf2::TimePointZero,
         tf2::durationFromSec(transform_tolerance_s_));
+      return true;
     } catch (const tf2::TransformException & e) {
       RCLCPP_WARN_THROTTLE(
-        logger_, *clock_, 5000, "TrashMarkLayer %s: %s -> %s: %s", name_.c_str(), t.frame.c_str(),
+        logger_, *clock_, 5000, "TrashMarkLayer %s: %s -> %s: %s", name_.c_str(), src_frame.c_str(),
         global_frame_.c_str(), e.what());
       return false;
     }
+  }
+
+  static Disc apply_tf(const Target & t, const geometry_msgs::msg::TransformStamped & tf)
+  {
     // box yaw turns with the frame too (local costmap = odom: map->odom yaw is the start heading + AMCL drift)
     const auto & q = tf.transform.rotation;
     const double fyaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
     const double c = std::cos(fyaw), s = std::sin(fyaw);
-    d = {tf.transform.translation.x + c * t.x - s * t.y, tf.transform.translation.y + s * t.x + c * t.y, t.r, t.box,
+    return {tf.transform.translation.x + c * t.x - s * t.y, tf.transform.translation.y + s * t.x + c * t.y, t.r, t.box,
       t.hl, t.hw, t.yaw + fyaw};
-    return true;
   }
 
   nav2::Subscription<factrio_interfaces::msg::TrashTargets>::SharedPtr sub_;

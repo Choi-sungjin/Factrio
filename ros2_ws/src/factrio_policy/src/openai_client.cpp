@@ -99,6 +99,11 @@ double OpenAiClient::warmup()
   return ws_ ? ws_->ensure_connected() : 0.0;
 }
 
+double OpenAiClient::keep_warm(double idle_s)
+{
+  return ws_ ? ws_->refresh_if_idle(idle_s) : 0.0;
+}
+
 namespace
 {
 // Pull the structured-output text, usage and tier out of a Responses API response object.

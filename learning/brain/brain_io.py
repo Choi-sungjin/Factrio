@@ -6,6 +6,7 @@
 메시지 하나에 턴을 여러 번 돈다(최대 MAX_TURNS). do가 answer/ask이면 그 메시지는 끝난다.
 """
 import json
+import math
 
 KINDS = ['can', 'bottle', 'carton']
 KIND_KO = {'can': '캔', 'bottle': '페트병', 'carton': '종이팩'}
@@ -106,10 +107,10 @@ def action_label(a):
 
 # ---------------------------------------------------------------- world·결과 문장(Isaac과 텍스트 시뮬이 같은 글을 쓰도록)
 ARENA = (1.862, 2.202)                     # 경기장 크기(m), 좌표는 경기장 남서 모서리 기준
-BIN_XY = {30: (.220, 2.095), 31: (.514, 2.095), 32: (.931, 2.095)}
+BIN_XY = {30: (1.419, 2.083), 31: (.933, 2.083), 32: (.445, 2.083)}   # mission_props.json (서→동 종이·페트·캔)
 TAG_OF = {'can': 30, 'bottle': 31, 'carton': 32}
 KIND_OF_TAG = {v: k for k, v in TAG_OF.items()}
-START_XY, CENTER_XY = (.42, .38), (.93, 1.10)
+START_XY, START_TH, CENTER_XY = (1.370, .462), math.pi / 2, (.93, 1.10)   # 설치도 출발 화살표, 북쪽(+Y)을 봄
 STATE_KO = {'floor': '바닥', 'held': '들고 있음', 'bin': '수거함'}
 # 쓰레기 크기·형상 변화(Isaac arena_mission과 같은 값): 기본 높이·폭(mm)과 배율 범위
 NOMINAL_MM = {'can': (134, 53), 'bottle': (210, 65), 'carton': (95, 55)}

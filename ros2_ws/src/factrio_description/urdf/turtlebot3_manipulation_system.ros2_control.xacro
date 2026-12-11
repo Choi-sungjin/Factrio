@@ -76,7 +76,8 @@
             <param name="initial_value">0.0</param>
           </state_interface>
         </sensor>
-        <xacro:arm_interfaces prefix="${prefix}" wrist_lower="${wrist_lower}"/>
+        <!-- 실물 드라이버만 그리퍼 Present Current(A)를 effort로 내보냄 (mock은 0) -->
+        <xacro:arm_interfaces prefix="${prefix}" wrist_lower="${wrist_lower}" gripper_effort="${not use_fake_hardware}"/>
         <joint name="${prefix}gripper_right_joint">
           <state_interface name="position">
             <param name="initial_value">0.0</param>
@@ -134,7 +135,7 @@
       </state_interface>
     </joint>
   </xacro:macro>
-  <xacro:macro name="arm_interfaces" params="prefix wrist_lower:=-1.30">
+  <xacro:macro name="arm_interfaces" params="prefix wrist_lower:=-1.30 gripper_effort:=false">
     <joint name="${prefix}joint1">
       <command_interface name="position">
         <param name="min">${arm_min[0]}</param>
@@ -195,6 +196,11 @@
       <state_interface name="velocity">
         <param name="initial_value">0.0</param>
       </state_interface>
+      <xacro:if value="${gripper_effort}">
+        <state_interface name="effort">
+          <param name="initial_value">0.0</param>
+        </state_interface>
+      </xacro:if>
     </joint>
   </xacro:macro>
 </robot>

@@ -25,6 +25,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,6 +35,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <tf2/exceptions.hpp>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <tf2_ros/buffer.hpp>
@@ -73,7 +75,7 @@ public:
     camera_frame_ = declare_parameter<std::string>("camera_frame", "");   // "" -> frame header
     odom_frame_ = declare_parameter<std::string>("odom_frame", "odom");
     tf_timeout_s_ = declare_parameter("tf_timeout_s", 0.5);
-    max_tf_lag_s_ = declare_parameter("max_tf_lag_s", 6.0);
+    max_tf_lag_s_ = declare_parameter("max_tf_lag_s", 0.25);
     use_frame_tf_ = declare_parameter("use_frame_tf", true);
     target_radius_m_ = declare_parameter("target_radius_m", 0.06);
     unscanned_value_ = declare_parameter("unscanned_value", 40);
@@ -94,6 +96,7 @@ public:
     targets_pub_ = create_publisher<TrashTargets>("~/targets", latched);
     coverage_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("~/coverage", latched);
     marker_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("~/markers", latched);
+    cand_frame_pub_ = create_publisher<sensor_msgs::msg::CompressedImage>("~/candidate_frame", 10);
 
     map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       declare_parameter<std::string>("map_topic", "/map"), latched,
@@ -153,7 +156,7 @@ public:
     // Registered bins (mission_node, tags read up close = n_obs > 0): the detector drops blobs inside their real
     // 246 x 196 mm boxes (+ bin_box_margin_m) instead of the fixed exclude circles at the slots, so trash right in
     // front of a bin is a candidate (scenario S18). Blobs the circles dropped before are re-checked now.
-    bin_box_margin_m_ = declare_parameter<double>("bin_box_margin_m", 0.03);
+    bin_box_margin_m_ = declare_parameter<double>("bin_box_margin_m", 0.04);
     bin_sub_ = create_subscription<TrashTargets>(
       declare_parameter<std::string>("bin_marks_topic", "/mission/bin_marks"), latched,
       [this](TrashTargets::ConstSharedPtr m) {on_bin_marks(*m);}, so);
@@ -245,7 +248,7 @@ private:
         const double lag = (stamp - rclcpp::Time(latest.header.stamp, stamp.get_clock_type())).seconds();
         if (std::abs(lag) > max_tf_lag_s_) {
           char buf[160];
-          std::snprintf(buf, sizeof(buf), " | latest %s -> %s is %.2f s from the frame (max_tf_lag_s %.1f)",
+          std::snprintf(buf, sizeof(buf), " | latest %s -> %s is %.2f s from the frame (max_tf_lag_s %.2f)",
             odom_frame_.c_str(), frame.c_str(), lag, max_tf_lag_s_);
           err += buf;
           return false;
@@ -325,44 +328,79 @@ private:
     // Over Wi-Fi FastDDS with ~300 active Nav2 endpoints, a brand-new subscription can take 10-18 s for UDP EDP matching
     const double base_timeout = (q.timeout_s > 0 ? q.timeout_s : 5.0) + 2.0;
     const double timeout = need_discovery ? std::max(base_timeout, 22.0) : base_timeout;
-    RgbdFrame::ConstSharedPtr f;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout);
+    uint64_t next_want = 0;
     {
-      std::unique_lock<std::mutex> lk(frame_mutex_);
-      const uint64_t want = frame_seq_ + std::max(0, q.skip_frames) + 1;
-      frame_cv_.wait_for(lk, std::chrono::duration<double>(timeout), [&] {return frame_seq_ >= want;});
-      if (frame_seq_ >= want) {f = frame_;}
+      std::lock_guard<std::mutex> lk(frame_mutex_);
+      next_want = frame_seq_ + std::max(0, q.skip_frames) + 1;
     }
-    if (!f) {
-      r.message = "no /rgbd/frame within " + std::to_string(timeout) + " s";
-      RCLCPP_WARN(get_logger(), "capture %s: %s", q.label.c_str(), r.message.c_str());
-      return;
-    }
-    r.frame_stamp = f->header.stamp;
-    const cv::Mat depth = cv::imdecode(cv::Mat(1, static_cast<int>(f->depth.data.size()), CV_8UC1,
-        const_cast<uint8_t *>(f->depth.data.data())), cv::IMREAD_UNCHANGED);
-    if (depth.empty() || depth.type() != CV_16UC1) {
-      r.message = "depth png decode failed";
-      return;
-    }
-    const auto & ci = f->camera_info;
-    Intrinsics K;
-    const double s = ci.width > 0 ? double(depth.cols) / ci.width : 1.0;   // relay may downscale
-    K.fx = ci.k[0] * s; K.fy = ci.k[4] * s; K.cx = ci.k[2] * s; K.cy = ci.k[5] * s;
-    K.width = depth.cols; K.height = depth.rows;
-
-    const rclcpp::Time stamp(f->header.stamp);
+    RgbdFrame::ConstSharedPtr f;
+    cv::Mat depth;
+    Intrinsics K{};
     Eigen::Isometry3d T_map_cam, T_map_base;
     std::string err;
     TfUsed tf_cam, tf_base;
-    const std::string cam = camera_frame_.empty() ? f->header.frame_id : camera_frame_;
-    const bool packed = use_frame_tf_ && camera_frame_.empty() && frame_tf(*f, T_map_cam, T_map_base, tf_cam, err);
-    if (use_frame_tf_ && !packed) {
-      RCLCPP_WARN(get_logger(), "capture %s: packed frame TF not used (%s); PC /tf", q.label.c_str(), err.c_str());
+    bool tf_ready = false;
+    constexpr int kMaxTfRetries = 5;
+    for (int attempt = 0; attempt <= kMaxTfRetries; ++attempt) {
+      f.reset();
+      uint64_t got_seq = 0;
+      {
+        std::unique_lock<std::mutex> lk(frame_mutex_);
+        frame_cv_.wait_until(lk, deadline, [&] {return frame_seq_ >= next_want;});
+        if (frame_seq_ >= next_want) {
+          f = frame_;
+          got_seq = frame_seq_;
+        }
+      }
+      if (!f) {
+        r.message = attempt == 0 ?
+          ("no /rgbd/frame within " + std::to_string(timeout) + " s") :
+          ("TF at frame stamp unavailable after " + std::to_string(attempt) + " retry frame(s): " + err);
+        RCLCPP_WARN(get_logger(), "capture %s: %s", q.label.c_str(), r.message.c_str());
+        return;
+      }
+      next_want = got_seq + 1;
+      r.frame_stamp = f->header.stamp;
+      depth = cv::imdecode(cv::Mat(1, static_cast<int>(f->depth.data.size()), CV_8UC1,
+          const_cast<uint8_t *>(f->depth.data.data())), cv::IMREAD_UNCHANGED);
+      if (depth.empty() || depth.type() != CV_16UC1) {
+        r.message = "depth png decode failed";
+        return;
+      }
+      const auto & ci = f->camera_info;
+      const double s = ci.width > 0 ? double(depth.cols) / ci.width : 1.0;   // relay may downscale
+      K.fx = ci.k[0] * s; K.fy = ci.k[4] * s; K.cx = ci.k[2] * s; K.cy = ci.k[5] * s;
+      K.width = depth.cols; K.height = depth.rows;
+
+      const rclcpp::Time stamp(f->header.stamp);
       err.clear();
+      tf_cam = TfUsed{};
+      tf_base = TfUsed{};
+      const std::string cam = camera_frame_.empty() ? f->header.frame_id : camera_frame_;
+      const bool packed = use_frame_tf_ && camera_frame_.empty() && frame_tf(*f, T_map_cam, T_map_base, tf_cam, err);
+      if (use_frame_tf_ && !packed) {
+        RCLCPP_WARN(get_logger(), "capture %s: packed frame TF not used (%s); PC /tf", q.label.c_str(), err.c_str());
+        err.clear();
+      }
+      if (packed ||
+        (lookup(cam, stamp, T_map_cam, tf_cam, err) && lookup(base_frame_, stamp, T_map_base, tf_base, err)))
+      {
+        tf_ready = true;
+        break;
+      }
+      if (attempt < kMaxTfRetries &&
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(120) < deadline)
+      {
+        RCLCPP_WARN(
+          get_logger(),
+          "capture %s: rejecting stale/missing TF (%s) -> retrying next /rgbd/frame (%d/%d)",
+          q.label.c_str(), err.c_str(), attempt + 1, kMaxTfRetries);
+        continue;
+      }
+      break;
     }
-    if (!packed &&
-      (!lookup(cam, stamp, T_map_cam, tf_cam, err) || !lookup(base_frame_, stamp, T_map_base, tf_base, err)))
-    {
+    if (!tf_ready) {
       r.message = "TF at frame stamp unavailable: " + err;
       RCLCPP_WARN(get_logger(), "capture %s: %s", q.label.c_str(), r.message.c_str());
       return;
@@ -383,16 +421,41 @@ private:
     r.query_distance_m = -1.0;
     const double qrad = q.query_radius_m > 0 ? q.query_radius_m : 0.08;
     for (const auto & d : fr.circle_held) {
-      held_.push_back({d, q.label});
+      held_.push_back({d, q.label, f->header.stamp, f->color.data, K.width, K.height});
       RCLCPP_INFO(get_logger(), "%s: blob at (%.0f, %.0f) mm held (bin exclusion circle, no bin box there yet)",
         q.label.c_str(), d.x * 1000, d.y * 1000);
     }
-    for (const auto & d : fr.detections) {
-      const int id = reg_.add(d, q.label);
+    int best_query_det_idx = -1;
+    double best_query_det_dist = -1.0;
+    if (q.has_query) {
+      for (size_t idx = 0; idx < fr.detections.size(); ++idx) {
+        const auto & d = fr.detections[idx];
+        const double qd = std::hypot(d.x - q.query_x, d.y - q.query_y);
+        if (qd <= qrad + 0.5 * d.length_m && (best_query_det_dist < 0.0 || qd < best_query_det_dist)) {
+          best_query_det_dist = qd;
+          best_query_det_idx = static_cast<int>(idx);
+        }
+      }
+    }
+    const int id_before = reg_.next_id();
+    std::map<int, cv::Rect> new_cand_boxes;
+    for (size_t idx = 0; idx < fr.detections.size(); ++idx) {
+      const auto & d = fr.detections[idx];
+      const int id = (q.has_query && static_cast<int>(idx) == best_query_det_idx) ?
+        reg_.add_for_query(d, q.label, q.query_x, q.query_y, qrad) :
+        reg_.add(d, q.label);
       const double qd = std::hypot(d.x - q.query_x, d.y - q.query_y);
       if (q.has_query && qd <= qrad + 0.5 * d.length_m && (r.query_distance_m < 0 || qd < r.query_distance_m)) {
         r.query_target_id = id;
         r.query_distance_m = qd;
+      }
+      if (!q.has_query && id >= id_before && d.bbox_px.width > 0 && d.bbox_px.height > 0) {
+        auto it = new_cand_boxes.find(id);
+        if (it == new_cand_boxes.end()) {
+          new_cand_boxes.emplace(id, d.bbox_px);
+        } else {
+          it->second |= d.bbox_px;
+        }
       }
       TrashTarget t;
       t.id = -1;
@@ -411,6 +474,9 @@ private:
     }
     det_pub_->publish(dm);
     publish_registry();
+    if (!new_cand_boxes.empty() && !f->color.data.empty()) {
+      publish_candidate_frame(f->header.stamp, q.label, f->color.data, K.width, K.height, new_cand_boxes);
+    }
     nlohmann::json jd = nlohmann::json::array();
     for (const auto & t : dm.targets) {
       jd.push_back({{"x_mm", std::lround(t.position.x * 1000)}, {"y_mm", std::lround(t.position.y * 1000)},
@@ -447,27 +513,100 @@ private:
     RCLCPP_INFO(get_logger(), "%s", buf);
   }
 
+  // det_mutex_ held: emits newly created candidate target bounding boxes + RGB JPEG for fast minimal VLM verification.
+  void publish_candidate_frame(
+    const builtin_interfaces::msg::Time & stamp,
+    const std::string & label,
+    const std::vector<uint8_t> & jpeg,
+    int depth_w,
+    int depth_h,
+    const std::map<int, cv::Rect> & boxes)
+  {
+    if (!cand_frame_pub_ || boxes.empty() || jpeg.empty()) {return;}
+    nlohmann::json items = nlohmann::json::array();
+    for (const auto & [id, b] : boxes) {
+      int x_mm = 0, y_mm = 0, l_mm = 0, w_mm = 0, h_mm = 0, rng_mm = 0;
+      for (const auto & t : reg_.targets()) {
+        if (t.id == id) {
+          x_mm = static_cast<int>(std::lround(t.x * 1000));
+          y_mm = static_cast<int>(std::lround(t.y * 1000));
+          l_mm = static_cast<int>(std::lround(t.length_m * 1000));
+          w_mm = static_cast<int>(std::lround(t.width_m * 1000));
+          h_mm = static_cast<int>(std::lround(t.height_m * 1000));
+          rng_mm = static_cast<int>(std::lround(t.range_m * 1000));
+          break;
+        }
+      }
+      items.push_back({
+        {"id", id},
+        {"bbox", {b.x, b.y, b.x + b.width - 1, b.y + b.height - 1}},
+        {"xy_mm", {x_mm, y_mm}},
+        {"lwh_mm", {l_mm, w_mm, h_mm}},
+        {"range_mm", rng_mm}
+      });
+    }
+    sensor_msgs::msg::CompressedImage cm;
+    cm.header.stamp = stamp;
+    cm.header.frame_id = nlohmann::json{
+      {"seq", ++cand_seq_},
+      {"run_id", run_id_},
+      {"label", label},
+      {"depth_w", depth_w},
+      {"depth_h", depth_h},
+      {"items", items}
+    }.dump();
+    cm.format = "jpeg";
+    cm.data = jpeg;
+    cand_frame_pub_->publish(cm);
+  }
+
   void on_bin_marks(const TrashTargets & m)
   {
     std::vector<ExcludeBox> boxes;
     for (const auto & t : m.targets) {
-      if (t.n_obs <= 0) {continue;}   // far read / inferred slot: pose too rough for a tight box, the circle stays
+      // Require >= 2 close sightings before replacing the 0.22 m slot exclusion circle: a single 638 mm transit read
+      // (`n_obs == 1` in real 20261210-144738) landed 20 mm deep and prematurely promoted far bin-lip stereo blobs.
+      if (t.n_obs < 2) {continue;}
       boxes.push_back({t.position.x, t.position.y, t.yaw_rad, 0.5 * t.length_m + bin_box_margin_m_,
         0.5 * t.width_m + bin_box_margin_m_});
     }
     std::lock_guard<std::mutex> lk(det_mutex_);
     det_.set_exclude_boxes(boxes);
     int promoted = 0;
+    struct PromotedCand
+    {
+      builtin_interfaces::msg::Time stamp;
+      std::string label;
+      std::vector<uint8_t> jpeg;
+      int w{0}, h{0};
+      int id{-1};
+      cv::Rect bbox;
+    };
+    std::vector<PromotedCand> promoted_cands;
     for (auto it = held_.begin(); it != held_.end(); ) {
-      const auto & d = it->first;
+      const auto & d = it->det;
+      // Far D435 stereo captures (> 0.65 m; real 20261210-144738 x1_03/x1_04 at 1.16-1.18 m) scatter a bin's own 25 mm
+      // front lip 40-85 mm outside the true wall along the ray; pad held-blob depth (`half_wid`) up to +55 mm
+      // (98 + 40 + 55 = 193 mm < S18's 208 mm upright can) and lateral (`half_len`) up to +45 mm.
+      const double pad_along = std::min(0.055, 0.10 * std::max(0.0, d.range_m - 0.65));
+      const double pad_across = std::min(0.045, 0.08 * std::max(0.0, d.range_m - 0.65));
       bool in_box = false;
-      for (const auto & b : boxes) {in_box = in_box || b.contains(d.x, d.y);}
+      for (const auto & b : boxes) {
+        ExcludeBox bp = b;
+        bp.half_len += pad_across;
+        bp.half_wid += pad_along;
+        in_box = in_box || bp.contains(d.x, d.y);
+      }
       if (in_box) {
         it = held_.erase(it);   // it was the bin
       } else if (!det_.in_active_circle(d.x, d.y)) {
-        const int id = reg_.add(d, it->second);
+        const int id_before = reg_.next_id();
+        const int id = reg_.add(d, it->label);
         RCLCPP_INFO(get_logger(), "held blob (%.0f, %.0f) mm from %s is outside the bin boxes -> target #%d",
-          d.x * 1000, d.y * 1000, it->second.c_str(), id);
+          d.x * 1000, d.y * 1000, it->label.c_str(), id);
+        if (id >= id_before && !it->jpeg.empty() && d.bbox_px.width > 0 && d.bbox_px.height > 0) {
+          promoted_cands.push_back({it->stamp, it->label + "_promoted", it->jpeg, it->depth_w, it->depth_h, id, d.bbox_px});
+        }
         ++promoted;
         it = held_.erase(it);
       } else {
@@ -478,6 +617,9 @@ private:
       boxes.size(), m.targets.size(), promoted, held_.size());
     if (promoted > 0) {
       publish_registry();
+      for (const auto & pc : promoted_cands) {
+        publish_candidate_frame(pc.stamp, pc.label, pc.jpeg, pc.w, pc.h, {{pc.id, pc.bbox}});
+      }
       save();
     }
   }
@@ -654,7 +796,7 @@ private:
   std::string save_dir_, run_id_;
   nlohmann::json captures_ = nlohmann::json::array();
   std::string map_frame_, base_frame_, camera_frame_, odom_frame_;
-  double tf_timeout_s_{0.5}, max_tf_lag_s_{6.0}, target_radius_m_{0.06};
+  double tf_timeout_s_{0.5}, max_tf_lag_s_{0.25}, target_radius_m_{0.06};
   bool use_frame_tf_{true};
   int unscanned_value_{40};
 
@@ -664,6 +806,8 @@ private:
   rclcpp::Publisher<TrashTargets>::SharedPtr det_pub_, targets_pub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coverage_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr cand_frame_pub_;
+  uint64_t cand_seq_{0};
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
   rclcpp::Subscription<RgbdFrame>::SharedPtr frame_sub_;
   std::string frame_topic_;
@@ -684,9 +828,18 @@ private:
   RgbdFrame::ConstSharedPtr frame_;
   uint64_t frame_seq_{0};
 
+  struct HeldBlob
+  {
+    Detection det;
+    std::string label;
+    builtin_interfaces::msg::Time stamp;
+    std::vector<uint8_t> jpeg;
+    int depth_w{0};
+    int depth_h{0};
+  };
   std::mutex det_mutex_;
-  std::vector<std::pair<Detection, std::string>> held_;   // blobs only the exclusion circles dropped (+ capture label)
-  double bin_box_margin_m_{0.03};
+  std::vector<HeldBlob> held_;   // blobs only the exclusion circles dropped (+ capture label & RGB frame)
+  double bin_box_margin_m_{0.04};
   rclcpp::Subscription<TrashTargets>::SharedPtr bin_sub_;
   nav_msgs::msg::MapMetaData map_info_;
   std_msgs::msg::Header map_header_;

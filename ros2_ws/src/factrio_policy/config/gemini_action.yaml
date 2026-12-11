@@ -1,0 +1,94 @@
+gemini_action_node:
+  ros__parameters:
+    model: "gemini-robotics-er-2-preview"  # empty -> GEMINI_VLM_MODEL from .env (default gemini-robotics-er-2-preview)
+    endpoint: "generate_content"           # "generate_content" (direct fast REST) | "interactions" (/v1beta/interactions)
+    action_thinking_level: "low"           # object selection & axis pointing (target_u/v, axis_u1..v2)
+    check_thinking_level: "minimal"        # grasp_check & place_check
+    max_429_retries: 3                     # auto retry on free-tier 5 RPM burst HTTP 429
+    request_timeout_s: 45
+
+    frame_topic: /rgbd/frame      # rgbd_relay_node on the robot (color jpeg + aligned depth png)
+    pi_cam_topic: /pi_cam/compressed       # Front Raspberry Pi Camera V2 (unobstructed bin view while holding!)
+    pi_bin_tag_topic: /pi_cam/bin_tag_pose # AprilTag 36h11 (30=can, 31=pet, 32=paper) 3D pose in base_link
+    use_pi_cam_for_bins: true              # Switch to Front Pi Camera + standby high carry when placing into bins
+    use_nav2_for_bins: false               # mission_node finds bins dynamically
+    bin_tag_standoff_m: 0.330              # 330 mm from inner back-wall tag -> puts 196mm bin center right at x=0.235 m!
+    bin_can_xyyaw: [0.488, 0.562, 1.5708]
+    bin_pet_xyyaw: [0.002, 0.562, 1.5708]
+    bin_paper_xyyaw: [-0.486, 0.562, 1.5708]
+    joint_states_topic: /joint_states
+    cancel_topic: /gpt_action/cancel
+    odom_topic: /odom
+    instruction_topic: /gpt_action/instruction
+    cmd_vel_topic: /cmd_vel
+    cmd_vel_stamped: true
+    arm_topic: /arm_controller/joint_trajectory
+    gripper_topic: /gripper_controller/joint_trajectory
+    gripper_joint: gripper_left_joint
+
+    dry_run: true                 # true: log only, never send commands (real_mission overrides to false)
+    enable_base: true
+    enable_arm: false
+    enable_gripper: false
+
+    wrist_camera_mode: true       # true: live Eye-in-Hand Wrist D435 TF from /joint_states
+    use_rag_db: true              # true: C++ SQLite cuRobo RAG retrieval + prompt injection
+    rag_db_path: ""               # empty -> auto-discovers learning/rag_db/store/curobo_smooth_arc_rag.sqlite
+    rag_top_k: 3
+    pick_mode: curobo_rag_arc     # "curobo_rag_arc" (direct 20Hz smooth dome-arc) | "moveit"
+    use_hw_sag_comp: true         # applies calibrated servo (k_sag) + structural (0.0222 m/Nm) Z lift
+    holding_threshold_m: -0.0063  # gripper_left_joint > -0.0063 m after close => holding (empty closed = -0.0084 m)
+
+    max_distance_m: 0.3
+    max_angle_deg: 90.0
+    linear_speed: 0.08
+    angular_speed: 0.4
+    motion_timeout_s: 15.0
+    max_image_age_s: 2.0
+
+    max_steps: 12
+    standoff_m: 0.22
+    standoff_min_m: 0.12
+    standoff_max_m: 1.0
+    arrive_tolerance_m: 0.03
+    pick_arrive_tolerance_m: 0.022
+    camera_offset_m: 0.117
+    camera_y_m: 0.0325
+    approach_action: /approach_point
+    confirm_with_gpt: true
+    obstacle_margin_m: 0.08
+    obstacle_min_px: 30
+    obstacle_frames: 2
+
+    pick_action: /pick_object
+    grasp_x_m: 0.218
+    grasp_x_upright_m: 0.184
+    grasp_below_top_m: 0.025
+    default_radius_m: 0.028
+    floor_z_base_m: -0.010
+    arrive_angle_deg: 10.0
+    turn_only_above_deg: 15.0
+    max_step_distance_m: 0.4
+    search_angle_deg: 35.0
+    min_clearance_m: 0.22
+    depth_window_px: 5
+    grid_cols: 6
+    grid_rows: 4
+    settle_s: 0.4
+    camera_height_m: 0.087
+    floor_margin_m: 0.025
+    corridor_fraction: 0.45
+
+    arm_joint_names: [joint1, joint2, joint3, joint4]
+    arm_pose_names: [home, look, standby]
+    arm_pose_values: [0.0,    -1.05,   1.05,   0.0,
+                      0.0169, -0.9173, 0.5952, 0.9403,
+                      0.0,    -1.95,   1.45,   0.55]
+    arm_move_time_s: 1.5
+    arm_speed_scale: 1.15         # 1.15x Sport 20Hz trajectory speed scale (~3.2 rad/s peak < 4.8 rad/s XM430 limit)
+    gripper_open: 0.0192
+    gripper_close: -0.0084
+    gripper_move_time_s: 0.70
+
+    save_dir: ""
+    timing_log: ""

@@ -102,7 +102,7 @@ struct SmoothArcPlanResult
   double dt_s{0.05};
   double gripper_open_m{0.0192};
   double gripper_closed_m{-0.0084};
-  double holding_threshold_m{-0.0034};
+  double holding_threshold_m{-0.0063};
   std::array<double, 3> target_base_xyz_m{0.0, 0.0, 0.0};
   std::array<double, 3> planned_ee_fk_m{0.0, 0.0, 0.0};
   double fk_error_mm{0.0};
@@ -139,6 +139,15 @@ public:
   const std::string & dbPath() const {return db_path_;}
   std::string urdfGitHead() const {return urdf_git_head_;}
   int totalRecords() const {return total_records_;}
+  const ActionAdapter & adapter() const {return adapter_;}
+
+  // Re-validates a retimed trajectory (`exec_dt_s`) through `ActionAdapter` + explicit joint-velocity limit (`max_vel_rad_s`).
+  AdapterResult validateTrajectoryAtDt(
+    const std::array<double, 4> & start_q,
+    const std::vector<std::array<double, 4>> & waypoints,
+    double gripper_m,
+    double exec_dt_s,
+    double max_vel_rad_s) const;
 
   std::optional<RagRecordSummary> getRecord(const std::string & record_id) const;
 
@@ -169,14 +178,32 @@ public:
     const std::optional<std::array<double, 4>> & current_q_opt = std::nullopt,
     const std::string & wall_side = "",
     double min_grasp_pitch_deg = 0.0,   // > 0: lying items need a steep tool (pads straddle the body)
-    double sag_scale = 1.0) const;       // x modelled hardware sag lift (lying items: the model overstates it)
+    double sag_scale = 1.0,             // x modelled hardware sag lift (lying items: the model overstates it)
+    double active_holding_threshold_m = -0.0063) const;
+
+  // smallest joint-limit distance (rad) over a plan's approach, grasp and lift
+  static double planJointMarginRad(const SmoothArcPlanResult & plan);
+
+  // nearest grid record (the same pitch & wall constraints as planSmoothArcFromRag) whose adapted run stays at least
+  // min_margin_rad inside every joint limit; success=false when none of the top_k does
+  SmoothArcPlanResult planWithJointMargin(
+    const std::array<double, 3> & target_base_xyz_m,
+    bool use_hw_sag_comp,
+    const std::optional<std::array<double, 4>> & current_q_opt,
+    double min_grasp_pitch_deg,
+    double sag_scale,
+    double min_margin_rad,
+    int top_k = 20,
+    const std::string & wall_side = "",
+    double active_holding_threshold_m = -0.0063) const;
 
   // Plans & ActionAdapter-verifies a 20 Hz graceful place / sorting-bin over-lip place arc
   SmoothArcPlanResult planSmoothPlaceFromRag(
     const std::array<double, 4> & current_q,
     const std::array<double, 3> & target_place_xyz_m,
     bool over_bin_lip = false,
-    bool use_hw_sag_comp = true) const;
+    bool use_hw_sag_comp = true,
+    double active_holding_threshold_m = -0.0063) const;
 
   // Deterministic offline/bag-replay evaluator of raw OpenAI Structured Output JSON
   RagEvaluationResult evaluateRawOpenAiJson(

@@ -1,0 +1,136 @@
+# Factrio — SmolVLA Official LeRobot 0.7+ Fine-Tuning & Runtime Config
+# Tailored to the V5 cuRobo Sport 10Hz Dataset (`logs/synth_curobo_8d/lerobot`, 3,000 episodes / 164,226 frames / 12 tasks).
+#
+# References:
+#   - Official SmolVLA paper (arXiv:2506.01844) & HuggingFace LeRobot `SmolVLAConfig` / `TrainPipelineConfig`
+#   - Factrio single-VLA 11D action specification (`AGENTS.md`, `CLAUDE.md`, `recycling_legs_config.yaml`)
+
+dataset:
+  repo_id: "factrio/recycling_curobo_8d"
+  root: "logs/synth_curobo_8d/lerobot"   # Path containing meta/, data/, videos/ (auto-resolved if parent dir passed)
+  fps: 10.0                              # 10 Hz control rate (dt = 0.10 s, Sport max vel <= 2.772 rad/s)
+  video_backend: "pyav"                  # Matches SVT-AV1 yuv420p encoding in meta/info.json
+  return_uint8: true                     # 4x lower DataLoader IPC memory; LeRobot converts uint8 -> float32 on batch load
+  use_imagenet_stats: false              # SmolVLA SigLIP maps [0, 1] -> [-1, 1] internally (VISUAL norm = IDENTITY)
+  enable_image_transforms: false         # Keep false: PBR lighting/color/pose domain randomization already baked into V5 dataset
+  # Stratified episode-level hold-out split across all 12 tasks (0.05 = ~157 full episodes held out, zero frame leakage)
+  eval_split: 0.05
+
+  # Pretrained `lerobot/smolvla_base` expects `observation.images.camera1`; rename_map binds our single RGB stream
+  # (`Wrist-D435` for pick/floor_place/hold, `Front Pi Camera V2` for bin_approach_and_place) to `camera1` and persists
+  # inside `policy_preprocessor.json` so live ROS 2 inference accepts `observation.images.front` directly.
+  rename_map:
+    "observation.images.front": "observation.images.camera1"
+
+  state_names: ["joint1", "joint2", "joint3", "joint4", "gripper_left_joint"]   # 5D
+  action_names:                                                                  # 11D = 8D control + 3D class one-hot
+    - "vx"
+    - "wz"
+    - "joint1"
+    - "joint2"
+    - "joint3"
+    - "joint4"
+    - "gripper"
+    - "status_gate"      # < -0.5: HOLD (absent/ambiguous/entangled), 0.0: ACTIVE, > +0.5: DONE
+    - "is_can"
+    - "is_pet_bottle"
+    - "is_paper_pack"
+
+model:
+  base_model: "lerobot/smolvla_base"     # Pretrained SmolVLA (~450M total, ~100M trainable Action Expert)
+  vlm_backbone: "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
+  reset_input_features: true             # Passes `--policy.input_features=null` to adapt 6D/3-cam base -> 5D/1-cam/11D
+  empty_cameras: 0                       # Single active camera slot (`camera1`), no synthetic empty camera padding
+  # Horizon & ODE integration tuned for maximum physical accuracy on 10 Hz cuRobo Sport trajectories:
+  #   chunk_size = 16 steps (1.6 s lookahead)
+  #   n_action_steps = 3 steps (0.3 s tight closed-loop visual feedback interval to cancel servo sag/drift)
+  #   num_steps = 20 steps (2x finer Flow-Matching Euler ODE integration; VLM KV-cache runs only once)
+  chunk_size: 16
+  n_action_steps: 3
+  num_steps: 20                          # Flow-matching denoising Euler integration steps (default 10 -> 20 for precision)
+  tokenizer_max_length: 48
+  pad_language_to: "longest"
+  # Official SmolVLA fine-tuning recipe: freeze SigLIP vision + SmolVLM2 backbone, train Action Expert + 5D state_proj
+  freeze_vision_encoder: true
+  train_expert_only: true
+  train_state_proj: true
+
+training:
+  # Default active profile: `rtx5060_8gb` (measured ~2.9 GB peak VRAM on RTX 5060 Laptop 8GB, effective batch size = 64).
+  # Note: In LeRobot 0.7+, `steps`, `scheduler_warmup_steps`, and `scheduler_decay_steps` count MICRO-BATCHES.
+  #   30,000 steps * 16 batch_size = 480,000 frames (~3.08 epochs over 155,827 train frames; 7,500 optimizer updates).
+  active_profile: "rtx5060_8gb"
+
+  batch_size: 16
+  grad_accum_steps: 4                    # Effective batch size = 16 * 4 = 64 (official SmolVLA recommendation)
+  steps: 30000
+  learning_rate: 1.0e-4                  # Peak AdamW LR for Action Expert + state_proj
+  decay_lr: 1.0e-6                       # Finer cosine decay floor LR (2.5e-6 -> 1.0e-6) for tight terminal convergence
+  warmup_steps: 1000                     # Linear warmup micro-batches
+  weight_decay: 1.0e-10
+  grad_clip_norm: 1.0                    # Tighter gradient clip (10.0 -> 1.0) to prevent late-stage trajectory spikes
+  # Float32 Exponential Moving Average (EMA) of trainable weights (Diffusion Policy / openpi standard):
+  # Eliminates bf16 weight quantization jitter at 0% GPU speed penalty; saves `pretrained_model_ema/`!
+  use_ema: true
+  ema_type: "warmup"
+  ema_max_decay: 0.999
+  mixed_precision: "bf16"                # Native bfloat16 AMP (`no` automatically selected on CPU/MPS)
+  tf32: true
+  num_workers: 4
+  seed: 1000
+
+  log_freq: 100
+  save_freq: 2000                        # Saves checkpoints/002000 .. 030000 (~every 12 min) + live `best` & `final` links
+  eval_steps: 1000                       # Held-out episode validation every 1,000 steps (~every 6 min) -> logs/val_metrics.csv & loss_curve.png
+  max_eval_samples: 512                  # Caps validation pass to ~7s per eval step
+  trackio_enable: false                  # Set true to also record Trackio SQLite dashboard
+  output_dir: "logs/checkpoints/smolvla_curobo_v5"
+  job_name: "factrio_smolvla_v5_11d"
+
+profiles:
+  # Safe default on RTX 5060 Laptop 8GB (~2.9 GB VRAM, leaves >5 GB free for desktop / ROS 2 / monitoring)
+  rtx5060_8gb:
+    batch_size: 16
+    grad_accum_steps: 4                  # Effective batch = 64
+    steps: 30000                         # ~3.1 epochs
+    warmup_steps: 1000
+    save_freq: 2000
+    eval_steps: 1000
+    num_workers: 4
+    mixed_precision: "bf16"
+
+  # Dedicated RTX 5060 8GB high-throughput mode (~4.3 GB VRAM, fewer steps for ~4.1 epochs)
+  rtx5060_fast:
+    batch_size: 32
+    grad_accum_steps: 2                  # Effective batch = 64
+    steps: 20000                         # ~4.1 epochs
+    warmup_steps: 800
+    save_freq: 4000
+    eval_steps: 2000
+    num_workers: 4
+    mixed_precision: "bf16"
+
+  # Workstation GPU (RTX 4090 / A100 >=24GB) or Apple Silicon Mac mini 64GB Unified Memory
+  workstation_64gb:
+    batch_size: 64
+    grad_accum_steps: 1                  # Effective batch = 64 (1 optimizer step per batch)
+    steps: 10000                         # ~4.1 epochs (640,000 samples)
+    warmup_steps: 500
+    save_freq: 2000
+    eval_steps: 1000
+    num_workers: 6
+    mixed_precision: "bf16"
+
+runtime:
+  # Direct ROS 2 connection settings used by `learning/vla_infer_worker.py` & `scripts/vla_policy.sh`
+  python_venv: "/home/jje5976/Desktop/physical_ai/.venvs/smolvla/bin/python"
+  checkpoint_subdir: "final"             # Symlink created automatically -> checkpoints/last/pretrained_model_ema
+  rate_hz: 10.0                          # Must match dataset.fps (10.0 Hz)
+  inference_noise_scale: 0.0             # 0.0 = deterministic zero-noise ODE flow (removes random sampling jitter on unimodal cuRobo arcs!)
+  model_action_dim: 11                   # 8D control -> /vla/model_raw + 3D class -> /perception/vlm_decision
+  adapter_expected_dim: 8                # C++ ActionAdapter expected_dim
+  move_time_s: 0.15                      # Smooth JTC rolling interpolation window for 10 Hz streaming (dt=0.10 s)
+  hold_gate_threshold: -0.5              # status_gate < -0.5 -> HOLD (blocks motion)
+  done_gate_threshold: 0.5               # status_gate > +0.5 -> DONE (/vla/done)
+  class_conf_threshold: 0.35             # Min 1-hot score among [is_can, is_pet_bottle, is_paper_pack]
+  class_order: ["can", "pet_bottle", "paper_pack"]

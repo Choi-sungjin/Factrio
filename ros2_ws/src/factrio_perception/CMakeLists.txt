@@ -52,7 +52,7 @@ if(Eigen3_FOUND AND tf2_ros_FOUND AND tf2_eigen_FOUND AND nav_msgs_FOUND AND std
   add_executable(trash_search_node src/trash_search_node.cpp)
   target_link_libraries(trash_search_node trash_detector rclcpp::rclcpp tf2_ros::tf2_ros tf2_eigen::tf2_eigen
     nlohmann_json::nlohmann_json
-    ${nav_msgs_TARGETS} ${std_srvs_TARGETS} ${visualization_msgs_TARGETS} ${factrio_interfaces_TARGETS})
+    ${sensor_msgs_TARGETS} ${nav_msgs_TARGETS} ${std_srvs_TARGETS} ${visualization_msgs_TARGETS} ${factrio_interfaces_TARGETS})
   add_executable(trash_detect_offline src/trash_detect_offline.cpp)
   target_link_libraries(trash_detect_offline trash_detector rclcpp::rclcpp nlohmann_json::nlohmann_json)
   install(TARGETS trash_detector trash_search_node trash_detect_offline

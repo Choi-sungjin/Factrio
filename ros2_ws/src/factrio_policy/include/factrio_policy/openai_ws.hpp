@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace factrio_policy
@@ -31,9 +32,15 @@ public:
   };
   // `event` is the full response.create event (JSON text). Throws on error.
   Reply request(const std::string & event);
+  // Background keep-warm: when no request has used the connection for idle_s (below the 60 s renew limit), reconnect
+  // now so the next request reuses a fresh one. Never waits for a running request. Returns the handshake seconds,
+  // 0 when nothing was needed, -1 when a request held the connection. Throws on connect errors.
+  double refresh_if_idle(double idle_s);
 
 private:
   void close();
+  double connect_locked(bool force);
+  std::mutex mutex_;   // one user of the stream at a time (pick / place requests and the grasp-check thread)
 
   struct Impl;
   std::unique_ptr<Impl> impl_;
