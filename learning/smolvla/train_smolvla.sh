@@ -3,10 +3,13 @@
 # 근거: LeRobot 0.7.0 소스 분석(ai/out_codex_lerobot.md) — front→camera1 이름 연결, input_features=null로 카메라 1대·상태 5차원을 다시 읽음.
 set -e
 DATA=$1; OUT=$2; STEPS=${3:-8000}; BATCH=${4:-8}
-LR_BASE=~/.cache/huggingface/hub/models--lerobot--smolvla_base/snapshots/5e8d12a6e2975b0e5e5fce7c8caf47c371d257b6
+# 기본 모델: 받아 둔 smolvla_base(새 PC: HF_HUB_OFFLINE=0 $(dirname $LEROBOT_PY)/hf download lerobot/smolvla_base)
+LR_BASE=${SMOLVLA_BASE:-$(ls -d "${HF_HOME:-$HOME/.cache/huggingface}"/hub/models--lerobot--smolvla_base/snapshots/* 2>/dev/null | head -1)}
+[ -n "$LR_BASE" ] || { echo "smolvla_base가 없습니다"; exit 1; }
+LEROBOT_BIN=$(dirname "${LEROBOT_PY:-$HOME/waffle_mpx/.venv-lerobot/bin/python}")
 export HF_HUB_OFFLINE=1
 cd "$(dirname "$OUT")"
-~/waffle_mpx/.venv-lerobot/bin/lerobot-train \
+"$LEROBOT_BIN/lerobot-train" \
   --policy.path="$LR_BASE" --dataset.repo_id=local/trash_sort_4hz --dataset.root="$DATA" --dataset.video_backend=pyav \
   --dataset.use_imagenet_stats=false --dataset.image_transforms.enable=false \
   --rename_map='{"observation.images.front":"observation.images.camera1"}' --policy.input_features=null \

@@ -135,6 +135,7 @@ NOMINAL_MM = {'can': (133, 52.5), 'bottle': (170, 52.8), 'carton': (118, 43.5)} 
 SCALE_RANGE = {'can': ((.80, 1.20), (.92, 1.08)), 'bottle': ((.80, 1.12), (.90, 1.05)), 'carton': ((.80, 1.25), (.90, .98))}
 RESULT_KO = {'correct': '맞는 수거함에 넣음', 'wrong_bin': '다른 수거함에 들어감', 'dropped': '수거함 밖으로 떨어짐',
              'place_failed': '수거함까지 못 감', 'not_target': '요청한 종류가 아니라고 판단해 그대로 둠', 'skipped': '건너뜀',
+             'slipped': '옮기다 손에서 빠져 바닥에 떨어짐',
              'pick_failed': '집기 실패', 'blocked': '길이 상자에 막힘', 'no_path': '다가갈 경로가 안 나옴',
              'too_long': '누워 있는 페트병이 수거함 깊이(19 cm)보다 길어 넣을 수 없음', 'lost': '놓친 물체가 튕겨 나가 스캔해도 못 찾음'}
 PLACE_KO = {'start': '시작 위치', 'center': '경기장 가운데', 'bin_can': '캔 수거함(태그 30) 앞', 'bin_bottle': '페트병 수거함(태그 31) 앞',
