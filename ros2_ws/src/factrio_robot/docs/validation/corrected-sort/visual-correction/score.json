@@ -1,0 +1,23 @@
+{
+  "samples": 2287,
+  "initial_carton_m": [
+    0.3600004315376282,
+    -5.035933554609073e-07,
+    0.024999922141432762
+  ],
+  "final_carton_m": [
+    0.360000878572464,
+    -1.1764960845539463e-06,
+    0.024999922141432762
+  ],
+  "initial_base_carton_xy_m": 0.359999891370831,
+  "minimum_base_carton_xy_m": 0.28687939813715596,
+  "minimum_tip_center_distance_mm": 29.474554144888245,
+  "max_carton_xy_shift_mm": 0.0008088008378664526,
+  "peak_bottom_clearance_mm": -7.82310962677002e-05,
+  "lift_gt_10mm_duration_s": 0.0,
+  "lift_observed": false,
+  "measured_closures": [],
+  "final_carton_bin_center_xy_distance_m": 1.3327027039832966,
+  "settled_in_bin_at_end": false
+}

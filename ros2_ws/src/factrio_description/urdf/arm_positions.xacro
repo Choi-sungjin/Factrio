@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- Entries are in joint1..joint4 order, in radians. The default includes Isaac. -->
+  <xacro:property name="arm_min" value="${[-pi, -2.15, -1.5, -1.7]}"/>
+  <xacro:property name="arm_max" value="${[pi, 1.5, 1.65, 1.97]}"/>
+  <xacro:property name="arm_initial" value="${[0.0, 0.0, 0.0, 0.0]}"/>
+  <xacro:unless value="$(arg use_sim)">
+    <xacro:if value="$(arg pa18_arm)">
+      <xacro:property name="arm_min" value="${[-3.1415, -2.0755, -2.0417, -1.8239]}"/>
+      <xacro:property name="arm_max" value="${[3.14, 1.8545, 1.5708, 2.1813]}"/>
+      <xacro:property name="arm_initial" value="${[-0.002014, -2.054, 1.502186, 0.128309]}"/>
+      <xacro:property name="pa18_settle_wrist" value="0.65"/>
+    </xacro:if>
+    <xacro:unless value="$(arg pa18_arm)">
+      <!-- Unlocked real hardware range on PA34/tb3jje (alimit measured: j2 [-2.0985, +1.5064], j3 [-1.5324, +1.5064]) -->
+      <xacro:property name="arm_min" value="${[-pi, -2.15, -1.7245, -1.8745]}"/>  <!-- 12-08 joint3 -10°, joint4 -10° -->
+      <xacro:property name="arm_max" value="${[pi, 1.51, 1.68, 2.1445]}"/>  <!-- 12-08 joint4 +10° -->
+    </xacro:unless>
+  </xacro:unless>
+</robot>

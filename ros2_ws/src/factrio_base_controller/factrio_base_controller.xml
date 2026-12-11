@@ -1,0 +1,7 @@
+<library path="factrio_base_controller">
+  <class name="factrio_base_controller/GyroDiffDriveController"
+         type="factrio_base_controller::GyroDiffDriveController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Diff drive: /cmd_vel -> wheel velocities; odometry = wheel translation + IMU gyro rotation</description>
+  </class>
+</library>

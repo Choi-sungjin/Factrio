@@ -1,0 +1,22 @@
+<!-- Floor-trash search node (PC side, next to Nav2). Needs /map (navigation.launch.xml), /rgbd/frame
+     (robot bringup) and TF map -> camera_color_optical_frame. The mission node calls its services. -->
+<launch>
+  <arg name="params" default="$(find-pkg-share factrio_perception)/config/trash_search.yaml"/>
+  <!-- registry record per mission run (<run_id>.json); run from the repo root -->
+  <arg name="save_dir" default="$(env PWD)/logs/search_runs"/>
+  <!-- restart without losing the search: resume_file:=logs/search_runs/<run_id>.json -->
+  <arg name="resume_file" default=""/>
+  <!-- viewpoint_planner_node for the mission's exploration loop (explore_enabled); false = fixed scans only -->
+  <arg name="viewpoint_planner" default="true"/>
+  <arg name="use_sim_time" default="false"/>   <!-- true with Isaac (/clock) -->
+  <node pkg="factrio_perception" exec="trash_search_node" name="trash_search_node" output="screen">
+    <param from="$(var params)"/>
+    <param name="save_dir" value="$(var save_dir)"/>
+    <param name="resume_file" value="$(var resume_file)"/>
+    <param name="use_sim_time" value="$(var use_sim_time)"/>
+  </node>
+  <include file="$(find-pkg-share factrio_mission)/launch/viewpoint_planner.launch.xml"
+           if="$(var viewpoint_planner)">
+    <arg name="use_sim_time" value="$(var use_sim_time)"/>
+  </include>
+</launch>

@@ -1,0 +1,7 @@
+[package]
+name = "nav_stack_viz"
+version = "0.1.0"
+edition = "2021"
+description = "pa18 주행 스택(자기 몸 필터 → SLAM → Nav2 → twist_mux → collision_monitor) 흐름을 단계별로 보여 주는 터미널 도구"
+
+[dependencies]

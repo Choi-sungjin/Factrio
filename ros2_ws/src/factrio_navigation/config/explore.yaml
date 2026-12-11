@@ -1,0 +1,20 @@
+# explore_lite(m-explore-ros2): 글로벌 코스트맵의 프런티어로 NavigateToPose 목표를 낸다.
+explore_node:
+  ros__parameters:
+    robot_base_frame: base_footprint
+    return_to_init: false
+    # 팽창 없는 SLAM 지도에서 프런티어를 찾는다. 글로벌 코스트맵은 좁은 경기장에서 팽창(0.30 m)이 빈 칸을 거의 덮어
+    # explore_lite의 프런티어 탐색(비용이 줄거나 같은 칸으로만 퍼짐)이 모르는 칸 가장자리까지 못 간다(트윈에서 확인).
+    # 목표까지 갈 수 있는지는 Nav2가 코스트맵으로 판단한다.
+    costmap_topic: /map
+    costmap_updates_topic: /map_updates
+    visualize: true
+    planner_frequency: 0.5
+    progress_timeout: 25.0
+    potential_scale: 3.0
+    orientation_scale: 0.0
+    gain_scale: 1.0
+    transform_tolerance: 0.5
+    min_frontier_size: 0.20
+    goal_clearance: 0.25         # factrio 패치: 목표를 벽에서 이만큼 떨어진 빈 칸으로(footprint 반폭 0.155 + 여유)
+    goal_search: 0.8

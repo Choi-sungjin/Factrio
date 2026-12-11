@@ -1,0 +1,80 @@
+{
+  "date": "2026-12-02",
+  "teacher": "gpt-6.2-sol (medium)",
+  "student": "Qwen/Qwen2.5-1.5B-Instruct + LoRA r16",
+  "cost_usd": {
+    "brain": 13.02,
+    "planner": 4.59,
+    "total": 17.61,
+    "cap": 29.51
+  },
+  "brain_test300": {
+    "teacher": 0.927,
+    "v1_fast": 0.923,
+    "v1_think": 0.877,
+    "v2_fast": 0.917,
+    "v2_think": 0.85,
+    "rule": 0.62,
+    "latency_median_s": {
+      "teacher": 2.81,
+      "v1_fast": 0.54,
+      "v1_think": 1.73,
+      "v2_fast": 0.51,
+      "v2_think": 1.65
+    }
+  },
+  "brain_data": {
+    "commands": 1399,
+    "categories": 25,
+    "teacher_episodes": 1868,
+    "teacher_ok": 1766,
+    "teacher_turns": 4956,
+    "onpolicy_turns": 1305
+  },
+  "planner_arena_eval300": {
+    "new": {
+      "correct": 0.756,
+      "wrong_bin": 0.0,
+      "look_again_per_ep": 0.33
+    },
+    "op1": {
+      "correct": 0.667,
+      "wrong_bin": 0.053,
+      "look_again_per_ep": 1.95,
+      "episodes": 95
+    },
+    "rule": {
+      "correct": 0.787,
+      "wrong_bin": 0.018,
+      "look_again_per_ep": 0.84
+    },
+    "teacher_train_seeds": {
+      "correct": 0.79,
+      "wrong_bin": 0.0,
+      "look_again_per_ep": 0.13
+    }
+  },
+  "isaac": {
+    "dyn_collision": {
+      "advanced_m": 0.428,
+      "center_to_box_face_m": 0.087,
+      "box_moved_m": 0.0
+    },
+    "dyn_detour": [
+      {
+        "seed": 11,
+        "replans": 1,
+        "min_center_to_box_m": 0.272
+      },
+      {
+        "seed": 23,
+        "replans": 1,
+        "min_center_to_box_m": 0.221
+      }
+    ],
+    "dyn_forced_mission": "3/3",
+    "size_min": "3/3",
+    "size_max": "3/3",
+    "lying_all": "can,carton ok; bottle too_long"
+  }
+}

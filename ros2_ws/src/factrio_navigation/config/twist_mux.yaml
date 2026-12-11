@@ -1,0 +1,18 @@
+# 바퀴 명령 하나로 모으기. 출력 /cmd_vel_mux → collision_monitor → /cmd_vel(diff_drive_controller, TwistStamped)
+# 우선순위: 텔레옵 100 > 미션 보정 50 > Nav2 10. timeout 안에 새 명령이 없으면 그 입력은 빠진다.
+twist_mux:
+  ros__parameters:
+    use_stamped: true
+    topics:
+      navigation:
+        topic: cmd_vel_nav_smoothed
+        timeout: 0.5
+        priority: 10
+      mission:
+        topic: cmd_vel_mission
+        timeout: 0.5
+        priority: 50
+      teleop:
+        topic: cmd_vel_teleop
+        timeout: 0.5
+        priority: 100

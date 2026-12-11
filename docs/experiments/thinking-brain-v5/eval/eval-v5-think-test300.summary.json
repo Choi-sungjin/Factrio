@@ -1,0 +1,140 @@
+{
+  "agent": "qwen",
+  "split": "test",
+  "episodes": 300,
+  "success": 0.9033333333333333,
+  "by_category": {
+    "ambiguous": {
+      "ok": 5,
+      "n": 9,
+      "rate": 0.556
+    },
+    "bins_q": {
+      "ok": 7,
+      "n": 7,
+      "rate": 1.0
+    },
+    "chitchat": {
+      "ok": 14,
+      "n": 14,
+      "rate": 1.0
+    },
+    "conditional": {
+      "ok": 17,
+      "n": 20,
+      "rate": 0.85
+    },
+    "find": {
+      "ok": 4,
+      "n": 4,
+      "rate": 1.0
+    },
+    "goto": {
+      "ok": 20,
+      "n": 20,
+      "rate": 1.0
+    },
+    "inventory": {
+      "ok": 7,
+      "n": 7,
+      "rate": 1.0
+    },
+    "look_around": {
+      "ok": 13,
+      "n": 13,
+      "rate": 1.0
+    },
+    "patrol": {
+      "ok": 2,
+      "n": 2,
+      "rate": 1.0
+    },
+    "pick": {
+      "ok": 5,
+      "n": 5,
+      "rate": 1.0
+    },
+    "place_auto": {
+      "ok": 12,
+      "n": 12,
+      "rate": 1.0
+    },
+    "place_bin": {
+      "ok": 20,
+      "n": 20,
+      "rate": 1.0
+    },
+    "pose_q": {
+      "ok": 11,
+      "n": 11,
+      "rate": 1.0
+    },
+    "put_down": {
+      "ok": 8,
+      "n": 9,
+      "rate": 0.889
+    },
+    "refuse": {
+      "ok": 9,
+      "n": 10,
+      "rate": 0.9
+    },
+    "reset": {
+      "ok": 12,
+      "n": 13,
+      "rate": 0.923
+    },
+    "sequence": {
+      "ok": 26,
+      "n": 30,
+      "rate": 0.867
+    },
+    "size_q": {
+      "ok": 8,
+      "n": 10,
+      "rate": 0.8
+    },
+    "sort_all": {
+      "ok": 3,
+      "n": 4,
+      "rate": 0.75
+    },
+    "sort_by_size": {
+      "ok": 11,
+      "n": 20,
+      "rate": 0.55
+    },
+    "sort_kinds": {
+      "ok": 18,
+      "n": 19,
+      "rate": 0.947
+    },
+    "sort_pose": {
+      "ok": 9,
+      "n": 10,
+      "rate": 0.9
+    },
+    "status": {
+      "ok": 12,
+      "n": 12,
+      "rate": 1.0
+    },
+    "stop_idle": {
+      "ok": 12,
+      "n": 13,
+      "rate": 0.923
+    },
+    "where": {
+      "ok": 6,
+      "n": 6,
+      "rate": 1.0
+    }
+  },
+  "turns": 777,
+  "mean_turns": 2.59,
+  "latency_median_s": 2.13,
+  "cost_session": 0.0,
+  "ledger_total": null,
+  "wall_s": 1759.0,
+  "budget_stop": false
+}

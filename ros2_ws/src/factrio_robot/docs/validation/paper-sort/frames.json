@@ -1,0 +1,12 @@
+[
+  {
+    "mcp_rgb_stamp_ns": 1795797426252264082,
+    "passive_ros_pair_stamp_ns": 1795797425996657287,
+    "offset_ms": -255.606795
+  },
+  {
+    "mcp_rgb_stamp_ns": 1795797485673524897,
+    "passive_ros_pair_stamp_ns": 1795797485673524897,
+    "offset_ms": 0.0
+  }
+]

@@ -1,0 +1,38 @@
+# pa18(라즈베리 파이 4, Ubuntu 26.04 arm64 + ROS 2 lyrical)과 같은 arm64 루트 파일 시스템.
+# PC에서 QEMU로 만들어 크로스 빌드의 sysroot로 쓰고, 크로스 빌드 결과를 에뮬레이션으로 띄워 보는 데도 쓴다.
+#   docker build --platform linux/arm64 -f Dockerfile.sysroot -t factrio/pa18-sysroot ../../ros2_ws/src
+FROM --platform=linux/arm64 ubuntu:26.04
+ARG ROS_DISTRO=lyrical
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg \
+ && . /etc/os-release \
+ && echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu ${VERSION_CODENAME} main" \
+      > /etc/apt/sources.list.d/ros2.list \
+ && apt-get update && apt-get install -y --no-install-recommends \
+      g++ cmake make python3-colcon-common-extensions \
+      ros-${ROS_DISTRO}-ament-cmake ros-${ROS_DISTRO}-rclcpp \
+      ros-${ROS_DISTRO}-std-msgs ros-${ROS_DISTRO}-sensor-msgs ros-${ROS_DISTRO}-nav-msgs \
+      ros-${ROS_DISTRO}-geometry-msgs ros-${ROS_DISTRO}-trajectory-msgs ros-${ROS_DISTRO}-action-msgs \
+      ros-${ROS_DISTRO}-tf2 ros-${ROS_DISTRO}-tf2-ros \
+      ros-${ROS_DISTRO}-rosidl-default-generators ros-${ROS_DISTRO}-rosidl-default-runtime \
+      ros-${ROS_DISTRO}-rmw-cyclonedds-cpp \
+      libopencv-dev libsqlite3-dev nlohmann-json3-dev \
+ && rm -rf /var/lib/apt/lists/*
+# factrio_interfaces는 pa18과 같은 경로에 둔다(월요일에 pa18 실물 install로 바꿔 끼운다)
+COPY factrio_interfaces /home/pa18/Factrio/ros2_ws/src/factrio_interfaces
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && cd /home/pa18/Factrio/ros2_ws \
+ && colcon build --packages-select factrio_interfaces --event-handlers console_direct- \
+ && rm -rf build log
+# 주행 스택(factrio_navigation·explore_lite·미션 노드 nav2 백엔드) 크로스 빌드용 개발 파일.
+# pa18 실행에는 월요일에 apt로 navigation2·nav2_bringup·slam_toolbox·laser_filters·twist_mux를 깐다.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ros-${ROS_DISTRO}-nav2-msgs ros-${ROS_DISTRO}-nav2-costmap-2d ros-${ROS_DISTRO}-slam-toolbox \
+      ros-${ROS_DISTRO}-map-msgs ros-${ROS_DISTRO}-visualization-msgs ros-${ROS_DISTRO}-rcl-interfaces \
+      ros-${ROS_DISTRO}-rclcpp-action \
+ && rm -rf /var/lib/apt/lists/*
+# 실물 기본 런치(factrio_bringup)의 자이로 바퀴 제어기(factrio_base_controller) 크로스 빌드용 ros2_control 개발 파일
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ros-${ROS_DISTRO}-controller-interface ros-${ROS_DISTRO}-hardware-interface \
+      ros-${ROS_DISTRO}-realtime-tools ros-${ROS_DISTRO}-tf2-msgs ros-${ROS_DISTRO}-rclcpp-lifecycle \
+ && rm -rf /var/lib/apt/lists/*

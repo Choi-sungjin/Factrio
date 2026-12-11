@@ -4,6 +4,10 @@ project(factrio_navigation)
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
+# 컴파일하는 기계 기준(HOST): pa18에서 직접 빌드할 때만 GCC 메모리 절약(PC 크로스 빌드에는 안 붙는다)
+if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "aarch64|arm" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  add_compile_options(--param=ggc-min-expand=10 --param=ggc-min-heapsize=65536)
+endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
@@ -112,7 +116,66 @@ endif()
 
 install(PROGRAMS scripts/save_map.sh DESTINATION lib/${PROJECT_NAME})
 
-install(DIRECTORY config maps launch
+# 주행 스택(자기 몸 필터 → slam_toolbox → explore_lite → Nav2 → twist_mux → collision_monitor, launch/bringup.launch.py)
+# 노드·검사는 Nav2·slam_toolbox·explore_lite_msgs가 있을 때만 빌드한다(없으면 위 기본 노드만)
+find_package(slam_toolbox QUIET)
+find_package(explore_lite_msgs QUIET)
+if(nav2_msgs_FOUND AND slam_toolbox_FOUND AND explore_lite_msgs_FOUND)
+  find_package(std_msgs REQUIRED)
+  find_package(trajectory_msgs REQUIRED)
+  find_package(rcl_interfaces REQUIRED)
+  find_package(action_msgs REQUIRED)
+  find_package(tf2 REQUIRED)
+  find_package(tf2_ros REQUIRED)
+  # 주행 스택 검사 공통 라이브러리(footprint·스캔·코스트맵·Nav2 목표·결과 기록)
+  add_library(factrio_nav_check SHARED src/nav_check.cpp)
+  target_include_directories(factrio_nav_check PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
+  target_link_libraries(factrio_nav_check PUBLIC
+    rclcpp::rclcpp rclcpp_action::rclcpp_action tf2::tf2 tf2_ros::tf2_ros
+    ${geometry_msgs_TARGETS} ${nav_msgs_TARGETS} ${sensor_msgs_TARGETS} ${std_msgs_TARGETS}
+    ${trajectory_msgs_TARGETS} ${nav2_msgs_TARGETS})
+
+  add_executable(explore_supervisor_node src/explore_supervisor_node.cpp)
+  target_link_libraries(explore_supervisor_node factrio_nav_check
+    tf2::tf2 tf2_ros::tf2_ros ${rcl_interfaces_TARGETS} ${action_msgs_TARGETS} ${slam_toolbox_TARGETS} ${explore_lite_msgs_TARGETS})
+
+  set(CHECKS check_self_filter check_goals check_obstacle check_mux check_edge check_pick)
+  foreach(c ${CHECKS})
+    add_executable(${c} src/checks/${c}.cpp)
+    target_link_libraries(${c} factrio_nav_check)
+  endforeach()
+
+  install(TARGETS factrio_nav_check EXPORT export_${PROJECT_NAME}
+    ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
+  install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
+  install(TARGETS explore_supervisor_node ${CHECKS} DESTINATION lib/${PROJECT_NAME})
+  install(PROGRAMS scripts/explore_then_localize.sh scripts/nav_auto.sh DESTINATION lib/${PROJECT_NAME})
+  ament_export_include_directories(include/${PROJECT_NAME})
+  ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
+  ament_export_dependencies(rclcpp rclcpp_action tf2 tf2_ros geometry_msgs nav_msgs sensor_msgs std_msgs trajectory_msgs nav2_msgs)
+
+  if(BUILD_TESTING)
+    find_package(ament_cmake_cpplint REQUIRED)
+    set(_cpplint_filters "-legal/copyright,-build/include_order,-whitespace/braces")
+    string(APPEND _cpplint_filters ",-readability/braces,-whitespace/newline,-build/c++17")
+    ament_cpplint(TESTNAME cpplint_nav
+      src/nav_check.cpp src/explore_supervisor_node.cpp include/factrio_navigation/nav_check.hpp src/checks/
+      MAX_LINE_LENGTH 130 FILTERS "${_cpplint_filters}")
+  endif()
+else()
+  message(STATUS "factrio_navigation: Nav2·slam_toolbox·explore_lite_msgs가 없어 주행 스택 노드·검사는 빼고 빌드")
+endif()
+
+if(BUILD_TESTING)
+  find_package(ament_lint_auto REQUIRED)
+  # 기존 노드(approach_controller·motor_accel_tuner·진단 노드)는 이번 작업 범위가 아니라 cpplint·uncrustify에서 뺀다
+  set(AMENT_LINT_AUTO_EXCLUDE ament_cmake_cpplint ament_cmake_uncrustify ament_cmake_copyright)
+  ament_lint_auto_find_test_dependencies()
+endif()
+
+install(DIRECTORY config maps launch behavior_trees
   DESTINATION share/${PROJECT_NAME}
 )
 

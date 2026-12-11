@@ -1,0 +1,130 @@
+{
+  "agent": "qwen",
+  "split": "test",
+  "episodes": 300,
+  "success": 0.89,
+  "by_category": {
+    "ambiguous": {
+      "ok": 4,
+      "n": 7,
+      "rate": 0.571
+    },
+    "bins_q": {
+      "ok": 9,
+      "n": 10,
+      "rate": 0.9
+    },
+    "chitchat": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "conditional": {
+      "ok": 22,
+      "n": 28,
+      "rate": 0.786
+    },
+    "find": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "goto": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "inventory": {
+      "ok": 16,
+      "n": 20,
+      "rate": 0.8
+    },
+    "look_around": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "patrol": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "pick": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "place_auto": {
+      "ok": 8,
+      "n": 10,
+      "rate": 0.8
+    },
+    "place_bin": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "put_down": {
+      "ok": 8,
+      "n": 8,
+      "rate": 1.0
+    },
+    "refuse": {
+      "ok": 7,
+      "n": 9,
+      "rate": 0.778
+    },
+    "reset": {
+      "ok": 8,
+      "n": 9,
+      "rate": 0.889
+    },
+    "sequence": {
+      "ok": 44,
+      "n": 49,
+      "rate": 0.898
+    },
+    "size_q": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "sort_all": {
+      "ok": 8,
+      "n": 10,
+      "rate": 0.8
+    },
+    "sort_by_size": {
+      "ok": 14,
+      "n": 20,
+      "rate": 0.7
+    },
+    "sort_kinds": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "status": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    },
+    "stop_idle": {
+      "ok": 9,
+      "n": 10,
+      "rate": 0.9
+    },
+    "where": {
+      "ok": 10,
+      "n": 10,
+      "rate": 1.0
+    }
+  },
+  "turns": 888,
+  "mean_turns": 2.96,
+  "latency_median_s": 1.93,
+  "cost_session": 0.0,
+  "ledger_total": null,
+  "wall_s": 1838.8,
+  "budget_stop": false
+}

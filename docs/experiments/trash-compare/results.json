@@ -1,0 +1,174 @@
+[
+  {
+    "condition": "교사 (정답 좌표 IK, 고정 궤적 기준)",
+    "runs": [
+      "/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-teacher"
+    ],
+    "episodes": 9,
+    "items": 27,
+    "item_success": 17,
+    "item_success_rate": 0.6296296296296297,
+    "episode_all_success": 2,
+    "per_kind": {
+      "can": "2/9",
+      "bottle": "8/9",
+      "carton": "7/9"
+    },
+    "failure_stages": {
+      "success": 17,
+      "place_fail": 3,
+      "dropped": 7
+    },
+    "mean_episode_sim_s": 211.22222222213907,
+    "mean_episode_infer_wall_s": 0.0,
+    "mean_episode_real_equiv_s": 211.22222222213907,
+    "mean_pick_sim_s": 9.999999999996668,
+    "mean_place_sim_s": 5.749999999997063,
+    "mean_pick_infer_s": 0.0,
+    "mean_place_infer_s": 0.0,
+    "api_calls": 0,
+    "api_cost_usd": 0.0,
+    "api_cost_per_item_success_usd": null,
+    "api_mean_latency_s": null,
+    "short": "teacher",
+    "folder": "eval-teacher"
+  },
+  {
+    "condition": "GPT-6.2 Astra (추론 low)",
+    "runs": [
+      "/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-gpt-astra-low"
+    ],
+    "episodes": 9,
+    "items": 27,
+    "item_success": 19,
+    "item_success_rate": 0.7037037037037037,
+    "episode_all_success": 4,
+    "per_kind": {
+      "can": "7/9",
+      "bottle": "8/9",
+      "carton": "4/9"
+    },
+    "failure_stages": {
+      "success": 19,
+      "dropped": 6,
+      "pick_fail": 1,
+      "place_fail": 1
+    },
+    "mean_episode_sim_s": 189.46111111104776,
+    "mean_episode_infer_wall_s": 283.1246263607835,
+    "mean_episode_real_equiv_s": 472.58573747183135,
+    "mean_pick_sim_s": 7.055555555552998,
+    "mean_place_sim_s": 2.8333333333323827,
+    "mean_pick_infer_s": 68.95618044655714,
+    "mean_place_infer_s": 25.41869500703736,
+    "api_calls": 534,
+    "api_cost_usd": 6.497376,
+    "api_cost_per_item_success_usd": 0.34196715789473686,
+    "api_mean_latency_s": 4.7064152093239615,
+    "short": "astra-low",
+    "folder": "eval-gpt-astra-low"
+  },
+  {
+    "condition": "GPT-6.2 Sol ultrafast (추론 low)",
+    "runs": [
+      "/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-gpt-sol-ultrafast"
+    ],
+    "episodes": 9,
+    "items": 27,
+    "item_success": 17,
+    "item_success_rate": 0.6296296296296297,
+    "episode_all_success": 2,
+    "per_kind": {
+      "can": "4/9",
+      "bottle": "8/9",
+      "carton": "5/9"
+    },
+    "failure_stages": {
+      "success": 17,
+      "pick_fail": 5,
+      "place_fail": 2,
+      "dropped": 3
+    },
+    "mean_episode_sim_s": 193.63888888882173,
+    "mean_episode_infer_wall_s": 179.80119371199828,
+    "mean_episode_real_equiv_s": 373.44008260082,
+    "mean_pick_sim_s": 7.814814814812174,
+    "mean_place_sim_s": 2.6111111111104415,
+    "mean_pick_infer_s": 46.72412414044353,
+    "mean_place_infer_s": 13.209607096889226,
+    "api_calls": 563,
+    "api_cost_usd": 5.316906,
+    "api_cost_per_item_success_usd": 0.31275917647058826,
+    "api_mean_latency_s": 2.793606105884493,
+    "short": "sol-ultrafast",
+    "folder": "eval-gpt-sol-ultrafast"
+  },
+  {
+    "condition": "SmolVLA (시연 240개로 미세조정, 4스텝마다 추론)",
+    "runs": [
+      "/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-smolvla"
+    ],
+    "episodes": 9,
+    "items": 27,
+    "item_success": 3,
+    "item_success_rate": 0.1111111111111111,
+    "episode_all_success": 0,
+    "per_kind": {
+      "can": "1/9",
+      "bottle": "1/9",
+      "carton": "1/9"
+    },
+    "failure_stages": {
+      "pick_fail": 21,
+      "dropped": 3,
+      "success": 3
+    },
+    "mean_episode_sim_s": 225.7777777776814,
+    "mean_episode_infer_wall_s": 12.806247452223033,
+    "mean_episode_real_equiv_s": 238.58402522990446,
+    "mean_pick_sim_s": 11.499999999996172,
+    "mean_place_sim_s": 8.99999999999604,
+    "mean_pick_infer_s": 2.364203273482417,
+    "mean_place_infer_s": 1.9045458772585941,
+    "api_calls": 0,
+    "api_cost_usd": 0.0,
+    "api_cost_per_item_success_usd": null,
+    "api_mean_latency_s": null,
+    "short": "smolvla",
+    "folder": "eval-smolvla"
+  },
+  {
+    "condition": "SmolVLA (같은 모델, 매 스텝 재추론)",
+    "runs": [
+      "/home/pa12/waffle_mpx/learning_runs/trash-compare/eval-smolvla-n1"
+    ],
+    "episodes": 9,
+    "items": 27,
+    "item_success": 4,
+    "item_success_rate": 0.14814814814814814,
+    "episode_all_success": 0,
+    "per_kind": {
+      "can": "2/9",
+      "bottle": "2/9",
+      "carton": "0/9"
+    },
+    "failure_stages": {
+      "pick_fail": 17,
+      "dropped": 6,
+      "success": 4
+    },
+    "mean_episode_sim_s": 225.44999999990392,
+    "mean_episode_infer_wall_s": 27.715872656648976,
+    "mean_episode_real_equiv_s": 253.1658726565529,
+    "mean_pick_sim_s": 11.499999999996172,
+    "mean_place_sim_s": 8.999999999996062,
+    "mean_pick_infer_s": 5.218296998069827,
+    "mean_place_infer_s": 4.020327220813164,
+    "api_calls": 0,
+    "api_cost_usd": 0.0,
+    "api_cost_per_item_success_usd": null,
+    "api_mean_latency_s": null,
+    "short": "smolvla-n1",
+    "folder": "eval-smolvla-n1"
+  }
+]

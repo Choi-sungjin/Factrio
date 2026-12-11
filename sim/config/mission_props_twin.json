@@ -1,0 +1,169 @@
+{
+  "description": "트윈 미션 시험용: mission_props.json과 같고 쓰레기 셋만 트인 바닥(벽·칸막이·수거함에서 0.35 m 넘게)에 둔다. seed 없이 쓴다(sim/pa18_twin/twin.sh up --props-config ...)",
+  "robot_start_mm_deg": [
+    1370.0,
+    462.0,
+    90.0
+  ],
+  "robot_start_zone_mm_deg": {
+    "area_mm": {
+      "x": [
+        1030.0,
+        1810.0
+      ],
+      "y": [
+        25.0,
+        660.0
+      ]
+    },
+    "footprint_m": [
+      [
+        -0.205,
+        -0.16
+      ],
+      [
+        0.125,
+        0.16
+      ]
+    ],
+    "yaw_range_deg": [
+      60.0,
+      180.0
+    ],
+    "note": "Whole green start area of project3_closed_layout.png (sim x 1030..1810, y 25..660 mm). --seed samples base_footprint pose + yaw until the whole footprint rectangle lies inside the area"
+  },
+  "bins": [
+    {
+      "name": "BinCan",
+      "bin_type": "can",
+      "tag_id": 30,
+      "xy_mm": [
+        1419.0,
+        2083.0
+      ],
+      "yaw_deg": -90.0,
+      "note": "North wall east White PLA bin (246x196x160 mm, front lip -Y South), inner tag 30"
+    },
+    {
+      "name": "BinPet",
+      "bin_type": "pet",
+      "tag_id": 31,
+      "xy_mm": [
+        933.0,
+        2083.0
+      ],
+      "yaw_deg": -90.0,
+      "note": "North wall middle White PLA bin (front lip -Y South), inner tag 31"
+    },
+    {
+      "name": "BinPaper",
+      "bin_type": "paper",
+      "tag_id": 32,
+      "xy_mm": [
+        445.0,
+        2083.0
+      ],
+      "yaw_deg": -90.0,
+      "note": "North wall west White PLA bin (front lip -Y South), inner tag 32"
+    }
+  ],
+  "floor_drop_zones_mm": [
+    {
+      "name": "ZoneSouthWest",
+      "x_range": [
+        200.0,
+        850.0
+      ],
+      "y_range": [
+        200.0,
+        550.0
+      ]
+    },
+    {
+      "name": "ZoneMid",
+      "x_range": [
+        650.0,
+        1650.0
+      ],
+      "y_range": [
+        850.0,
+        1200.0
+      ]
+    },
+    {
+      "name": "ZoneWestMid",
+      "x_range": [
+        200.0,
+        550.0
+      ],
+      "y_range": [
+        900.0,
+        1150.0
+      ]
+    },
+    {
+      "name": "ZoneNorth",
+      "x_range": [
+        200.0,
+        1250.0
+      ],
+      "y_range": [
+        1300.0,
+        1550.0
+      ]
+    }
+  ],
+  "default_items": [
+    {
+      "name": "Item1",
+      "asset": "can_slim",
+      "xy_mm": [
+        1000.0,
+        1000.0
+      ],
+      "yaw_deg": 30.0,
+      "fallen_z_m": 0.02625,
+      "radius_m": 0.02625
+    },
+    {
+      "name": "Item2",
+      "asset": "pet_bottle",
+      "xy_mm": [
+        650.0,
+        1150.0
+      ],
+      "yaw_deg": -60.0,
+      "fallen_z_m": 0.0264,
+      "radius_m": 0.0264
+    },
+    {
+      "name": "Item3",
+      "asset": "paper_pack",
+      "xy_mm": [
+        600.0,
+        1650.0
+      ],
+      "yaw_deg": 100.0,
+      "fallen_z_m": 0.0185,
+      "radius_m": 0.031
+    }
+  ],
+  "obstacles": {
+    "bypass": {
+      "xy_mm": [
+        931.0,
+        950.0
+      ],
+      "yaw_deg": 270.0,
+      "note": "Center S-corridor dynamic cardboard box (205x205x70 mm upright, +X Bambu Lab ref face toward -Y South) with bypass clearance"
+    },
+    "blocking": {
+      "xy_mm": [
+        931.0,
+        1520.0
+      ],
+      "yaw_deg": 270.0,
+      "note": "Blocks corridor toward North bins (205x205x70 mm upright) for stop / unblock / resume test"
+    }
+  }
+}

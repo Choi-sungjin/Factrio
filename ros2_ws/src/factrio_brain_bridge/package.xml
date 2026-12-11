@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>factrio_brain_bridge</name>
+  <version>0.1.0</version>
+  <description>PC 로컬 두뇌 서버(Qwen2.5-1.5B 두뇌 v5)와 분리수거 미션 노드를 잇는 다리 노드</description>
+  <maintainer email="factrio@example.com">factrio</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>std_msgs</depend>
+  <depend>factrio_interfaces</depend>
+  <depend>nlohmann-json-dev</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

@@ -2,8 +2,8 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>factrio_navigation</name>
-  <version>0.1.0</version>
-  <description>SLAM (Cartographer) and Nav2 parameters, maps and launch files</description>
+  <version>0.2.0</version>
+  <description>SLAM(Cartographer 지도 + AMCL, 또는 slam_toolbox 자동 탐사)·Nav2 설정·지도·런치, pa18 주행 스택(자기 몸 필터, twist_mux, collision_monitor, explore_lite 감독, 검사 라이브러리 factrio_nav_check)</description>
   <maintainer email="jje5976@gmail.com">jje</maintainer>
   <license>Apache-2.0</license>
 
@@ -34,6 +34,29 @@
   <exec_depend>nav2_bringup</exec_depend>
   <exec_depend>nav2_map_server</exec_depend>
   <exec_depend>rviz2</exec_depend>
+
+  <!-- 주행 스택(launch/bringup.launch.py). CMake는 이것들이 없으면 기본 노드만 빌드한다 -->
+  <depend>trajectory_msgs</depend>
+  <depend>tf2</depend>
+  <depend>slam_toolbox</depend>
+  <depend>explore_lite_msgs</depend>
+  <exec_depend>laser_filters</exec_depend>
+  <exec_depend>twist_mux</exec_depend>
+  <exec_depend>nav2_controller</exec_depend>
+  <exec_depend>nav2_planner</exec_depend>
+  <exec_depend>nav2_behaviors</exec_depend>
+  <exec_depend>nav2_bt_navigator</exec_depend>
+  <exec_depend>nav2_velocity_smoother</exec_depend>
+  <exec_depend>nav2_collision_monitor</exec_depend>
+  <exec_depend>nav2_lifecycle_manager</exec_depend>
+  <exec_depend>nav2_mppi_controller</exec_depend>
+  <exec_depend>nav2_smac_planner</exec_depend>
+  <exec_depend>nav2_amcl</exec_depend>
+  <exec_depend>explore_lite</exec_depend>
+
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+  <test_depend>ament_cmake_cpplint</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

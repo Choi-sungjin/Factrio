@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>factrio_perception</name>
+  <version>0.1.0</version>
+  <description>VLM target selection (GPT) and 3D localization (AprilTag + depth)</description>
+  <maintainer email="jje5976@gmail.com">jje</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>message_filters</depend>
+  <depend>cv_bridge</depend>
+  <depend>libopencv-dev</depend>
+  <depend>factrio_interfaces</depend>
+  <!-- trash_search_node (PC side; optional in CMake so the robot build of rgbd_relay is unaffected) -->
+  <depend>eigen</depend>
+  <depend>tf2_ros</depend>
+  <depend>tf2_eigen</depend>
+  <depend>nav_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>visualization_msgs</depend>
+  <depend>nlohmann-json-dev</depend>
+  <!-- trash_search.launch.xml (PC) also starts factrio_mission/viewpoint_planner_node; not declared as
+       exec_depend so the robot (rgbd_relay only, no factrio_mission) can colcon build this package -->
+
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

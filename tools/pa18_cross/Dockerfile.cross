@@ -1,0 +1,25 @@
+# PC(x86_64)에서 pa18(aarch64)용으로 컴파일하는 크로스 빌드 환경. 컴파일러는 pa18과 같은 GCC 15.
+# arm64 sysroot(Dockerfile.sysroot로 만들고 sysroot/로 풀어 둔 것, 월요일부터는 pa18에서 받은 것)를 /sysroot에 붙여 쓴다.
+#   docker build -f Dockerfile.cross -t factrio/pa18-cross:26.04 .
+FROM ubuntu:26.04
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg \
+ && . /etc/os-release \
+ && echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu ${VERSION_CODENAME} main" \
+      > /etc/apt/sources.list.d/ros2.list \
+ && apt-get update && apt-get install -y --no-install-recommends \
+      g++-15-aarch64-linux-gnu gcc-15-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+      cmake make python3 python3-catkin-pkg python3-colcon-common-extensions file rsync \
+ && rm -rf /var/lib/apt/lists/*
+# pa18과 같은 절대 경로로 sysroot를 보이게 한다(ament·OpenCV CMake 설정에 절대 경로가 박혀 있다).
+# 작업 공간은 pa18과 같은 /home/pa18/factrio_brain_ws에 붙인다(local_setup에 설치 경로가 절대 경로로 들어간다).
+RUN mkdir -p /home /usr/include \
+ && ln -s /sysroot/opt/ros /opt/ros \
+ && mkdir -p /home/pa18/factrio_brain_ws && chmod 777 /home/pa18/factrio_brain_ws \
+ && ln -s /sysroot/home/pa18/Factrio /home/pa18/Factrio \
+ && ln -s /sysroot/usr/lib/aarch64-linux-gnu /usr/lib/aarch64-linux-gnu \
+ && ln -s /sysroot/usr/include/aarch64-linux-gnu /usr/include/aarch64-linux-gnu \
+ && ln -s /sysroot/usr/include/opencv4 /usr/include/opencv4 \
+ && ln -s /sysroot/usr/include/nlohmann /usr/include/nlohmann
+COPY toolchain-aarch64.cmake /toolchain-aarch64.cmake

@@ -1,0 +1,87 @@
+# Nav2 아래 독립 안전층: twist_mux 출력(/cmd_vel_mux)을 받아 /cmd_vel(diff_drive_controller)로 낸다.
+# 근처 장애물은 자기 몸을 뺀 /scan_filtered로 본다. 스캔이 source_timeout 동안 안 오면 멈춘다.
+#  - Stop: footprint + 3 cm(미션 직진 구간 검사 여유와 같음) 중 진행 방향 쪽에 점 3개 이상 → 정지
+#  - Slowdown: 앞쪽 25 cm 더 → 속도 30%
+#  - Approach: 지금 속도로 1.0 s 안에 부딪힐 것 같으면 그 전에 멈추도록 감속
+collision_monitor:
+  ros__parameters:
+    enabled: true
+    base_frame_id: "base_footprint"
+    odom_frame_id: "odom"
+    cmd_vel_in_topic: "cmd_vel_mux"
+    cmd_vel_out_topic: "cmd_vel"
+    state_topic: "collision_monitor_state"
+    transform_tolerance: 0.2
+    source_timeout: 0.5
+    base_shift_correction: true
+    stop_pub_timeout: 2.0
+    polygons: ["Stop", "Slowdown", "Approach"]
+    # Stop은 진행 방향에 따라 바뀐다(velocity_polygon). 고정 다각형이면 뒤 모서리에 벽이 붙은 채
+    # 앞으로 빠져나가는 명령까지 막아서 구석에서 영영 못 나왔다(트윈에서 확인).
+    #  - 앞으로 빠르게(vx > 0.085, Nav2 순항): 앞판 끝에서 0.25 m 앞까지(요구 d: 0.2 m 앞에 갑자기 나타난 물체에서 정지).
+    #    0.22 m로 두었을 때 "0.2 m 앞"에 놓은 시험 상자 앞면이 라이다로 0.23~0.24 m라 경계 밖 → Slowdown만 걸렸다(트윈)
+    #  - 앞으로 느리게(0.02 < vx ≤ 0.085): footprint + 3 cm의 앞쪽 절반(x ≥ −0.05). 미션 노드 정밀 주행은 max_linear 0.08이라
+    #    늘 여기에 든다(벽·물체 옆으로 곧게 들어가는 동작을 막지 않게)
+    #  - 뒤로(vx < −0.02): 뒤쪽 절반(x ≤ 0.05)
+    #  - 제자리 회전·정지(|vx| ≤ 0.02): footprint + 2 cm 전체(회전은 모서리를 쓸고 지나간다). + 3 cm면 뒤 모서리
+    #    반경이 0.30 m라, 벽 두 개에서 0.32 m인 집기 사전 자세에서 도착 오차 몇 cm만으로 회전이 막혀 42° 틀어진 채
+    #    곧게 들어가다 구석에 끼었다(트윈).
+    #  자기 몸 필터 차체 상자는 footprint 그대로라, 정지 영역마다 footprint 바깥 띠(2 cm·3 cm)에 든 점만 남는다.
+    Stop:
+      type: "velocity_polygon"
+      action_type: "stop"
+      min_points: 3
+      visualize: true
+      polygon_pub_topic: "collision_monitor/stop_polygon"
+      enabled: true
+      holonomic: false
+      velocity_polygons: ["rotation", "forward_slow", "forward_fast", "backward"]
+      rotation:
+        points: "[[0.20, 0.115], [0.20, -0.115], [0.095, -0.175], [-0.225, -0.175], [-0.225, 0.175], [0.095, 0.175]]"
+        linear_min: -0.02
+        linear_max: 0.02
+        theta_min: -10.0
+        theta_max: 10.0
+      forward_slow:
+        points: "[[0.21, 0.125], [0.21, -0.125], [0.105, -0.185], [-0.05, -0.185], [-0.05, 0.185], [0.105, 0.185]]"
+        linear_min: 0.02
+        linear_max: 0.085
+        theta_min: -10.0
+        theta_max: 10.0
+      forward_fast:
+        points: "[[0.43, 0.185], [0.43, -0.185], [-0.05, -0.185], [-0.05, 0.185]]"
+        linear_min: 0.085
+        linear_max: 10.0
+        theta_min: -10.0
+        theta_max: 10.0
+      backward:
+        points: "[[0.05, 0.185], [0.05, -0.185], [-0.235, -0.185], [-0.235, 0.185]]"
+        linear_min: -10.0
+        linear_max: -0.02
+        theta_min: -10.0
+        theta_max: 10.0
+    Slowdown:
+      type: "polygon"
+      action_type: "slowdown"
+      points: "[[0.46, 0.20], [0.46, -0.20], [0.105, -0.20], [0.105, 0.20]]"
+      slowdown_ratio: 0.3
+      min_points: 3
+      visualize: true
+      polygon_pub_topic: "collision_monitor/slowdown_polygon"
+      enabled: true
+    Approach:
+      type: "polygon"
+      action_type: "approach"
+      footprint_topic: "local_costmap/published_footprint"
+      time_before_collision: 1.0
+      simulation_time_step: 0.1
+      min_points: 3
+      visualize: false
+      enabled: true
+    observation_sources: ["scan"]
+    scan:
+      type: "scan"
+      topic: "/scan_filtered"
+      min_height: 0.0
+      max_height: 2.0
+      enabled: true

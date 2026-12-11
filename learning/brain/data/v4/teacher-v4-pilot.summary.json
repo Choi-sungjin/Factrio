@@ -1,0 +1,100 @@
+{
+  "agent": "gpt",
+  "split": "train",
+  "episodes": 40,
+  "success": 0.925,
+  "by_category": {
+    "ambiguous": {
+      "ok": 1,
+      "n": 1,
+      "rate": 1.0
+    },
+    "chitchat": {
+      "ok": 1,
+      "n": 1,
+      "rate": 1.0
+    },
+    "conditional": {
+      "ok": 6,
+      "n": 6,
+      "rate": 1.0
+    },
+    "find": {
+      "ok": 3,
+      "n": 3,
+      "rate": 1.0
+    },
+    "inventory": {
+      "ok": 1,
+      "n": 2,
+      "rate": 0.5
+    },
+    "look_around": {
+      "ok": 2,
+      "n": 2,
+      "rate": 1.0
+    },
+    "patrol": {
+      "ok": 1,
+      "n": 1,
+      "rate": 1.0
+    },
+    "place_auto": {
+      "ok": 1,
+      "n": 1,
+      "rate": 1.0
+    },
+    "place_bin": {
+      "ok": 3,
+      "n": 3,
+      "rate": 1.0
+    },
+    "put_down": {
+      "ok": 2,
+      "n": 2,
+      "rate": 1.0
+    },
+    "sequence": {
+      "ok": 5,
+      "n": 6,
+      "rate": 0.833
+    },
+    "size_q": {
+      "ok": 2,
+      "n": 2,
+      "rate": 1.0
+    },
+    "sort_all": {
+      "ok": 2,
+      "n": 2,
+      "rate": 1.0
+    },
+    "sort_by_size": {
+      "ok": 0,
+      "n": 1,
+      "rate": 0.0
+    },
+    "sort_kinds": {
+      "ok": 5,
+      "n": 5,
+      "rate": 1.0
+    },
+    "status": {
+      "ok": 1,
+      "n": 1,
+      "rate": 1.0
+    },
+    "where": {
+      "ok": 1,
+      "n": 1,
+      "rate": 1.0
+    }
+  },
+  "turns": 133,
+  "mean_turns": 3.33,
+  "latency_median_s": 2.88,
+  "cost_session": 0.27813409999999994,
+  "ledger_total": 28.1593241,
+  "wall_s": 68.5,
+  "budget_stop": false
+}

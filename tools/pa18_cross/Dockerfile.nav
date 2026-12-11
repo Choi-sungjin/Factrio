@@ -1,0 +1,22 @@
+# 트윈에서 Nav2·SLAM 스택을 pa18과 같은 버전(resolute, Nav2 1.5.3)으로 돌리는 x86 컨테이너.
+# factrio_navigation·explore_lite의 x86 빌드 환경도 겸한다. PC 호스트 ROS(24.04 자체 빌드)에는 Nav2가 없다.
+#   docker build -f Dockerfile.nav -t factrio/pa18-nav:26.04 .
+FROM ubuntu:26.04
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg \
+ && . /etc/os-release \
+ && echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu ${VERSION_CODENAME} main" \
+      > /etc/apt/sources.list.d/ros2.list \
+ && apt-get update && apt-get install -y --no-install-recommends \
+      g++ cmake make git python3-colcon-common-extensions python3-pytest \
+      ros-lyrical-navigation2 ros-lyrical-nav2-bringup ros-lyrical-slam-toolbox \
+      ros-lyrical-laser-filters ros-lyrical-twist-mux ros-lyrical-rmw-cyclonedds-cpp \
+      ros-lyrical-ament-lint-auto ros-lyrical-ament-lint-common ros-lyrical-ros2cli-common-extensions \
+ && rm -rf /var/lib/apt/lists/*
+ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+# 검증·시각화: foxglove_bridge(Foxglove 데스크톱이 ws://localhost:8765로 붙음), MCAP 기록(Foxglove로 다시 보기), launch_testing_ros(자동 통합 시험)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ros-lyrical-foxglove-bridge ros-lyrical-rosbag2-storage-mcap ros-lyrical-launch-testing-ros \
+      ros-lyrical-ros2bag ros-lyrical-rosbag2-transport \
+ && rm -rf /var/lib/apt/lists/*

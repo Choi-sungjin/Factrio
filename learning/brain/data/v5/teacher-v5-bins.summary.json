@@ -1,0 +1,31 @@
+{
+  "agent": "gpt",
+  "split": "train",
+  "episodes": 250,
+  "success": 1.0,
+  "by_category": {
+    "bins_q": {
+      "ok": 111,
+      "n": 111,
+      "rate": 1.0
+    },
+    "bins_where": {
+      "ok": 81,
+      "n": 81,
+      "rate": 1.0
+    },
+    "scan_bins": {
+      "ok": 58,
+      "n": 58,
+      "rate": 1.0
+    }
+  },
+  "turns": 468,
+  "mean_turns": 1.87,
+  "latency_median_s": 3.42,
+  "cost_session": 0.8335843999999998,
+  "ledger_total": 45.3022894,
+  "wall_s": 143.0,
+  "budget_stop": false,
+  "success_before_rejudge": 1.0
+}

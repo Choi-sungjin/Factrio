@@ -1,0 +1,48 @@
+<launch>
+  <!-- 두뇌 미션 노드. dry_run=true(기본)면 바퀴·팔·/vla/start 명령을 내지 않는다. -->
+  <arg name="brain_url" default=""/>
+  <arg name="dry_run" default="true"/>
+  <arg name="arm_mode" default="ik"/>                  <!-- ik | smolvla(vla_policy_node를 autostart:=false return_to_start:=false로) -->
+  <arg name="record_bag" default="false"/>             <!-- 두뇌가 record_bag=true를 주면 이 값과 상관없이 기록 -->
+  <arg name="bag_dir" default="~/brain_bags"/>
+  <arg name="rag_dir" default="~/brain_rag"/>
+  <arg name="max_pick_attempts" default="10"/>
+  <arg name="continuous_max_cycles" default="0"/>      <!-- 0이면 멈춰까지 -->
+  <arg name="idle_wait_s" default="10.0"/>
+  <arg name="force_rgb" default="false"/>              <!-- 깊이가 있어도 RGB 폴백만 쓰기(시험용) -->
+  <arg name="test_fail_attempts" default="0"/>         <!-- dry_run 시험: 물체마다 처음 n번 집기 실패로 -->
+  <arg name="use_sim_time" default="false"/>           <!-- PC 디지털 트윈(Isaac /clock)에서 true: 대기·시간 제한을 시뮬 시간으로 -->
+  <arg name="nav_backend" default="astar"/>            <!-- astar | nav2(factrio_navigation bringup 필요) -->
+  <arg name="cmd_vel_topic" default=""/>               <!-- 비우면 astar → /cmd_vel, nav2 → /cmd_vel_mission(twist_mux 입력) -->
+  <!-- 팔·그리퍼 속도: feat/astra-real-robot 848b4ee(2026-12-07) 값. 이전 0.5 / 0.8 rad/s, 그리퍼 닫기 1.5 s -->
+  <arg name="arm_max_vel_rad_s" default="1.53"/>
+  <arg name="arm_fast_vel_rad_s" default="2.33"/>
+  <!-- 파노라마 먼 단 자세 [joint2, joint3, joint4](12-08 그리퍼캠으로 고름), joint1 ±175° -->
+  <arg name="pano_far_pose" default="[-0.2531, -1.1505, 2.0525]"/>
+  <arg name="pano_j1_max_deg" default="175.0"/>
+  <!-- 측정 자세(lk) [joint2, joint3, joint4]: 12-08 그리퍼캠으로 고른 최대 자세 -->
+  <arg name="look_pose" default="[0.2025, -1.5386, 2.1460]"/>
+  <arg name="gripper_close_s" default="0.35"/>   <!-- 시뮬 종이팩 집기 탐색 결과(2026-12-07) -->
+  <node pkg="factrio_brain_mission" exec="brain_mission_node" name="brain_mission_node" output="screen">
+    <param name="brain_url" value="$(var brain_url)" type="str"/>
+    <param name="dry_run" value="$(var dry_run)"/>
+    <param name="arm_mode" value="$(var arm_mode)" type="str"/>
+    <param name="record_bag" value="$(var record_bag)"/>
+    <param name="bag_dir" value="$(var bag_dir)" type="str"/>
+    <param name="rag_dir" value="$(var rag_dir)" type="str"/>
+    <param name="max_pick_attempts" value="$(var max_pick_attempts)"/>
+    <param name="continuous_max_cycles" value="$(var continuous_max_cycles)"/>
+    <param name="idle_wait_s" value="$(var idle_wait_s)"/>
+    <param name="force_rgb" value="$(var force_rgb)"/>
+    <param name="test_fail_attempts" value="$(var test_fail_attempts)"/>
+    <param name="use_sim_time" value="$(var use_sim_time)"/>
+    <param name="nav_backend" value="$(var nav_backend)" type="str"/>
+    <param name="cmd_vel_topic" value="$(var cmd_vel_topic)" type="str"/>
+    <param name="arm_max_vel_rad_s" value="$(var arm_max_vel_rad_s)"/>
+    <param name="arm_fast_vel_rad_s" value="$(var arm_fast_vel_rad_s)"/>
+    <param name="gripper_close_s" value="$(var gripper_close_s)"/>
+    <param name="pano_far_pose" value="$(var pano_far_pose)"/>
+    <param name="look_pose" value="$(var look_pose)"/>
+    <param name="pano_j1_max_deg" value="$(var pano_j1_max_deg)"/>
+  </node>
+</launch>
