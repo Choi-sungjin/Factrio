@@ -3,7 +3,7 @@
 <package format="3">
   <name>factrio_policy</name>
   <version>0.1.0</version>
-  <description>Lightweight VLA inference and action-candidate adapter (safety checks)</description>
+  <description>C++ OpenAI + cuRobo Smooth-Arc SQLite RAG planner, VLA inference, and safety ActionAdapter</description>
   <maintainer email="jje5976@gmail.com">jje</maintainer>
   <license>Apache-2.0</license>
 
@@ -16,12 +16,16 @@
   <depend>geometry_msgs</depend>
   <depend>trajectory_msgs</depend>
   <depend>nav_msgs</depend>
+  <depend>nav2_msgs</depend>
   <depend>libopencv-dev</depend>
   <depend>factrio_interfaces</depend>
   <depend>libcurl-dev</depend>
   <depend>nlohmann-json-dev</depend>
   <depend>boost</depend>
   <depend>libssl-dev</depend>
+  <depend>libsqlite3-dev</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

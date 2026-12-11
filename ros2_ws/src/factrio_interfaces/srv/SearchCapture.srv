@@ -1,0 +1,22 @@
+# Detect floor trash in the next /rgbd/frame and merge it into the target registry.
+# Call only while the base and arm are still: the frame is placed with the TF at its own stamp.
+string label                     # stored in TrashTarget.seen_in, e.g. v1_03
+string run_id                    # mission run id: names the saved registry file (<save_dir>/<run_id>.json)
+int32 skip_frames                # frames dropped after the request (1 = skip one possibly exposed while moving)
+float64 timeout_s                # <= 0 -> 5 s
+# optional re-check of one spot (map frame, m): was it visible, and is something still standing there?
+bool has_query
+float64 query_x
+float64 query_y
+float64 query_radius_m           # <= 0 -> 0.08
+---
+bool success
+string message
+builtin_interfaces/Time frame_stamp
+int32 n_detections
+int32 n_targets                  # registry size after merging
+float64 floor_tilt_deg           # fitted floor plane vs map xy (pose / calibration sanity check)
+# query result (has_query): nearest detection within query radius + half its length
+int32 query_target_id            # registry id it merged into, -1 = nothing detected there
+float64 query_distance_m         # detection centre -> query point (-1 if none)
+float64 query_seen_ratio         # free map cells within the radius seen as floor or covered by that detection, 0..1

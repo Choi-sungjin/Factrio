@@ -3,7 +3,8 @@
   <transport_descriptors>
     <transport_descriptor><transport_id>udp_big</transport_id><type>UDPv4</type>
       <sendBufferSize>33554432</sendBufferSize><receiveBufferSize>33554432</receiveBufferSize></transport_descriptor>
-    <transport_descriptor><transport_id>shm</transport_id><type>SHM</type></transport_descriptor>
+    <transport_descriptor><transport_id>shm</transport_id><type>SHM</type>
+      <segment_size>16777216</segment_size><port_queue_capacity>2048</port_queue_capacity></transport_descriptor>
   </transport_descriptors>
   <participant profile_name="wifi_big_buffers" is_default_profile="true"><rtps>
     <useBuiltinTransports>false</useBuiltinTransports>

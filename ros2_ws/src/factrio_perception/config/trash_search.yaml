@@ -1,0 +1,52 @@
+# Floor-trash search (depth candidates only; GPT/VLA judge the class after the approach).
+# Shared by trash_search_node (live) and trash_detect_offline (captures from tools/search_scan_check.py).
+/**:
+  ros__parameters:
+    detector:
+      min_range_m: 0.15
+      max_range_m: 1.24            # 13 px for a 53 mm can at 424x240 (sim 2026-12-03 detection limit)
+      depth_jump_ratio: 0.03
+      floor_band_m: 0.04
+      floor_inlier_m: 0.012
+      floor_min_pts: 300
+      floor_max_tilt_deg: 4.0
+      min_height_m: 0.02           # trash: >= 2 cm above the fitted floor
+      max_height_m: 0.30
+      cell_m: 0.02
+      min_pts_cell: 3
+      min_blob_pts: 25
+      far_range_m: 0.8             # beyond it a blob needs far_min_blob_pts: phantoms 33-50 pts at 1.05-1.10 m
+      far_min_blob_pts: 100        # (real 2026-12-08), real trash >= 405 pts beyond 1 m (12/04 captures)
+      upright_min_height_m: 0.10   # taller = standing item: footprint = extent across the camera ray (the D435
+                                   # stretches it 2-3x along the ray: standing can read 212 mm, carton 207 mm)
+      min_extent_m: 0.03
+      max_extent_m: 0.35
+      wall_margin_m: 0.06          # wall/bin points (map occupied cells) are not trash
+      blob_wall_margin_m: 0.12     # blob centre within 12 cm of a map wall/divider = panel end / post foot
+                                   # (real captures 2026-12-04: divider ends detected 7-10 cm off the map line)
+      max_trash_height_m: 0.25     # taller = post/panel (trash: can 12, 1 L carton standing 20 cm)
+      # fixed props the SLAM map shows as free floor: the 3 bins on the east wall (map frame, x y r in m;
+      # sim/config/mission_props.json bins -> map; real detections matched within 5 cm)
+      exclude_circles: [1.578, -0.174, 0.22,
+                        1.595,  0.312, 0.22,
+                        1.612,  0.799, 0.22]
+      reject_unknown: true
+      footprint: [-0.200, 0.085, -0.155, 0.155]   # base_footprint, same as nav2_params.yaml
+      self_margin_m: 0.04
+      # gripper (open, 0.0192 m) in the 424x240 wrist image, traced from real frames
+      # (sim/tools/plan_search_scan.py CAMERAS['real']['mask'])
+      mask_width: 424.0
+      mask_polygons:
+        - "175,119 212,119 232,160 285,190 285,239 40,239 56,220 132,200 160,170"
+        - "392,112 424,112 424,239 368,239 378,175"
+      stride: 1
+    # odom -> base -> camera packed in /rgbd/frame by rgbd_relay_node (robot-side lookup at the frame stamp,
+    # no Wi-Fi lag); only map -> odom from the PC /tf. Virtual test (joint1 sweep 0.6 rad/s, PC /tf 1.5 s late):
+    # 20.3 mm vs still 19.8 mm; PC /tf path 97 mm mean. Frames without it (old bag) use the fallback below.
+    use_frame_tf: true
+    # Fallback, PC /tf at the frame stamp; if the map chain is behind it (RPi-PC clock skew / Wi-Fi, 12/04: 1.0-4.7 s
+    # "extrapolation into the future") use latest map->odom, then latest odom->camera when it is at most
+    # max_tf_lag_s from the frame (captures are taken standing still). Per capture: tf_mode, tf_lag_ms.
+    odom_frame: odom
+    tf_timeout_s: 0.5
+    max_tf_lag_s: 6.0

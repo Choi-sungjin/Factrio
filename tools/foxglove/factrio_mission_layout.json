@@ -1,0 +1,273 @@
+{
+  "configById": {
+    "3D!factrio3d": {
+      "cameraState": {
+        "perspective": true,
+        "distance": 2.8,
+        "phi": 38,
+        "thetaOffset": 90,
+        "targetOffset": [0.75, 0.35, 0],
+        "target": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "fovy": 45,
+        "near": 0.01,
+        "far": 100
+      },
+      "followMode": "follow-none",
+      "followTf": "map",
+      "scene": {
+        "enableStats": false,
+        "backgroundColor": "#141820",
+        "labelScaleFactor": 0.24,
+        "transforms": {
+          "showLabel": false,
+          "axisScale": 0.12,
+          "lineWidth": 1
+        }
+      },
+      "transforms": {
+        "frame:map": { "visible": true },
+        "frame:base_footprint": { "visible": true },
+        "frame:camera_color_optical_frame": { "visible": true }
+      },
+      "topics": {
+        "/map": {
+          "visible": true,
+          "colorMode": "map",
+          "alpha": 0.85
+        },
+        "/global_costmap/costmap": {
+          "visible": false,
+          "colorMode": "costmap",
+          "alpha": 0.35
+        },
+        "/local_costmap/costmap": {
+          "visible": true,
+          "colorMode": "costmap",
+          "alpha": 0.42
+        },
+        "/trash_search_node/coverage": {
+          "visible": false,
+          "alpha": 0.35
+        },
+        "/viewpoint_planner_node/score": {
+          "visible": false,
+          "alpha": 0.35
+        },
+        "/local_costmap/published_footprint": {
+          "visible": true,
+          "color": "#00e5ff",
+          "lineWidth": 0.012
+        },
+        "/scan": {
+          "visible": true,
+          "colorMode": "flat",
+          "flatColor": "#ff3d5a",
+          "pointSize": 5
+        },
+        "/plan": {
+          "visible": true,
+          "color": "#00ff95",
+          "lineWidth": 0.02
+        },
+        "/viz/robot_trail": {
+          "visible": true,
+          "color": "#ffd166",
+          "lineWidth": 0.014
+        },
+        "/amcl_pose": {
+          "visible": true,
+          "type": "arrow",
+          "color": "#38bdf8"
+        },
+        "/viewpoint_planner_node/viewpoint": {
+          "visible": true,
+          "type": "arrow",
+          "color": "#c084fc"
+        },
+        "/trash_search_node/markers": {
+          "visible": true
+        },
+        "/viz/bin_markers": {
+          "visible": true
+        },
+        "/viz/rgbd/camera_info": {
+          "visible": true,
+          "distance": 0.35,
+          "planarProjectionFactor": 0,
+          "color": "#facc15"
+        }
+      },
+      "layers": {
+        "factrio-grid": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Arena Grid (0.5 m)",
+          "instanceId": "factrio-grid",
+          "layerId": "foxglove.Grid",
+          "frameId": "map",
+          "size": 6,
+          "divisions": 12,
+          "lineWidth": 1,
+          "color": "#2a3446",
+          "position": [0, 0, -0.002],
+          "rotation": [0, 0, 0],
+          "order": 1
+        },
+        "factrio-urdf": {
+          "visible": true,
+          "label": "TurtleBot3 + OpenMANIPULATOR-X",
+          "instanceId": "factrio-urdf",
+          "layerId": "foxglove.Urdf",
+          "sourceType": "topic",
+          "topic": "/robot_description",
+          "controlMode": "transforms",
+          "displayMode": "visual",
+          "fallbackColor": "#94a3b8",
+          "showAxis": false,
+          "axisScale": 1,
+          "showOutlines": true,
+          "opacity": 1,
+          "order": 2
+        }
+      },
+      "publish": {
+        "type": "pose",
+        "poseTopic": "/goal_pose",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.08,
+        "poseEstimateYDeviation": 0.08,
+        "poseEstimateThetaDeviation": 0.1
+      },
+      "imageMode": {}
+    },
+    "Image!wristrgb": {
+      "foxglovePanelTitle": "Wrist D435 Color (/viz/rgbd/color/compressed)",
+      "imageMode": {
+        "imageTopic": "/viz/rgbd/color/compressed",
+        "calibrationTopic": "/viz/rgbd/camera_info",
+        "synchronize": false,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "rotation": 0
+      }
+    },
+    "Image!wristdep": {
+      "foxglovePanelTitle": "Wrist D435 Depth Colormap (/viz/rgbd/depth_color/compressed)",
+      "imageMode": {
+        "imageTopic": "/viz/rgbd/depth_color/compressed",
+        "synchronize": false,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "rotation": 0
+      }
+    },
+    "StateTransitions!missionst": {
+      "foxglovePanelTitle": "Mission State Machine (/mission/events)",
+      "paths": [
+        {
+          "value": "/mission/events.state",
+          "label": "State",
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "isSynced": true
+    },
+    "RawMessages!missionev": {
+      "foxglovePanelTitle": "Latest Mission Event",
+      "topicPath": "/mission/events",
+      "diffEnabled": false,
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!policyout": {
+      "foxglovePanelTitle": "GPT / VLA Result",
+      "topicPath": "/gpt_action/result",
+      "diffEnabled": false,
+      "showFullMessageForDiff": false
+    },
+    "Plot!cmdvel": {
+      "foxglovePanelTitle": "Base Velocity (cmd_vel vs odom)",
+      "paths": [
+        {
+          "value": "/cmd_vel.twist.linear.x",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "cmd linear.x (m/s)"
+        },
+        {
+          "value": "/odom.twist.twist.linear.x",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "odom linear.x (m/s)"
+        },
+        {
+          "value": "/cmd_vel.twist.angular.z",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "cmd angular.z (rad/s)"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 30
+    },
+    "RosOut!roslogs": {
+      "searchTerms": [],
+      "minLogLevel": 2
+    },
+    "Tab!factriotabs": {
+      "activeTabIdx": 0,
+      "tabs": [
+        {
+          "title": "Policy Output",
+          "layout": "RawMessages!policyout"
+        },
+        {
+          "title": "Cmd / Odom Plot",
+          "layout": "Plot!cmdvel"
+        },
+        {
+          "title": "ROS Logs",
+          "layout": "RosOut!roslogs"
+        }
+      ]
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1.0
+  },
+  "layout": {
+    "direction": "row",
+    "splitPercentage": 64,
+    "first": {
+      "direction": "column",
+      "splitPercentage": 76,
+      "first": "3D!factrio3d",
+      "second": {
+        "direction": "row",
+        "splitPercentage": 55,
+        "first": "StateTransitions!missionst",
+        "second": "RawMessages!missionev"
+      }
+    },
+    "second": {
+      "direction": "column",
+      "splitPercentage": 40,
+      "first": "Image!wristrgb",
+      "second": {
+        "direction": "column",
+        "splitPercentage": 58,
+        "first": "Image!wristdep",
+        "second": "Tab!factriotabs"
+      }
+    }
+  }
+}

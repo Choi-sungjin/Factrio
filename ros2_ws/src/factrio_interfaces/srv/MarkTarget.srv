@@ -1,0 +1,7 @@
+# Change a registry target's status (mission: picked / failed / skipped). Only `candidate` targets are
+# offered for picking; `picked` targets are removed from the Nav2 blocked map.
+int32 id
+string status
+---
+bool success
+string message

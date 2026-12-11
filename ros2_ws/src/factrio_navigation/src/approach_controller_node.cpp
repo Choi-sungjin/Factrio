@@ -47,6 +47,7 @@ public:
     timeout_s_ = declare_parameter<double>("timeout_s", 40.0);
     creep_radius_m_ = declare_parameter<double>("creep_radius_m", 0.04);
     yaw_tolerance_deg_ = declare_parameter<double>("yaw_tolerance_deg", 1.0);
+    odom_stale_abort_s_ = std::max(0.3, declare_parameter<double>("odom_stale_abort_s", 1.5));
     const auto cmd_vel_topic = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");
     const auto odom_topic = declare_parameter<std::string>("odom_topic", "/odom");
 
@@ -59,6 +60,7 @@ public:
         x_ = msg->pose.pose.position.x;
         y_ = msg->pose.pose.position.y;
         yaw_ = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        vx_ = std::isfinite(msg->twist.twist.linear.x) ? msg->twist.twist.linear.x : 0.0;
         odom_rx_ = std::chrono::steady_clock::now();
       });
 
@@ -80,14 +82,20 @@ public:
   }
 
 private:
-  bool odom(double & x, double & y, double & yaw)
+  bool odom(double & x, double & y, double & yaw, double * vx = nullptr, double * age_s = nullptr)
   {
     std::lock_guard<std::mutex> lock(odom_mutex_);
     x = x_;
     y = y_;
     yaw = yaw_;
-    return odom_rx_.time_since_epoch().count() > 0 &&
-           std::chrono::steady_clock::now() - odom_rx_ < 300ms;
+    if (vx) {*vx = vx_;}
+    if (odom_rx_.time_since_epoch().count() <= 0) {
+      if (age_s) {*age_s = 1e9;}
+      return false;
+    }
+    const double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - odom_rx_).count();
+    if (age_s) {*age_s = age;}
+    return age < 0.30;
   }
 
   void publish(double v, double w)
@@ -123,11 +131,29 @@ private:
     const bool fine = goal->reverse_max_m > 0.0 || goal->align_final_yaw;
     const auto t0 = std::chrono::steady_clock::now();
     double v_prev = 0.0;
+    {
+      double ix = 0.0, iy = 0.0, iyaw = 0.0, ivx = 0.0;
+      if (odom(ix, iy, iyaw, &ivx)) {
+        const double idx = tx - ix, idy = ty - iy;
+        const double ifx = std::cos(iyaw) * idx + std::sin(iyaw) * idy;
+        const double ify = -std::sin(iyaw) * idx + std::cos(iyaw) * idy;
+        const double irem = std::hypot(ifx - goal->camera_offset_m, ify) - goal->standoff_m;
+        const bool irev = fine && ifx < 0.0 && std::hypot(ifx, ify) < goal->reverse_max_m;
+        const double ierr = irev ? wrap(std::atan2(ify, ifx) - M_PI) : std::atan2(ify, ifx);
+        if (irem > tolerance_m_ && std::abs(ierr) <= turn_in_place_deg_ * M_PI / 180.0) {
+          if (!irev && ivx > 0.0) {
+            v_prev = std::clamp(ivx, 0.0, max_linear_);
+          } else if (irev && ivx < 0.0) {
+            v_prev = std::clamp(ivx, -max_linear_, 0.0);
+          }
+        }
+      }
+    }
     double remaining = 0.0;
     bool creeping = false;
     RCLCPP_INFO(
-      get_logger(), "goal: target (%.3f, %.3f) odom, standoff %.3f m%s", tx, ty, goal->standoff_m,
-      fine ? (goal->align_final_yaw ? ", fine + final yaw" : ", fine") : "");
+      get_logger(), "goal: target (%.3f, %.3f) odom, standoff %.3f m%s (v0 %.2f m/s)", tx, ty, goal->standoff_m,
+      fine ? (goal->align_final_yaw ? ", fine + final yaw" : ", fine") : "", v_prev);
 
     auto finish = [&](bool ok, const std::string & msg, double yaw_err) {
         stop();
@@ -156,8 +182,14 @@ private:
         gh->abort(finish(false, "timeout", 0.0));
         return;
       }
-      double x, y, yaw;
-      if (!odom(x, y, yaw)) {
+      double x, y, yaw, odom_age = 0.0;
+      if (!odom(x, y, yaw, nullptr, &odom_age)) {
+        v_prev = 0.0;
+        publish(0.0, 0.0);
+        if (odom_age < odom_stale_abort_s_) {
+          std::this_thread::sleep_for(std::chrono::duration<double>(dt));
+          continue;
+        }
         gh->abort(finish(false, "odometry stale", 0.0));
         return;
       }
@@ -219,8 +251,14 @@ private:
         gh->canceled(finish(false, "canceled", 0.0));
         return;
       }
-      double x, y, yaw;
-      if (!odom(x, y, yaw)) {
+      double x, y, yaw, odom_age = 0.0;
+      if (!odom(x, y, yaw, nullptr, &odom_age)) {
+        v_prev = 0.0;
+        publish(0.0, 0.0);
+        if (odom_age < odom_stale_abort_s_) {
+          std::this_thread::sleep_for(std::chrono::duration<double>(dt));
+          continue;
+        }
         gh->abort(finish(false, "odometry stale", 0.0));
         return;
       }
@@ -243,9 +281,10 @@ private:
 
   double rate_hz_, max_linear_, min_linear_, max_angular_, min_angular_, k_linear_, k_angular_;
   double max_accel_, turn_in_place_deg_, tolerance_m_, timeout_s_, creep_radius_m_, yaw_tolerance_deg_;
+  double odom_stale_abort_s_{1.5};
 
   std::mutex odom_mutex_;
-  double x_{0.0}, y_{0.0}, yaw_{0.0};
+  double x_{0.0}, y_{0.0}, yaw_{0.0}, vx_{0.0};
   std::chrono::steady_clock::time_point odom_rx_{};
   std::atomic<bool> busy_{false};
 

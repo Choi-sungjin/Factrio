@@ -15,6 +15,8 @@ controller_manager:
       type: factrio_base_controller/GyroDiffDriveController
     imu_broadcaster:
       type: imu_sensor_broadcaster/IMUSensorBroadcaster
+    battery_broadcaster:
+      type: state_interfaces_broadcaster/StateInterfacesBroadcaster
     arm_controller:
       type: joint_trajectory_controller/JointTrajectoryController
     gripper_controller:
@@ -86,6 +88,14 @@ imu_broadcaster:
   ros__parameters:
     frame_id: imu_link
     sensor_name: imu
+
+# OpenCR battery (hardware sensor "battery") -> /battery_broadcaster/values (control_msgs/Float64Values, order as
+# below). Below ~11.6 V the arm servos drop out under load (real run 20261208-223806: OpenCR feedback lost while
+# turning with a bottle held). 2 Hz is plenty over Wi-Fi.
+battery_broadcaster:
+  ros__parameters:
+    update_rate: 2
+    interfaces: [battery/voltage, battery/percentage]
 
 arm_controller:
   ros__parameters:

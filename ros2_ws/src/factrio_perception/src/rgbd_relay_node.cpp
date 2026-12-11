@@ -1,5 +1,7 @@
 // Runs ON THE ROBOT. Packs RealSense color + aligned depth + intrinsics into one
 // compressed RgbdFrame (jpeg + 16-bit png) at a low rate so the PC can use them over Wi-Fi.
+// Also packs odom -> base and base -> camera at the frame stamp from the robot's own /tf: on the PC the
+// robot /tf arrives up to seconds after the frame over Wi-Fi, so a TF lookup there at the stamp fails.
 
 #include <chrono>
 #include <memory>
@@ -15,6 +17,9 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <tf2/exceptions.hpp>
+#include <tf2_ros/buffer.hpp>
+#include <tf2_ros/transform_listener.hpp>
 
 #include "factrio_interfaces/msg/rgbd_frame.hpp"
 
@@ -37,6 +42,13 @@ public:
     const auto output_topic = declare_parameter<std::string>("output_topic", "/rgbd/frame");
     rate_hz_ = declare_parameter<double>("rate_hz", 5.0);
     jpeg_quality_ = declare_parameter<int>("jpeg_quality", 85);
+    odom_frame_ = declare_parameter<std::string>("odom_frame", "odom");
+    base_frame_ = declare_parameter<std::string>("base_frame", "base_footprint");
+    // joint_states -> robot_state_publisher may land a little after the image; wait at most this long
+    tf_timeout_s_ = declare_parameter<double>("tf_timeout_s", 0.1);
+
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);   // own spin thread
 
     pub_ = create_publisher<factrio_interfaces::msg::RgbdFrame>(
       output_topic, rclcpp::QoS(1).best_effort());
@@ -94,12 +106,27 @@ private:
     frame.depth.format = "16UC1; png; mm";
     frame.depth.data.assign(buf.begin(), buf.end());
 
+    const rclcpp::Time stamp(color->header.stamp);
+    const auto timeout = rclcpp::Duration::from_seconds(tf_timeout_s_);
+    try {
+      frame.base_to_camera = tf_buffer_->lookupTransform(base_frame_, color->header.frame_id, stamp, timeout);
+      frame.odom_to_base = tf_buffer_->lookupTransform(odom_frame_, base_frame_, stamp, timeout);
+    } catch (const tf2::TransformException & e) {
+      frame.base_to_camera = geometry_msgs::msg::TransformStamped();
+      frame.odom_to_base = geometry_msgs::msg::TransformStamped();
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "frame TF not packed: %s", e.what());
+    }
+
     pub_->publish(frame);
   }
 
   double rate_hz_;
   int jpeg_quality_;
   std::chrono::steady_clock::time_point last_pub_{};
+  std::string odom_frame_, base_frame_;
+  double tf_timeout_s_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 
   std::mutex info_mutex_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr info_;
