@@ -50,9 +50,9 @@ def start(context):
             launch_arguments={
                 'use_sim_time': 'true',
                 'map': map_path,
-                'init_x': '0.004',
-                'init_y': '-0.03',
-                'init_yaw_deg': '-2.0',
+                'init_x': '0.439',
+                'init_y': '-0.639',
+                'init_yaw_deg': '90.0',
                 'enable_apriltag': arg('enable_apriltag'),
                 'enable_nav2': arg('enable_nav2'),
                 'enable_foxglove': arg('enable_foxglove'),
