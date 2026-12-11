@@ -45,7 +45,6 @@ case "${CMD}" in
       factrio_estop \
       turtlebot3_manipulation_description \
       turtlebot3_manipulation_hardware \
-      turtlebot3_manipulation_bringup \
       factrio_interfaces \
       factrio_bringup
     ;;

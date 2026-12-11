@@ -22,7 +22,7 @@ def start(context):
         'camera_mount_xyz': arg('camera_mount_xyz'),
         'camera_mount_rpy': arg('camera_mount_rpy'),
     }).toxml()
-    config = str(Path(share('turtlebot3_manipulation_bringup')) / 'config/hardware_controller_manager.yaml')
+    config = str(Path(share('factrio_bringup')) / 'config/hardware_controller_manager.yaml')
     controllers = [
         'joint_state_broadcaster',
         'diff_drive_controller',

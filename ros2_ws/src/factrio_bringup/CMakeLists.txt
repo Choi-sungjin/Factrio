@@ -3,7 +3,7 @@ project(factrio_bringup)
 
 find_package(ament_cmake REQUIRED)
 
-install(DIRECTORY launch scripts
+install(DIRECTORY config launch scripts
   DESTINATION share/${PROJECT_NAME}
 )
 
