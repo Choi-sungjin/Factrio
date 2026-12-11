@@ -38,7 +38,7 @@ def start(context):
         Node(package='coin_d4_driver', executable='single_coin_d4_node',
              parameters=[str(Path(share('coin_d4_driver')) / 'params/single_lidar_node.yaml'),
                          {'port': arg('lidar_port'), 'frame_id': 'base_scan'}]),
-        Node(package='factrio_d435_bridge', executable='factrio_d435_bridge_node', output='screen'),
+        Node(package='factrio_camera', executable='d435_bridge', output='screen'),
         Node(package='factrio_camera', executable='pi_cam_bridge', output='screen'),
         Node(package='factrio_camera', executable='ros2_cam_compress', output='screen'),
         Node(package='controller_manager', executable='spawner',
