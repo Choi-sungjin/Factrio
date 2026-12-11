@@ -14,6 +14,7 @@ setup(
         (os.path.join('share', package_name, 'launch'), glob('launch/*.py')),
         (os.path.join('share', package_name, 'config'), glob('config/*')),
         (os.path.join('share', package_name, 'scripts'), glob('scripts/*')),
+        (os.path.join('share', package_name, 'firmware'), glob('firmware/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -24,6 +25,11 @@ setup(
     entry_points={
         'console_scripts': [
             'pi_lidar_estop = factrio_pi_bringup.pi_lidar_estop:main',
+            'pi_cam_bridge = factrio_pi_bringup.pi_cam_bridge:main',
+            'ros2_cam_compress = factrio_pi_bringup.ros2_cam_compress:main',
+            'pi_arm_park = factrio_pi_bringup.pi_arm_park:main',
+            'pi_arm_unpark = factrio_pi_bringup.pi_arm_unpark:main',
+            'write_fastdds_peers = factrio_pi_bringup.write_fastdds_peers:main',
         ],
     },
 )

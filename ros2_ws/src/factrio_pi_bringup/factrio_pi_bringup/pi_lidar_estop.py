@@ -2,9 +2,9 @@
 """Pi-local zero-Wi-Fi-latency LiDAR emergency stop guard.
 
 Runs directly on the Raspberry Pi (pa03.local) next to lidar_node and diff_drive_controller.
-Monitors local /scan + /cmd_vel and immediately injects zero TwistStamped onto /cmd_vel
-(both inside _on_cmd_vel <1ms and via 50 Hz timer) whenever an obstacle enters the forward/rear
-bumper corridor while driving toward it. Pure in-place rotations and backing away remain allowed.
+Monitors local /scan + /cmd_vel and immediately injects 50 Hz zero TwistStamped onto /cmd_vel
+whenever an obstacle enters the forward/rear bumper corridor while driving toward it.
+Pure in-place rotations and backing away from a front obstacle remain allowed.
 """
 import time
 import numpy as np
@@ -85,13 +85,16 @@ class PiLidarEstop(Node):
 
         r = ranges[valid]
         a = angles[valid]
+        # Base_footprint coordinates (LiDAR is at x=-0.064 m)
         xb = -0.064 + r * np.cos(a)
         yb = r * np.sin(a)
 
+        # Exclude robot's own footprint [-0.20, +0.095] x [-0.165, +0.165]
         in_robot = (xb >= -0.20) & (xb <= 0.095) & (np.abs(yb) <= 0.165)
         xb = xb[~in_robot]
         yb = yb[~in_robot]
 
+        # Front corridor in front of +0.095 m bumper, half-width 0.175 m
         f_mask = (xb > 0.095) & (xb < 0.60) & (np.abs(yb) <= 0.175)
         if np.any(f_mask):
             f_dists = xb[f_mask] - 0.095
@@ -101,6 +104,7 @@ class PiLidarEstop(Node):
             self.front_clear_m = 9.9
             self.front_hits = 0
 
+        # Rear corridor behind -0.20 m bumper, half-width 0.175 m
         b_mask = (xb < -0.20) & (xb > -0.60) & (np.abs(yb) <= 0.195)
         if np.any(b_mask):
             b_dists = -0.20 - xb[b_mask]
@@ -115,8 +119,26 @@ class PiLidarEstop(Node):
     def _tick(self):
         now = time.monotonic()
         cmd_fresh = (now - self.last_ext_t) < 0.45
+        scan_fresh = (now - self.scan_t) < 1.0
         vx = self.last_ext_vx if cmd_fresh else 0.0
-        trigger, reason = self._check_hazard(vx, now)
+
+        trigger = False
+        reason = ''
+        if scan_fresh and vx > 0.015:
+            # Allow close slow fine-approach up to 5 cm from front bumper (vx <= 0.10 m/s),
+            # while keeping full braking margin (9..16 cm) during normal/fast Nav2 travel.
+            if vx <= 0.10:
+                margin_f = 0.05
+            else:
+                margin_f = max(0.09, 0.05 + 0.65 * (vx - 0.10))
+            if self.front_clear_m < margin_f and self.front_hits >= 3:
+                trigger = True
+                reason = f'FRONT bumper clearance {self.front_clear_m*100:.1f}cm < {margin_f*100:.1f}cm (vx={vx:+.2f})'
+        elif scan_fresh and vx < -0.015:
+            margin_b = max(0.12, 0.10 + 0.35 * abs(vx))
+            if self.back_clear_m < margin_b and self.back_hits >= 3:
+                trigger = True
+                reason = f'REAR bumper clearance {self.back_clear_m*100:.1f}cm < {margin_b*100:.1f}cm (vx={vx:+.2f})'
 
         if trigger:
             stop_msg = TwistStamped()
