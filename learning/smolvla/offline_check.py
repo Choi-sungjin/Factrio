@@ -10,17 +10,15 @@ import numpy as np
 import torch
 from PIL import Image
 
-from lerobot.policies.factory import make_pre_post_processors
-from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parents[2] / 'sim' / 'trash_compare'))   # Factrio 저장소 배치(smolvla_load.py)
+from smolvla_load import load_policy  # noqa: E402
 
 W, H = 384, 288
 ckpt = Path(sys.argv[1])
 DEV = os.environ.get('DEV', 'cuda')
-policy = SmolVLAPolicy.from_pretrained(ckpt).to(DEV).eval()
+policy, pre, post, _ = load_policy(ckpt, DEV)
 policy.config.n_action_steps = 1
-pre, post = make_pre_post_processors(policy.config, pretrained_path=ckpt,
-                                     preprocessor_overrides={'device_processor': {'device': DEV}},
-                                     postprocessor_overrides={'device_processor': {'device': 'cpu'}})
 for demo in sys.argv[2:]:
     demo = Path(demo)
     meta = json.loads((demo / 'meta.json').read_text())

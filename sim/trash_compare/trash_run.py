@@ -31,7 +31,20 @@ HERE = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('scene', type=Path)
 parser.add_argument('output', type=Path)
-parser.add_argument('--controller', choices=['teacher', 'smolvla', 'gpt'], required=True)
+parser.add_argument('--controller', choices=['teacher', 'expert', 'smolvla', 'gpt'], required=True)
+parser.add_argument('--horizon-pick', type=int, default=46, help='SmolVLA 집기 결정 수(모든 SmolVLA 조건에 같게)')
+parser.add_argument('--horizon-place', type=int, default=36, help='SmolVLA 놓기 결정 수')
+parser.add_argument('--expert-max', type=int, default=80, help='전문가 기술 하나의 최대 결정 수(재시도 포함)')
+parser.add_argument('--planner', choices=['none', 'rule', 'gpt', 'qwen'], default='none',
+                    help='상위 판단(처리 순서·다시 보기·재시도)을 계획기에 맡긴다. none이면 정해진 순서')
+parser.add_argument('--planner-model', default='gpt-6.2-astra')
+parser.add_argument('--planner-effort', default='high')
+parser.add_argument('--planner-budget', type=float, default=50.)
+parser.add_argument('--planner-ledger', type=Path, default=Path.home() / 'waffle_mpx/learning_runs/trash-compare/distill/api_ledger.json')
+parser.add_argument('--planner-ckpt', type=Path, default=None, help='qwen 계획기 어댑터(학습 결과) 폴더')
+parser.add_argument('--can-grasp-pitch', type=float, default=None, help='전문가 캔 잡는 기울기(기본 교사 .6)')
+parser.add_argument('--can-carry-pitch', type=float, default=None, help='전문가 캔 운반 기울기 선호값(없으면 잡는 기울기에서 닿는 값)')
+parser.add_argument('--hold-frames', type=int, default=7, help='전문가가 끝난 뒤 제자리 유지 프레임 수(시연에 포함)')
 parser.add_argument('--envs', type=int, default=6)
 parser.add_argument('--episodes', type=int, default=1, help='방 하나가 연속으로 하는 회차 수(건너뛴 회차 포함)')
 parser.add_argument('--skip-episodes', type=int, default=0, help='앞 회차의 배치를 뽑기만 하고 건너뛴다(같은 시드로 이어 돌리기)')
@@ -43,6 +56,9 @@ parser.add_argument('--gpt-model', default='gpt-6.2-astra')
 parser.add_argument('--gpt-effort', default='low')
 parser.add_argument('--gpt-tier', default=None, help='service_tier (예: ultrafast). 비우면 Standard')
 parser.add_argument('--gpt-budget', type=float, default=10.0, help='조건별 API 추정 비용 상한(USD, 여러 실행 누적, 장부 파일)')
+parser.add_argument('--llm', action='append', default=None, metavar='제공자:모델[@등급]/추론',
+                    help='여러 번 주면 방을 똑같이 나눠 모델마다 맡긴다(방 i와 방 i+N/k는 같은 배치). '
+                         '예: --llm openai:gpt-6.2-sol@ultrafast/low --llm gemini:gemini-4-neon/low')
 parser.add_argument('--ledger', type=Path, default=Path.home() / 'waffle_mpx/learning_runs/trash-compare/api_ledger.json')
 parser.add_argument('--prices', type=Path, default=HERE / 'api_prices.yaml')
 parser.add_argument('--show', action='store_true')
@@ -69,7 +85,11 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics, UsdRender, UsdShade, Vt  # noqa: E402
 
 sys.path.insert(0, str(HERE))
+_PLANNER_DIR = HERE.parents[1] / 'learning' / 'planner'   # Factrio 저장소 배치(sim/trash_compare 옆 learning/planner)
+if (_PLANNER_DIR / 'planner_layer.py').exists() and not (HERE / 'planner_layer.py').exists():
+    sys.path.insert(1, str(_PLANNER_DIR))
 import ik as K  # noqa: E402
+import planner_layer as PL  # noqa: E402
 import tags as T  # noqa: E402
 
 # ---------------------------------------------------------------- 상수 (m, rad, s)
@@ -103,6 +123,38 @@ ITEM = {
 MASS = .040                       # 10 g는 쥘 때 접촉이 불안정해 미끄러졌다
 
 N = args.envs
+
+
+def parse_llm(spec):
+    """'제공자:모델[@등급]/추론' → dict"""
+    prov, rest = spec.split(':', 1)
+    model, effort = rest.rsplit('/', 1)
+    model, tier = (model.split('@', 1) + [None])[:2]
+    if prov not in ('openai', 'gemini', 'mock'):
+        raise SystemExit(f'--llm 제공자는 openai, gemini, mock(시험용, 추론 자리에 지연 초): {spec}')
+    return dict(provider=prov, model=model, tier=tier, effort=effort)
+
+
+if args.controller == 'gpt' and args.llm:
+    ARMS = [parse_llm(s) for s in args.llm]
+elif args.controller == 'gpt':
+    ARMS = [dict(provider='gemini' if args.gpt_model.startswith('gemini') else 'openai',
+                 model=args.gpt_model, tier=args.gpt_tier, effort=args.gpt_effort)]
+else:
+    ARMS = [dict(provider=None, model=None, tier=None, effort=None)]
+EVAL_RNG_SEEDS = {5000, 12919, 20838}      # 평가 배치(시드 5000, 방 0~2)의 실제 난수 시드
+if args.record and any(args.seed + 7919 * k in EVAL_RNG_SEEDS for k in range(N)):
+    raise SystemExit(f'--seed {args.seed}: 평가 배치와 같은 난수 시드가 생깁니다. 학습용 기록에는 다른 시드를 쓰세요(예: 7000 이상).')
+if N % len(ARMS):
+    raise SystemExit(f'방 수 {N}을 모델 수 {len(ARMS)}로 나눌 수 없습니다')
+PER = N // len(ARMS)                 # 모델 하나가 맡는 방 수. 방 i의 배치 = 방 (i % PER)의 배치
+ARM_OF = [i // PER for i in range(N)]
+for k, A in enumerate(ARMS):
+    A['rooms'] = list(range(k * PER, (k + 1) * PER))
+    A['cond'] = f"{A['model']}@{A['tier'] or 'standard'}/{A['effort']}"
+    A['key'] = f"{A['model']}{'@' + A['tier'] if A['tier'] else ''}/{A['effort']}" if A['model'] else args.controller
+    A['label'] = (f"{'Gemini' if A['provider'] == 'gemini' else 'GPT'} {A['model']}{' ' + A['tier'] if A['tier'] else ''} "
+                  f"(추론 {A['effort']})") if A['model'] else None
 COLS = math.ceil(math.sqrt(N))
 ROWS = math.ceil(N / COLS)
 OFFS = [np.array([(i // COLS - (ROWS - 1) / 2) * args.room_pitch, (i % COLS - (COLS - 1) / 2) * args.room_pitch, 0.])
@@ -364,12 +416,32 @@ class Prices:
                 pass
             self.source, self.checked = str(m.get('source', '')), str(m.get('checked_on', ''))
 
+    @classmethod
+    def free(cls):
+        p = cls.__new__(cls)
+        p.ok, p.inp, p.cached, p.out, p.source, p.checked = True, 0., 0., 0., '', 'mock'
+        return p
+
     def cost(self, u):
         if not self.ok or not u:
             return None
         cached = u.get('cached_input_tokens') or 0
         fresh = (u.get('input_tokens') or 0) - cached
         return (fresh * self.inp + cached * self.cached + (u.get('output_tokens') or 0) * self.out) / 1e6
+
+
+class MockClient:
+    """돈 안 드는 시험용 정책: 정해진 시간만큼 기다렸다가 제자리 유지, 두 번째 호출에서 done."""
+
+    def __init__(self, delay):
+        self.delay = delay
+
+    def __call__(self, obs):
+        time.sleep(self.delay)
+        return dict(status='ok', latency=self.delay, reasoning_summary='mock',
+                    usage=dict(input_tokens=1000, cached_input_tokens=0, output_tokens=50, reasoning_tokens=0),
+                    action=dict(target_mm=obs['pad_mm'], pitch_rad=obs['pitch_rad'], gripper='keep',
+                                done=obs['step'] >= 1, note='mock'))
 
 
 class SmolVLA:
@@ -535,40 +607,88 @@ def run():
         R = rot_from_quat(q)
         return bp + R @ cam_t, R @ cam_R
 
-    # 정책
+    # 정책. LLM 제어기는 '팔(arm)' 단위: 모델 하나 = 방 묶음 하나 = 예산 장부 항목 하나
     policy = None
-    prices = Prices(args.prices, args.gpt_model, args.gpt_tier)
+    ledger = json.loads(args.ledger.read_text()) if args.ledger.exists() else {}
+    for A in ARMS:
+        A['prices'] = Prices(args.prices, A['model'], A['tier']) if A['provider'] != 'mock' else Prices.free()
+        A['spent_before'] = float(ledger.get(A['cond'], {}).get('spent_usd', 0.)) if args.controller == 'gpt' else 0.
+        A['spent'] = A['spent_before']            # 이 조건의 누적 추정 비용 (이전 실행 포함)
+        A['ep_costs'] = []                        # 끝난 회차의 비용(다음 회차 예상치)
+        if args.controller != 'gpt':
+            continue
+        if not A['prices'].ok:
+            raise SystemExit(f"가격표에 {A['model']} 단가가 없습니다: {args.prices} (예산 검사를 할 수 없어 실행하지 않음)")
+        if A['provider'] == 'mock':
+            A['policy'] = MockClient(float(A['effort']))
+        else:
+            if A['provider'] == 'gemini':
+                import gemini_policy as mod
+            else:
+                import gpt_policy as mod
+            A['policy'] = mod.Client(A['model'], A['effort'], args.output / 'api_usage.jsonl', service_tier=A['tier'])
+        print(f"BUDGET {A['cond']}: 이전 누적 ${A['spent_before']:.3f} / 상한 ${args.gpt_budget:.2f} · 방 {A['rooms']}", flush=True)
+        if A['spent_before'] >= args.gpt_budget:
+            raise SystemExit(f"{A['cond']} 예산 소진 (${A['spent_before']:.2f})")
     if args.controller == 'smolvla':
         if not args.smolvla_ckpt:
             raise SystemExit('--smolvla-ckpt 필요')
         policy = SmolVLA()
-    elif args.controller == 'gpt':
-        import gpt_policy
-        if not prices.ok:
-            raise SystemExit(f'가격표에 {args.gpt_model} 단가가 없습니다: {args.prices} (예산 검사를 할 수 없어 실행하지 않음)')
-        policy = gpt_policy.Client(args.gpt_model, args.gpt_effort, args.output / 'api_usage.jsonl', service_tier=args.gpt_tier)
-    cond = f"{args.gpt_model}@{args.gpt_tier or 'standard'}/{args.gpt_effort}"
-    ledger = json.loads(args.ledger.read_text()) if args.ledger.exists() else {}
-    spent_before = float(ledger.get(cond, {}).get('spent_usd', 0.)) if args.controller == 'gpt' else 0.
-    spent = [spent_before]                        # 이 조건의 누적 추정 비용 (이전 실행 포함)
-    if args.controller == 'gpt':
-        print(f'BUDGET {cond}: 이전 누적 ${spent_before:.3f} / 상한 ${args.gpt_budget:.2f}', flush=True)
-        if spent_before >= args.gpt_budget:
-            raise SystemExit(f'{cond} 예산 소진 (${spent_before:.2f})')
+    prices = ARMS[0]['prices']
 
     def save_ledger():
         if args.controller != 'gpt':
             return
         led = json.loads(args.ledger.read_text()) if args.ledger.exists() else {}
-        e = led.setdefault(cond, dict(spent_usd=0., budget_usd=args.gpt_budget, runs={}))
-        e['spent_usd'] = round(spent[0], 6)
-        e['budget_usd'] = args.gpt_budget
-        e['runs'][str(args.output)] = round(spent[0] - spent_before, 6)
+        for A in ARMS:
+            e = led.setdefault(A['cond'], dict(spent_usd=0., budget_usd=args.gpt_budget, runs={}))
+            e['spent_usd'] = round(A['spent'], 6)
+            e['budget_usd'] = args.gpt_budget
+            e['runs'][str(args.output)] = round(A['spent'] - A['spent_before'], 6)
+        args.ledger.parent.mkdir(parents=True, exist_ok=True)
         args.ledger.write_text(json.dumps(led, indent=2))
 
     pool = cf.ThreadPoolExecutor(max_workers=N)
 
-    rngs = [np.random.default_rng(args.seed + 7919 * i) for i in range(N)]
+    # 계획기(상위 판단)
+    planner_client, PLAN = None, dict(spent=0., spent_before=0., cond=None, prices=None)
+    if args.planner == 'gpt':
+        PLAN['prices'] = Prices(args.prices, args.planner_model, None)
+        if not PLAN['prices'].ok:
+            raise SystemExit(f'가격표에 {args.planner_model} 단가가 없습니다')
+        PLAN['cond'] = f'planner:{args.planner_model}@standard/{args.planner_effort}'
+        led0 = json.loads(args.planner_ledger.read_text()) if args.planner_ledger.exists() else {}
+        PLAN['spent'] = PLAN['spent_before'] = float(led0.get(PLAN['cond'], {}).get('spent_usd', 0.))
+        print(f"PLANNER_BUDGET {PLAN['cond']}: 이전 누적 ${PLAN['spent_before']:.3f} / 상한 ${args.planner_budget:.2f}", flush=True)
+        if PLAN['spent'] >= args.planner_budget:
+            raise SystemExit('계획기 예산 소진')
+        planner_client = PL.GptPlanner(args.planner_model, args.planner_effort, args.output / 'planner_usage.jsonl')
+    elif args.planner == 'qwen':
+        import qwen_planner
+        planner_client = qwen_planner.Client(args.planner_ckpt)
+
+    def plan_call(inp):
+        if args.planner == 'gpt' and PLAN['spent'] >= args.planner_budget:
+            return dict(status='budget', action=dict(action='finish', item_id=0, material='none', bin_tag=0,
+                                                     sub_instruction='', rationale='budget'), latency=0.)
+        out = planner_client(inp)
+        if args.planner == 'gpt':
+            out['cost'] = PLAN['prices'].cost(out.get('usage'))
+            PLAN['spent'] += out['cost'] or 0.
+        return out
+
+    def save_planner_ledger():
+        if args.planner != 'gpt':
+            return
+        led = json.loads(args.planner_ledger.read_text()) if args.planner_ledger.exists() else {}
+        e = led.setdefault(PLAN['cond'], dict(spent_usd=0., budget_usd=args.planner_budget, runs={}))
+        e['runs'][str(args.output)] = round(PLAN['spent'] - PLAN['spent_before'], 6)
+        e['spent_usd'] = round(sum(e['runs'].values()), 6)
+        e['budget_usd'] = args.planner_budget
+        args.planner_ledger.parent.mkdir(parents=True, exist_ok=True)
+        args.planner_ledger.write_text(json.dumps(led, indent=2))
+
+    rngs = [np.random.default_rng(args.seed + 7919 * (i % PER)) for i in range(N)]   # 모델끼리 같은 배치
     trials = []
 
     # ---------------- 방 하나의 회차 (생성기). yield 종류:
@@ -720,7 +840,7 @@ def run():
             go(CARRY_P, PT, CLOSED, 5)
             go(CARRY_P, PT, CLOSED, 2)
         else:
-            j = cur[i]['bin_kind'].index(kind)
+            j = cur[i]['bin_kind'].index(place_target[i] or kind)    # 계획기가 고른 수거함(기본은 정답)
             bx, by = to_base(i, (BIN_XS[j], BIN_Y, 0.))[:2]
             bz = BIN_STAND_H + BIN_FLOOR + BIN_WALL_H + .015 + s['grasp']
             go(((bx + CARRY_P[0]) / 2, by / 2, bz + .05), PT, CLOSED, 4)
@@ -736,10 +856,180 @@ def run():
         return teacher_goals[i]
 
     teacher_goals = [None] * N
+    place_target = [None] * N     # 계획기가 고른 수거함의 재질(None이면 물체의 실제 재질)
 
-    def skill(i, skill_name, kind, rec, ep_dir):
-        """하위 지시 하나의 팔 동작. 제어기만 다르다."""
-        text = (f'pick up the {NAMES[kind]}' if skill_name == 'pick' else f'put the {NAMES[kind]} in the bin')
+    # ---- 닫힌 고리 전문가: 지금 상태(측정 패드·그리퍼 간격·정답 물체 위치)에서 다음 목표를 정하는 규칙.
+    #      같은 규칙을 가상 상태로 굴려 청크 라벨(SmolVLA 학습 목표)도 만든다. teacher_plan(열린 고리)은 그대로 둔다.
+    E_SPEED = dict(approach=.013, descend=.013, fine=.005, lift_slow=.005, lift=.0125, carry=.018)
+    GRIP_W = {'can': .032, 'bottle': .030, 'carton': .030}      # 쥐었을 때 손가락 간격(물체 폭)
+    EXPERT_PITCH = dict(TEACHER_PITCH)                          # 잡는 기울기(기본 교사와 같음: 캔 .6, 나머지 .8)
+    if args.can_grasp_pitch is not None:
+        EXPERT_PITCH['can'] = args.can_grasp_pitch
+    CARRY_PREF = {'can': args.can_carry_pitch} if args.can_carry_pitch is not None else {}
+    CHUNK = 16
+
+    def gap_of(q4):
+        return .022 + 2 * q4
+
+    def expert_ctx(i, skill_name, kind):
+        """기술 시작 때 한 번: 목표 좌표(정답 위치)와 경로 전체에서 IK가 닿는 하나의 기울기."""
+        s = ITEM[kind]
+        ctx = dict(skill=skill_name, kind=kind, w=GRIP_W[kind])
+        if skill_name == 'pick':
+            g0 = to_base(i, grasp_point(i, kind))
+            ctx['g0'] = g0
+            way = [g0 + [0, 0, .06], g0, g0 + [0, 0, .10], CARRY_P]
+            base_pitch = EXPERT_PITCH.get(kind, PITCH)
+        else:
+            j = cur[i]['bin_kind'].index(place_target[i] or kind)      # 계획기가 고른 수거함(기본은 정답)
+            bc = to_base(i, (BIN_XS[j], BIN_Y, 0.))
+            bz = BIN_STAND_H + BIN_FLOOR + BIN_WALL_H + .015 + s['grasp']
+            ctx['bc'], ctx['bz'] = bc[:2], bz
+            way = [np.r_[bc[:2], bz + .03], np.r_[bc[:2], bz], np.r_[bc[0] - .02, bc[1], bz + .06], CARRY_P]
+            base_pitch = float(K.fk(joints(i)[:4], shoulder)[1])       # 들고 온 기울기 유지(돌리면 빠진다)
+        def reach(ws, p0):
+            for pp in (p0, p0 - .15, p0 + .15, p0 - .3, p0 - .45):
+                if all(K.ik(np.asarray(w_, float), pp, shoulder) is not None for w_ in ws):
+                    return pp
+            return None
+        if skill_name == 'pick':
+            gpch = reach(way[:2], base_pitch)                      # 잡는 기울기: 재질별 기본값 우선(교사와 같게)
+            ctx['grasp_pitch'] = gpch if gpch is not None else base_pitch
+            cpch = reach(way[2:], CARRY_PREF.get(kind, ctx['grasp_pitch']))   # 들기 끝·운반 자세가 닿는 기울기(쥔 뒤 천천히 바꿈)
+            ctx['carry_pitch'] = cpch if cpch is not None else ctx['grasp_pitch']
+        else:
+            ppch = reach(way[:2], base_pitch)
+            ctx['grasp_pitch'] = ctx['carry_pitch'] = ppch if ppch is not None else base_pitch
+        ctx['pitch'] = ctx['grasp_pitch']
+        ctx['pitch_warn'] = (skill_name == 'pick' and gpch is None)
+        return ctx
+
+    E_TOL = .004          # 위치 허용 오차(관절 처짐으로 남는 2~4 mm 정상 오차를 넘는 값)
+    E_CLOSED_GAP = .008   # 이보다 좁으면 다 닫힌 것(패드가 두꺼워 물체를 쥐어도 간격 공식 값은 약 4 mm)
+    E_DWELL = 4           # 다 닫힌 뒤 들기 전에 기다리는 결정 수(교사는 5결정 기다렸다)
+
+    def expert_core(v, ctx):
+        """v = dict(pad, q4, gp, between). 반환 (목표 패드, 그리퍼 명령, 단계, 끝남).
+        목표는 모두 절대 경유점(측정값 + Δ로 주면 처짐이 쌓여 밀린다)."""
+        pad, gap, w = np.asarray(v['pad'], float), gap_of(v['q4']), ctx['w']
+
+        def toward(p, sp):
+            p = np.asarray(p, float)
+            d = p - pad
+            n = np.linalg.norm(d)
+            return p if n <= sp else pad + d * sp / n
+
+        if ctx['skill'] == 'pick':
+            g0, gp = ctx['g0'], np.asarray(v['gp'], float)
+            lift_z = g0[2] + .10
+            if gap <= w + .004:                              # 닫혔거나 닫는 중
+                if not v['between']:                         # 손가락 사이에 대상이 없다 → 열고 위로
+                    return toward((*pad[:2], g0[2] + .04), E_SPEED['descend']), PICK_OPEN, 'reopen', False
+                if pad[2] < g0[2] + .015 and (gap > E_CLOSED_GAP or v.get('dwell', 0) < E_DWELL):
+                    return np.r_[gp[:2], max(g0[2], pad[2] - .002)], CLOSED, 'close', False   # 다 닫고 몇 결정 더 기다려 쥠을 굳힌다
+                if pad[2] < lift_z - .010:                   # 곧게 든다(교사와 같은 12.5 mm/결정). xy는 닫은 순간 위치
+                    return toward((*ctx.get('grip_xy', gp[:2]), lift_z), E_SPEED['lift']), CLOSED, 'lift', False
+                done = np.linalg.norm(pad - CARRY_P) < .006
+                return toward(CARRY_P, E_SPEED['carry']), CLOSED, 'hold' if done else 'carry', done
+            d = np.linalg.norm(gp[:2] - pad[:2])
+            above = gp[2] + .06                              # 물체 위 60 mm에서 xy를 맞추고 수직으로 내린다
+            if pad[2] < above - .005:                        # 내려가는 중
+                if d >= .008:                                # 어긋났다(밀렸거나 처짐) → 다시 위로
+                    return toward((*pad[:2], above), E_SPEED['descend']), PICK_OPEN, 'rise', False   # 옆으로 가지 않고 곧게 위로
+                if abs(pad[2] - gp[2]) < E_TOL and d < E_TOL:
+                    return gp, CLOSED, 'close', False
+                if d < E_TOL and pad[2] < gp[2] + .012 and v.get('stall', 0) >= 2:   # 더 못 내려감(손끝이 바닥에 닿음) → 그 자리에서 닫기
+                    return np.r_[gp[:2], pad[2]], CLOSED, 'close', False
+                sp = E_SPEED['fine'] if pad[2] < gp[2] + .022 else E_SPEED['descend']
+                return toward(gp, sp), PICK_OPEN, 'descend', False
+            if d < E_TOL:
+                return toward(gp, E_SPEED['descend']), PICK_OPEN, 'descend', False
+            return toward((*gp[:2], above), E_SPEED['approach']), PICK_OPEN, 'approach', False
+        bc, bz = ctx['bc'], ctx['bz']
+        if v['between'] and gap <= w + .004:                 # 들고 있다
+            if np.linalg.norm(pad[:2] - bc) > E_TOL:
+                return toward((*bc, bz + .03), E_SPEED['carry']), CLOSED, 'to_bin', False
+            if pad[2] > bz + E_TOL:
+                return toward((*bc, bz), E_SPEED['fine']), CLOSED, 'lower', False
+            return np.r_[bc, bz], OPEN, 'release', False
+        if pad[2] < bz + .055 and np.linalg.norm(pad[:2] - bc) < .03:
+            return toward((bc[0] - .02, bc[1], bz + .06), E_SPEED['approach']), OPEN, 'retreat', False
+        done = np.linalg.norm(pad - CARRY_P) < .006
+        return toward(CARRY_P, E_SPEED['carry']), .012, 'hold' if done else 'home', done
+
+    def expert_label(i, ctx):
+        """지금 상태의 전문가 행동 + 가상으로 굴린 청크(16×5) + 단계·라벨 가능 여부."""
+        kind = ctx['kind']
+        q = joints(i)
+        pad = to_base(i, pad_world(i))
+        off = pad - K.fk(q[:4], shoulder)[0]                  # 측정 패드와 FK 차이(처짐 보정)
+        p_item, q_item = item_pose(i, kind)
+        tilt = math.degrees(math.acos(np.clip(rot_from_quat(q_item)[2, 2], -1, 1)))
+        gp = to_base(i, grasp_point(i, kind))
+        between = np.linalg.norm(gp - pad) < .012 if ctx['skill'] == 'pick' else bool(held_now(i, kind))
+        out = dict(phase=None, labelable=True, done=False, gap=gap_of(q[4]), tilt=tilt,
+                   pad_mm=(pad * 1000).round(1).tolist(), item_mm=(gp * 1000).round(1).tolist())
+        if not between and (tilt > 25 or p_item[2] < TABLE_H - .01) and ctx['skill'] == 'pick':
+            out.update(labelable=False, why='item fallen')
+            return out
+        if ctx['skill'] == 'pick':                           # 하강 정체 기억: 물체 근처에서 1 mm도 못 내려간 결정 수
+            lz = ctx.get('last_z')
+            ctx['stall'] = ctx.get('stall', 0) + 1 if (lz is not None and pad[2] > lz - .001 and pad[2] < gp[2] + .015
+                                                         and gap_of(q[4]) > ctx['w'] + .004) else 0
+            ctx['last_z'] = pad[2]
+        if ctx['skill'] == 'pick' and gap_of(q[4]) < E_CLOSED_GAP and between and pad[2] < ctx['g0'][2] + .015:
+            ctx['dwell'] = ctx.get('dwell', 0) + 1           # 다 닫힌 채 기다린 결정 수(기억)
+        elif gap_of(q[4]) > ctx['w'] + .004:
+            ctx['dwell'] = 0
+        pitch_now = float(K.fk(q[:4], shoulder)[1])
+        v = dict(pad=pad, q4=float(q[4]), gp=gp, between=between, dwell=ctx.get('dwell', 0), pitch=pitch_now, stall=ctx.get('stall', 0))
+        chunk = []
+        for k in range(CHUNK):
+            tgt, grip, phase, done = expert_core(v, ctx)
+            held_phase = phase in ('lift', 'carry', 'to_bin', 'lower', 'release') or (phase == 'hold' and ctx['skill'] == 'pick')
+            if phase == 'lift' and k == 0:                    # 쥔 무게로 어깨가 처져 −x로 밀린다 → xy 오차만큼 더 앞을 명령(비례 보정)
+                err_xy = np.asarray(tgt[:2]) - v['pad'][:2]
+                tgt = np.r_[np.asarray(tgt[:2]) + .8 * np.clip(err_xy, -.01, .01), tgt[2]]
+            if held_phase:                                    # 쥔 동안: 운반 기울기로 결정당 0.03 rad 이내로만 바꾼다
+                pc = v['pitch'] + float(np.clip(ctx['carry_pitch'] - v['pitch'], -.03, .03))
+            else:
+                pc = ctx['grasp_pitch']
+            qq = K.ik(np.asarray(tgt) - off, pc, shoulder)
+            if qq is None:                                    # 대체 기울기(쥐지 않은 단계는 넓게, 쥔 단계는 좁게)
+                for dp in ((.15, -.15, -.3, .3, -.45) if not held_phase else (.02, -.02, .04, -.04)):
+                    qq = K.ik(np.asarray(tgt) - off, pc + dp, shoulder)
+                    if qq is not None:
+                        pc += dp
+                        break
+            if qq is None:
+                if k == 0:
+                    out.update(labelable=False, why='IK')
+                    return out
+                chunk.append(chunk[-1])
+                continue
+            chunk.append(np.r_[qq, grip].tolist())
+            if k == 0:
+                out.update(phase=phase, done=done, pitch_cmd=round(pc, 3))
+                if phase == 'close' and 'grip_xy' not in ctx:
+                    ctx['grip_xy'] = np.asarray(gp[:2], float)      # 닫기 시작한 순간의 물체 xy(들 때 기준)
+                elif phase == 'reopen':
+                    ctx.pop('grip_xy', None)
+            # 가상 상태 갱신: 패드는 명령 위치로, 그리퍼는 결정당 .012씩(쥔 물체 폭에서 멈춤), 쥔 물체는 패드와 같이 움직임
+            moved = np.asarray(tgt) - v['pad']
+            q4n = v['q4'] + float(np.clip(grip - v['q4'], -STEP_LIMIT[4], STEP_LIMIT[4]))
+            held_v = v['between'] and gap_of(q4n) < ctx['w'] + .004
+            if ctx['skill'] == 'place' and grip >= OPEN - 1e-6 and gap_of(q4n) > ctx['w'] + .004:
+                held_v, v['between'] = False, False
+            gp_n = v['gp'] + (moved if held_v else 0)
+            btw = v['between'] if ctx['skill'] == 'place' else bool(np.linalg.norm(gp_n - np.asarray(tgt)) < .012)
+            dw = v['dwell'] + 1 if (phase == 'close' and gap_of(q4n) < E_CLOSED_GAP) else (0 if grip > 0 else v['dwell'])
+            v = dict(pad=np.asarray(tgt, float), q4=q4n, gp=gp_n, between=btw, dwell=dw, pitch=pc, stall=0)
+        out['action'], out['chunk'] = chunk[0], chunk
+        return out
+
+    def skill(i, skill_name, kind, rec, ep_dir, text=None):
+        """하위 지시 하나의 팔 동작. 제어기만 다르다. text: 계획기가 준 하위 지시(없으면 기본 문장)"""
+        text = text or (f'pick up the {NAMES[kind]}' if skill_name == 'pick' else f'put the {NAMES[kind]} in the bin')
         t0 = clock.get_current_time()
         r = dict(skill=skill_name, kind=kind, instruction=text, decisions=0, calls=0, infer_wall_s=0., api=[])
         vs[i].update(phase=('집기' if skill_name == 'pick' else '놓기') + f' — "{text}"', note='')
@@ -790,8 +1080,39 @@ def run():
                           f'meas_vs_fkmeas_mm={np.round((pad_meas - pad_fk_meas) * 1000, 1).tolist()} '
                           f'base_roll={roll:.2f} pitch={pitch:.2f} z={base_pose(i)[0][2]*1000:.1f}mm', flush=True)
                 r['decisions'] += 1
+        elif args.controller == 'expert':
+            ctx = expert_ctx(i, skill_name, kind)
+            r['pitch'] = dict(grasp=round(ctx['grasp_pitch'], 3), carry=round(ctx['carry_pitch'], 3))
+            held_frames = 0
+            for n in range(args.expert_max):
+                lab = expert_label(i, ctx)
+                if not lab['labelable']:
+                    r['error'] = f"unlabelable: {lab.get('why')}"
+                    dlog(i, 'expert_step', instruction=text, step=n, labelable=False, why=lab.get('why'),
+                         tilt=round(lab['tilt'], 1), pad_mm=lab['pad_mm'], item_mm=lab['item_mm'])
+                    break
+                a = np.asarray(lab['action'])
+                if demo is not None:
+                    img = yield ('image',)
+                    Image.fromarray(img).save(demo / 'frames' / f'{n:03d}.jpg', quality=92)
+                    steps.write(json.dumps(dict(t=n, state=state5(i), action=a.tolist(), label=a.tolist(), chunk=lab['chunk'],
+                                                phase=lab['phase'], actor='expert', labelable=True, gap=round(lab['gap'], 5),
+                                                pad_mm=lab['pad_mm'], item_mm=lab['item_mm'], tilt=round(lab['tilt'], 1))) + '\n')
+                cmd = arm_step(i, a)
+                dlog(i, 'expert_step', instruction=text, step=n, step_phase=lab['phase'], state=state5(i), action=a.round(5).tolist(),
+                     gap_mm=round(lab['gap'] * 1000, 1), pitch_cmd=lab.get('pitch_cmd'), pad_mm=lab['pad_mm'], item_mm=lab['item_mm'], tilt=round(lab['tilt'], 1))
+                for _ in range(SUB):
+                    yield ('tick', (0., 0.), cmd)
+                r['decisions'] += 1
+                r.setdefault('phases', {})
+                r['phases'][lab['phase']] = r['phases'].get(lab['phase'], 0) + 1
+                if lab['done']:
+                    held_frames += 1
+                    if held_frames >= args.hold_frames:
+                        r['done_by_expert'] = True
+                        break
         elif args.controller == 'smolvla':
-            horizon = 46 if skill_name == 'pick' else 36
+            horizon = args.horizon_pick if skill_name == 'pick' else args.horizon_place
             reset = True
             for n in range(horizon):
                 img = yield ('image',)
@@ -819,8 +1140,10 @@ def run():
             history = []
             max_calls = 20 if skill_name == 'pick' else 15
             target = joints(i)
+            A = ARMS[ARM_OF[i]]
+            r['sync_wall_s'] = 0.
             for n in range(max_calls):
-                if spent[0] >= args.gpt_budget:
+                if A['spent'] >= args.gpt_budget:
                     r['error'] = 'budget'
                     break
                 img = yield ('image',)
@@ -836,19 +1159,27 @@ def run():
                     dcount[i] += 1
                 w0 = time.monotonic()
                 out = yield ('policy', obs)
-                r['infer_wall_s'] += time.monotonic() - w0
-                vs[i]['infer'] += time.monotonic() - w0
+                # 응답 대기 = 이 방 자기 호출의 지연(클라이언트가 요청~응답으로 잰 값).
+                # 다른 방(다른 모델)의 응답을 함께 기다린 동기화 시간은 sync_wall_s로 따로 둔다.
+                own = out.get('latency')
+                own = (time.monotonic() - w0) if own is None else own
+                r['infer_wall_s'] += own
+                r['sync_wall_s'] += max(0., time.monotonic() - w0 - own)
+                vs[i]['infer'] += own
+                if args.video:
+                    vwait(i, own, A['label'])
                 vs[i]['note'] = ((out.get('action') or {}).get('note') or out.get('status') or '')
                 r['calls'] += 1
                 usage = out.get('usage')
-                c = prices.cost(usage)
+                c = A['prices'].cost(usage)
                 if c is not None:
-                    spent[0] += c
+                    A['spent'] += c
                 r['api'].append(dict(usage=usage, cost=c, latency=out.get('latency'), status=out.get('status')))
                 act = out.get('action') or {}
                 if out.get('status') != 'ok':
                     history.append(dict(step=n, error=out.get('status')))
                     dlog(i, 'gpt_call', instruction=text, step=n, status=out.get('status'), error=out.get('error'),
+                         provider=A['provider'], model=A['model'], tier=A['tier'], effort=A['effort'],
                          latency_s=out.get('latency'), usage=usage, cost_usd=c, image=obs.get('save_image') and img_rel)
                     continue
                 tgt = np.asarray(act.get('target_mm', np.asarray(pad) * 1000), float) / 1000
@@ -871,8 +1202,8 @@ def run():
                         yield ('tick', (0., 0.), cmd)
                     r['decisions'] += 1
                 p2, _ = K.fk(joints(i)[:4], shoulder)
-                dlog(i, 'gpt_call', instruction=text, step=n, status='ok', model=args.gpt_model, tier=args.gpt_tier,
-                     effort=args.gpt_effort, image=obs.get('save_image') and img_rel,
+                dlog(i, 'gpt_call', instruction=text, step=n, status='ok', provider=A['provider'], model=A['model'],
+                     tier=A['tier'], effort=A['effort'], image=obs.get('save_image') and img_rel,
                      input=dict(pad_mm=obs['pad_mm'], pitch_rad=obs['pitch_rad'], gripper_gap_mm=obs['gripper_gap_mm'],
                                 joints=obs['joints'], history_len=len(obs['history'])),
                      output=act, reasoning_summary=out.get('reasoning_summary', ''),
@@ -903,14 +1234,14 @@ def run():
         rec['skills'].append(r)
         return r
 
-    def find_bin(i, kind, rec):
-        """분류 장소를 보고 AprilTag로 kind 수거함의 중심(방 기준)을 구한다."""
+    def find_bin(i, kind, rec, tid=None):
+        """분류 장소를 보고 AprilTag로 kind 수거함(또는 tid 태그 수거함)의 중심(방 기준)을 구한다."""
         img = yield ('image',)
         found = T.detect(img, T.marker_size(TAG_QUAD))
         Image.fromarray(img).save(rec['dir'] / f'sort-view-{kind}.jpg', quality=90)
         cp, cR = cam_pose(i)
         rec.setdefault('tags_seen', []).append(sorted(found))
-        tid = TAG_OF[kind]
+        tid = tid or TAG_OF[kind]
         if tid not in found:
             Image.fromarray(img).save(rec['dir'] / f'tag-miss-{kind}.png')
             dlog(i, 'tag_detect', target_kind=kind, target_id=tid, seen_ids=sorted(found), found=False)
@@ -948,10 +1279,28 @@ def run():
 
     monitors = [dict() for _ in range(N)]
     cur = [None] * N
+    running = [None] * N         # 진행 중인 회차 기록(예산 예약 계산용)
+
+    def can_start(i):
+        """남은 예산이 이 회차 + 같은 모델의 다른 방에서 진행 중인 회차의 남은 몫(예상)보다 많아야 시작한다."""
+        if args.controller != 'gpt':
+            return True
+        A = ARMS[ARM_OF[i]]
+        left = args.gpt_budget - A['spent']
+        if not A['ep_costs']:
+            return left > 0
+        est = float(np.mean(A['ep_costs'])) * 1.1
+        need = est + sum(est * (1 - len(running[j]['results']) / max(1, len(running[j]['order'])))
+                         for j in A['rooms'] if j != i and running[j] is not None)
+        if left < need:
+            print(f"BUDGET_STOP env{i:02d} {A['cond']}: 남은 ${left:.2f} < 필요 예상 ${need:.2f} → 이 방은 다음 회차를 시작하지 않음",
+                  flush=True)
+            return False
+        return True
     KO = {'can': '캔', 'bottle': '페트병', 'carton': '종이팩'}
-    LABEL = args.label or {'teacher': '교사(정답 좌표 IK)', 'smolvla': 'SmolVLA(미세조정)',
-                           'gpt': f"GPT {args.gpt_model}{' ' + args.gpt_tier if args.gpt_tier else ''} (추론 {args.gpt_effort})"}[args.controller]
-    vs = [dict(phase='준비', note='', infer=0., ep=0, marks='', dir=None, n=0, t0=0.) for _ in range(N)]
+    LABELS = [args.label or {'teacher': '교사(정답 좌표 IK)', 'expert': '전문가(닫힌 고리, 정답 좌표)', 'smolvla': 'SmolVLA(미세조정)', 'gpt': ARMS[ARM_OF[i]]['label']}[args.controller]
+              for i in range(N)]
+    vs = [dict(phase='준비', note='', infer=0., ep=0, marks='', dir=None, n=0, t0=0., holds=[]) for _ in range(N)]
     dlogs = [None] * N           # 회차별 판단 기록(decisions.jsonl): 모델 입력·출력·실행 결과·판정 사건
     dcount = [0] * N
 
@@ -998,7 +1347,7 @@ def run():
             dr.rectangle((x, 0, x + 10 + 9 * len(t) * 2, 26), fill=(0, 0, 0))
             dr.text((x + 6, 4), t, font=F_SMALL, fill=(255, 255, 255))
         sim_t = clock.get_current_time() - st['t0']
-        dr.text((12, 486), f"{LABEL} · 방 {i} · 회차 {st['ep'] + 1} · {st['phase']}", font=F_BIG, fill=(255, 220, 120))
+        dr.text((12, 486), f"{LABELS[i]} · 방 {i} · 회차 {st['ep'] + 1} · {st['phase']}", font=F_BIG, fill=(255, 220, 120))
         dr.text((12, 516), f"시뮬 {sim_t:5.1f} s · 응답 대기 누적 {st['infer']:5.1f} s · 실물 환산 {sim_t + st['infer']:5.1f} s"
                            f"    {st['marks']}", font=F_SMALL, fill=(230, 230, 230))
         if st['note']:
@@ -1007,21 +1356,188 @@ def run():
         canvas.save(st['dir'] / f"{st['n']:05d}.jpg", quality=85)
         st['n'] += 1
 
+    def vwait(i, sec, who):
+        """실물 환산 영상용: 응답을 기다린 만큼 마지막 화면을 멈춰 보여 줄 프레임(띠 표시)을 만든다."""
+        st = vs[i]
+        if st['dir'] is None:
+            return
+        if st['n'] == 0:          # 회차 첫 집기는 주행 없이 바로 시작해 아직 프레임이 없다 → 지금 화면을 한 장 찍는다
+            vframe(i)
+            if st['n'] == 0:
+                return
+        k = st['n'] - 1
+        im = Image.open(st['dir'] / f'{k:05d}.jpg').convert('RGB')
+        dr = ImageDraw.Draw(im)
+        dr.rectangle((640, 392, 1280, 472), fill=(140, 24, 24))
+        dr.text((654, 400), f'응답 기다리는 중  {sec:.1f} s', font=F_BIG, fill=(255, 255, 255))
+        dr.text((654, 432), f'{who} · 기다리는 동안 로봇은 멈춰 있음', font=F_SMALL, fill=(255, 225, 225))
+        name = f'h{k:05d}_{len(st["holds"]):04d}.jpg'
+        im.save(st['dir'] / name, quality=85)
+        st['holds'].append((k, name, sec))
+
     def vencode(i):
         st = vs[i]
         if st['dir'] is None or st['n'] == 0:
             return
-        out = st['dir'].parent / 'video_2x.mp4'
-        encoders.append(subprocess.Popen(['bash', '-c', f'ffmpeg -loglevel error -y -framerate {8} -i "{st["dir"]}/%05d.jpg" '
-                                          f'-c:v libx264 -pix_fmt yuv420p -crf 23 "{out}" && rm -r "{st["dir"]}"']))
+        out = st['dir'].parent / 'video_2x.mp4'              # 시뮬 시간(대기 없음), 2배속
+        cmd = (f'ffmpeg -loglevel error -y -framerate {8} -i "{st["dir"]}/%05d.jpg" '
+               f'-c:v libx264 -pix_fmt yuv420p -crf 23 "{out}"')
+        if st['holds']:                                      # 실물 환산(응답 대기만큼 화면 멈춤), 2배속
+            by = {}
+            for k, name, sec in st['holds']:
+                by.setdefault(k, []).append((name, sec))
+            lines = []
+            for k in range(st['n']):
+                lines += [f"file '{k:05d}.jpg'", 'duration 0.125']
+                for name, sec in by.get(k, []):
+                    lines += [f"file '{name}'", f'duration {max(.125, sec / 2):.3f}']
+            lines.append(f"file '{st['n'] - 1:05d}.jpg'")
+            (st['dir'] / 'realtime.txt').write_text('\n'.join(lines) + '\n')
+            rt = st['dir'].parent / 'video_realtime_2x.mp4'
+            cmd += (f' && ffmpeg -loglevel error -y -f concat -safe 0 -i "{st["dir"]}/realtime.txt" -fps_mode cfr -r 8 '
+                    f'-c:v libx264 -pix_fmt yuv420p -crf 23 "{rt}"')
+        encoders.append(subprocess.Popen(['bash', '-c', cmd + f' && rm -r "{st["dir"]}"']))
         st['dir'] = None
+
+    def do_item(i, kind, rec, d, lay, mon, tag=None, texts=(None, None), stop_if_not_picked=False):
+        """쓰레기 하나: 받침 앞 → 집기 → 분류 장소 → 태그로 수거함 찾기 → 놓기 → 판정.
+        tag: 계획기가 고른 수거함 태그(없으면 실제 재질의 태그). 판정은 항상 실제 재질 기준."""
+        tag = tag or TAG_OF[kind]
+        tag_kind = {v: k for k, v in TAG_OF.items()}[tag]
+        place_target[i] = tag_kind
+        res = dict(kind=kind, bin_tag=tag)
+        t_item = clock.get_current_time()
+        mon['kind'] = kind
+        vs[i].update(phase=f'주행: 쓰레기 받침으로 ({KO[kind]} 차례)', note='')
+        ok = yield from nav_to(i, HOME, rec)
+        r = yield from skill(i, 'pick', kind, rec, d, text=texts[0])
+        res['pick'] = dict(sim_s=r['sim_s'], infer_wall_s=r['infer_wall_s'], calls=r['calls'])
+        res['picked'] = bool(held_now(i, kind)) if stop_if_not_picked else mon['held'][kind]
+        res['wrong_pick'] = [k for k in ITEM if k != kind and mon['held'][k] and k not in rec.get('done_kinds', [])]
+        yield from top(i, d, f'{kind}-picked')
+        if stop_if_not_picked and not res['picked']:
+            res.update(success=False, pick_failed=True, item_sim_s=clock.get_current_time() - t_item)
+            dlog(i, 'item_attempt', item=kind, picked=False)
+            mon['kind'] = None
+            return res
+        vs[i].update(phase='주행: 분류 장소로', note='')
+        yield from nav_back(i, .12, rec)
+        ok = ok and (yield from nav_to(i, SORT_VIEW, rec))
+        vs[i]['phase'] = f'AprilTag로 태그 {tag} 수거함 찾기'
+        yield from top(i, d, f'{kind}-sortview')
+        target = (yield from find_bin(i, kind, rec, tid=tag)) if ok else None
+        if target is None:
+            res['error'] = 'bin not found' if ok else rec.get('nav_fail', 'nav')
+        else:
+            (bx, by), yaw = target
+            park = (bx - PARK_D * math.cos(yaw), by - PARK_D * math.sin(yaw), yaw)
+            j = lay['bin_kind'].index(tag_kind)
+            res['bin_est_err_m'] = round(float(np.hypot(bx - BIN_XS[j], by - BIN_Y)), 4)
+            res['held_before_place'] = bool(held_now(i, kind))
+            vs[i]['phase'] = f'주행: 태그 {tag} 수거함 앞으로 (태그 추정 오차 {res["bin_est_err_m"] * 100:.1f} cm)'
+            ok = yield from nav_to(i, park, rec)
+            monitors[i].setdefault('released', set()).add(kind)   # 놓기 단계부터는 손에서 떨어지는 게 정상
+            r = yield from skill(i, 'place', kind, rec, d, text=texts[1])
+            res['place'] = dict(sim_s=r['sim_s'], infer_wall_s=r['infer_wall_s'], calls=r['calls'])
+            yield from top(i, d, f'{kind}-placed')
+            vs[i].update(phase='뒤로 빠짐', note='')
+            yield from nav_back(i, .15, rec)
+        # 판정: 물체가 어느 수거함 안에 안착했나(실제 재질 기준)
+        for _ in range(10):
+            yield ('tick', (0., 0.), None)
+        res['final_bin'] = bin_of(i, kind, lay)
+        res['success'] = res['final_bin'] == kind and mon['settled'][kind] >= .5
+        res['t_held'] = mon['t_held'].get(kind)
+        res['t_drop'] = mon.get('t_drop', {}).get(kind)
+        res['t_settled'] = mon['t_settled'].get(kind)
+        res['item_sim_s'] = clock.get_current_time() - t_item
+        rec['results'].append(res)
+        dlog(i, 'item_result', item=res['kind'], **{k: v for k, v in res.items() if k not in ('pick', 'place', 'kind')})
+        vs[i]['marks'] += f"{KO[kind]} {'성공' if res['success'] else '실패'}   "
+        rec.setdefault('done_kinds', []).append(kind)
+        mon['kind'] = None
+        place_target[i] = None
+        return res
+
+    def plan_loop(i, e, rec, d, lay, mon):
+        """계획기 순환: 결정 지점마다 인식 결과 글 → 계획기 → 실행(집어 넣기 / 다시 보기 / 재시도 / 건너뛰기 / 끝)."""
+        prng = np.random.default_rng(args.seed * 1000 + 7919 * (i % PER) + e)     # 인식 잡음(같은 배치 = 같은 잡음)
+        xy = {k: (to_base(i, item_pose(i, k)[0])[:2] * 1000) for k in ITEM}
+        percep = PL.Perception(xy, prng)
+        remaining, close_ids, history, tries = set(percep.items), set(), [], {}
+        rec['planner'] = dict(kind=args.planner, calls=0, look_again=0, retries=0, skips=0, invalid=0, wait_s=0.)
+        for n_dec in range(16):
+            if not remaining:
+                break
+            inp = PL.planner_input('Sort the three kinds of trash', percep.scene(remaining, close_ids), history)
+            vs[i].update(phase='계획기 판단 중', note='')
+            out = yield ('plan', inp)
+            rec['planner']['calls'] += 1
+            rec['planner']['wait_s'] += out.get('latency') or 0.
+            vs[i]['infer'] += out.get('latency') or 0.
+            if args.video and out.get('latency'):
+                vwait(i, out['latency'], f'계획기 {args.planner}')
+            dec = out.get('action') or {}
+            dlog(i, 'plan_call', planner=args.planner, step=n_dec, input=inp, decision=dec, status=out.get('status'),
+                 error=out.get('error'), rationale=dec.get('rationale'), reasoning_summary=out.get('reasoning_summary', ''),
+                 latency_s=out.get('latency'), usage=out.get('usage'), cost_usd=out.get('cost'),
+                 truth={str(n): it['kind'] for n, it in percep.items.items()})
+            act, n = dec.get('action'), dec.get('item_id')
+            vs[i]['note'] = (dec.get('rationale') or '')[:110]
+            if act == 'finish':
+                break
+            if n not in remaining or act not in ('pick_place', 'look_again', 'retry', 'skip'):
+                rec['planner']['invalid'] += 1
+                history.append(dict(event='invalid_decision', detail=f'{act} {n}'))
+                continue
+            if act == 'look_again':
+                rec['planner']['look_again'] += 1
+                vs[i]['phase'] = f'물체 {n} 가까이 다시 보기'
+                for _ in range(int(15. / TICK)):                    # 다시 보기에 드는 시간(대역, mission_sim과 같게)
+                    yield ('tick', (0., 0.), None)
+                close_ids.add(n)
+                history.append(dict(event='looked_again', item_id=n))
+                continue
+            if act == 'skip':
+                rec['planner']['skips'] += 1
+                remaining.discard(n)
+                history.append(dict(event='skipped', item_id=n))
+                continue
+            kind = percep.items[n]['kind']
+            mat = dec.get('material') if dec.get('material') in ITEM else kind
+            tag = dec.get('bin_tag') if dec.get('bin_tag') in (1, 2, 3) else TAG_OF[mat]
+            if act == 'retry':
+                rec['planner']['retries'] += 1
+            tries[n] = tries.get(n, 0) + 1
+            slot = PL.slot_word(xy[kind][1])
+            texts = (dec.get('sub_instruction') or PL.sub_instruction(mat, slot), PL.sub_instruction(mat, slot, 'place'))
+            res = yield from do_item(i, kind, rec, d, lay, mon, tag=tag, texts=texts, stop_if_not_picked=True)
+            if res.get('pick_failed'):
+                history.append(dict(event='pick_failed', item_id=n, tries=tries[n]))
+                yield from arm_move(i, np.r_[READY, .012], 6)
+                if tries[n] >= 3:                                   # 같은 물체 3번 실패면 그만
+                    remaining.discard(n)
+                continue
+            remaining.discard(n)
+            history.append(dict(event='placed', item_id=n, bin_tag=tag, dropped_before_bin=not res.get('held_before_place', True)))
+        # 끝까지 넣지 못한 물체(포기·재시도 초과·판단 안 함)도 실패로 기록해야 성공률이 맞다
+        done_kinds = {r_['kind'] for r_ in rec['results']}
+        for n_, it in percep.items.items():
+            if it['kind'] not in done_kinds:
+                why = 'skipped' if any(h.get('event') == 'skipped' and h.get('item_id') == n_ for h in history) else (
+                    'pick_failed' if tries.get(n_, 0) else 'not_attempted')
+                res_ = dict(kind=it['kind'], success=False, abandoned=why, tries=tries.get(n_, 0))
+                rec['results'].append(res_)
+                dlog(i, 'item_result', item=it['kind'], success=False, abandoned=why, tries=tries.get(n_, 0))
 
     def episode(i, e):
         lay = cur[i] = layout(rngs[i])
         d = args.output / f'env{i:02d}-ep{e:02d}'
         d.mkdir()
-        rec = dict(env=i, episode=e, dir=d, order=lay['order'], slot_kind=lay['slot_kind'], bin_kind=lay['bin_kind'],
+        rec = dict(env=i, episode=e, dir=d, arm=ARMS[ARM_OF[i]]['key'], layout_room=i % PER,
+                   order=lay['order'], slot_kind=lay['slot_kind'], bin_kind=lay['bin_kind'],
                    items_xy={k: np.round(v, 4).tolist() for k, v in lay['items'].items()}, skills=[], results=[])
+        running[i] = rec
         place_items(i, lay)
         for _ in range(10):
             yield ('tick', (0., 0.), np.r_[READY, .012])
@@ -1029,69 +1545,32 @@ def run():
         yield from top(i, d, 'start')
         vs[i]['ep'] = e
         dlogs[i], dcount[i] = d / 'decisions.jsonl', 0
-        dlog(i, 'episode_start', controller=args.controller, label=None, layout=dict(
+        dlog(i, 'episode_start', controller=args.controller, label=LABELS[i], arm=ARMS[ARM_OF[i]]['key'],
+             layout_room=i % PER, layout=dict(
             items_xy={k: np.round(v, 4).tolist() for k, v in lay['items'].items()}, bin_kind=lay['bin_kind'], order=lay['order']))
         if args.video:
-            vs[i].update(phase='준비', note='', infer=0., ep=e, marks='', dir=d / 'video', n=0, t0=clock.get_current_time())
+            vs[i].update(phase='준비', note='', infer=0., ep=e, marks='', dir=d / 'video', n=0, t0=clock.get_current_time(), holds=[])
         mon = monitors[i] = dict(kind=None, held={k: False for k in ITEM}, lift={k: 0. for k in ITEM},
                                  z0={k: TABLE_H for k in ITEM}, settled={k: 0. for k in ITEM}, t_held={}, t_settled={})
         t_start = clock.get_current_time()
-        for kind in lay['order']:
-            res = dict(kind=kind)
-            t_item = clock.get_current_time()
-            mon['kind'] = kind
-            vs[i].update(phase=f'주행: 쓰레기 받침으로 ({KO[kind]} 차례)', note='')
-            ok = yield from nav_to(i, HOME, rec)
-            r = yield from skill(i, 'pick', kind, rec, d)
-            res['pick'] = dict(sim_s=r['sim_s'], infer_wall_s=r['infer_wall_s'], calls=r['calls'])
-            res['picked'] = mon['held'][kind]
-            res['wrong_pick'] = [k for k in ITEM if k != kind and mon['held'][k] and k not in rec.get('done_kinds', [])]
-            yield from top(i, d, f'{kind}-picked')
-            vs[i].update(phase='주행: 분류 장소로', note='')
-            yield from nav_back(i, .12, rec)
-            ok = ok and (yield from nav_to(i, SORT_VIEW, rec))
-            vs[i]['phase'] = f'AprilTag로 {KO[kind]} 수거함 찾기'
-            yield from top(i, d, f'{kind}-sortview')
-            target = (yield from find_bin(i, kind, rec)) if ok else None
-            if target is None:
-                res['error'] = 'bin not found' if ok else rec.get('nav_fail', 'nav')
-            else:
-                (bx, by), yaw = target
-                park = (bx - PARK_D * math.cos(yaw), by - PARK_D * math.sin(yaw), yaw)
-                res['bin_est_err_m'] = None
-                j = lay['bin_kind'].index(kind)
-                res['bin_est_err_m'] = round(float(np.hypot(bx - BIN_XS[j], by - BIN_Y)), 4)
-                res['held_before_place'] = bool(held_now(i, kind))
-                vs[i]['phase'] = f'주행: {KO[kind]} 수거함 앞으로 (태그 추정 오차 {res["bin_est_err_m"] * 100:.1f} cm)'
-                ok = yield from nav_to(i, park, rec)
-                monitors[i].setdefault('released', set()).add(kind)   # 놓기 단계부터는 손에서 떨어지는 게 정상
-                r = yield from skill(i, 'place', kind, rec, d)
-                res['place'] = dict(sim_s=r['sim_s'], infer_wall_s=r['infer_wall_s'], calls=r['calls'])
-                yield from top(i, d, f'{kind}-placed')
-                vs[i].update(phase='뒤로 빠짐', note='')
-                yield from nav_back(i, .15, rec)
-            # 판정: 물체가 어느 수거함 안에 안착했나
-            for _ in range(10):
-                yield ('tick', (0., 0.), None)
-            res['final_bin'] = bin_of(i, kind, lay)
-            res['success'] = res['final_bin'] == kind and mon['settled'][kind] >= .5
-            res['t_held'] = mon['t_held'].get(kind)
-            res['t_drop'] = mon.get('t_drop', {}).get(kind)
-            res['t_settled'] = mon['t_settled'].get(kind)
-            res['item_sim_s'] = clock.get_current_time() - t_item
-            rec['results'].append(res)
-            dlog(i, 'item_result', item=res['kind'], **{k: v for k, v in res.items() if k not in ('pick', 'place', 'kind')})
-            vs[i]['marks'] += f"{KO[kind]} {'성공' if res['success'] else '실패'}   "
-            rec.setdefault('done_kinds', []).append(kind)
-            mon['kind'] = None
+        if args.planner == 'none':
+            for kind in lay['order']:
+                yield from do_item(i, kind, rec, d, lay, mon)
+        else:
+            yield from plan_loop(i, e, rec, d, lay, mon)
         rec['sim_s'] = clock.get_current_time() - t_start
         rec['infer_wall_s'] = sum(s['infer_wall_s'] for s in rec['skills'])
-        rec['real_equiv_s'] = rec['sim_s'] + rec['infer_wall_s']
+        rec['plan_wait_s'] = rec.get('planner', {}).get('wait_s', 0.)
+        rec['real_equiv_s'] = rec['sim_s'] + rec['infer_wall_s'] + rec['plan_wait_s']   # 계획기 응답 대기도 로봇이 멈춰 기다림
         rec['successes'] = sum(r['success'] for r in rec['results'])
         rec['all_success'] = rec['successes'] == len(rec['results'])
+        rec['sync_wall_s'] = sum(s.get('sync_wall_s', 0.) for s in rec['skills'])
+        rec['budget_cut'] = any(s.get('error') == 'budget' for s in rec['skills'])
         rec['api_calls'] = sum(s['calls'] for s in rec['skills']) if args.controller == 'gpt' else 0
         costs = [a['cost'] for s in rec['skills'] for a in s['api'] if a['cost'] is not None]
         rec['api_cost_usd'] = sum(costs) if args.controller == 'gpt' else 0.
+        ARMS[ARM_OF[i]]['ep_costs'].append(rec['api_cost_usd'])
+        running[i] = None
         out = {k: v for k, v in rec.items() if k != 'dir'}
         (d / 'result.json').write_text(json.dumps(out, indent=2, default=float))
         if args.video:
@@ -1165,6 +1644,8 @@ def run():
                 if e < args.skip_episodes:
                     layout(rngs[i])          # 같은 난수 순서를 유지하려고 뽑기만 한다
                     continue
+                if not can_start(i):
+                    return
                 yield from episode(i, e)
         gens.append(chain())
     pending = [None] * N        # 생성기에 보낼 값
@@ -1174,8 +1655,8 @@ def run():
     ntick = [0]
     t_wall = time.monotonic()
     last_print = 0.
+    paused = False   # 반복을 넘어 유지: 계획기·API 답을 기다리느라 멈춘 뒤 `continue`로 넘어가도 다음 반복에서 다시 재생해야 한다
     while any(alive):
-        paused = False
         jobs = {}
         for i in range(N):
             if not alive[i] or cmds[i] is not None or i in waiting:
@@ -1199,9 +1680,17 @@ def run():
                 if req[0] in ('topimage', 'sideimage'):
                     pending[i] = capture(i, f'{envs[0]}/' + ('TopCam' if req[0] == 'topimage' else 'SideCam'), warm=10)
                     continue
+                if req[0] == 'plan':
+                    if args.planner == 'rule':
+                        t0p = time.monotonic()
+                        pending[i] = dict(status='ok', action=PL.rule_planner(req[1]), latency=time.monotonic() - t0p)
+                        continue
+                    jobs[i] = pool.submit(plan_call, req[1])
+                    waiting.add(i)
+                    break
                 if req[0] == 'policy':
                     if args.controller == 'gpt':
-                        jobs[i] = pool.submit(policy, req[1])
+                        jobs[i] = pool.submit(ARMS[ARM_OF[i]]['policy'], req[1])
                         waiting.add(i)
                         break
                     pending[i] = policy(req[1])
@@ -1211,10 +1700,12 @@ def run():
                 pending[i] = fut.result()
                 waiting.discard(i)
             continue
-        if args.controller == 'gpt' and round(clock.get_current_time() / TICK) % 40 == 0:
+        if round(clock.get_current_time() / TICK) % 40 == 0:
             save_ledger()
-        if not clock.is_playing():      # GPT 응답을 기다리며 멈춘 뒤 다음 반복으로 넘어온 경우도 다시 재생
-            clock.play()
+            save_planner_ledger()
+        if paused or not clock.is_playing():   # 멈췄으면 항상 다시 재생(멈춤은 다음 갱신에야 반영돼 is_playing()이 아직 True일 수 있다:
+            clock.play()                         # 즉시 답하는 규칙 계획기, 화면 캡처 없이 답을 기다린 Qwen·GPT 계획기에서 발생)
+            paused = False
         if not any(alive):
             break
         for i, c in enumerate(cmds):
@@ -1238,45 +1729,67 @@ def run():
                     vframe(i)
         if time.monotonic() - last_print > 30:
             last_print = time.monotonic()
-            print(f'SIM {clock.get_current_time():.1f}s wall {time.monotonic() - t_wall:.0f}s alive {sum(alive)} '
-                  f'spent ${spent[0]:.3f}', flush=True)
+            print(f'SIM {clock.get_current_time():.1f}s wall {time.monotonic() - t_wall:.0f}s alive {sum(alive)} spent '
+                  + ' '.join(f"{A['key']} ${A['spent']:.3f}" for A in ARMS if args.controller == 'gpt'), flush=True)
     if clock.is_playing() is False:
         clock.play()
 
     for enc in encoders:
         enc.wait()
-    # ---- 요약
-    items_all = [r for t in trials for r in t['results']]
-    n_ok = sum(r['success'] for r in items_all)
+    # ---- 요약 (모델(팔)별 + 단일 모델이면 예전 형식 그대로 최상위에)
+    def summ(A, tr):
+        its = [r for t in tr for r in t['results']]
+        ok_ = sum(r['success'] for r in its)
+        cost = A['spent'] - A['spent_before'] if args.controller == 'gpt' else 0.
+        s_ = dict(arm=A['key'], label=A['label'], rooms=A['rooms'],
+                  gpt_model=A['model'], gpt_tier=A['tier'], gpt_effort=A['effort'], provider=A['provider'],
+                  episodes=len(tr), episode_all_success=sum(t['all_success'] for t in tr),
+                  budget_cut_episodes=sum(bool(t.get('budget_cut')) for t in tr),
+                  items=len(its), item_success=ok_, item_success_rate=ok_ / max(1, len(its)),
+                  picked=sum(bool(r.get('picked')) for r in its),
+                  mean_episode_sim_s=float(np.mean([t['sim_s'] for t in tr])) if tr else None,
+                  mean_episode_infer_wall_s=float(np.mean([t['infer_wall_s'] for t in tr])) if tr else None,
+                  mean_episode_real_equiv_s=float(np.mean([t['real_equiv_s'] for t in tr])) if tr else None,
+                  mean_episode_sync_wall_s=float(np.mean([t.get('sync_wall_s', 0.) for t in tr])) if tr else None,
+                  api_cost_usd=cost, api_calls=sum(t['api_calls'] for t in tr),
+                  price_checked_on=A['prices'].checked if args.controller == 'gpt' else None,
+                  api_cost_this_run_usd=cost, api_cost_condition_total_usd=A['spent'])
+        if args.controller == 'gpt':
+            s_['api_cost_per_item_success_usd'] = cost / ok_ if ok_ else None
+        return s_
+
+    per_arm = [summ(A, [t for t in trials if t['arm'] == A['key']]) for A in ARMS]
     summary = dict(controller=args.controller, envs=N, episodes_per_env=args.episodes, seed=args.seed,
-                   gpt_model=args.gpt_model if args.controller == 'gpt' else None,
-                   gpt_tier=args.gpt_tier if args.controller == 'gpt' else None,
-                   gpt_effort=args.gpt_effort if args.controller == 'gpt' else None,
                    smolvla_ckpt=str(args.smolvla_ckpt) if args.smolvla_ckpt else None,
-                   episodes=len(trials), episode_all_success=sum(t['all_success'] for t in trials),
-                   items=len(items_all), item_success=n_ok, item_success_rate=n_ok / max(1, len(items_all)),
-                   picked=sum(bool(r.get('picked')) for r in items_all),
-                   mean_episode_sim_s=float(np.mean([t['sim_s'] for t in trials])) if trials else None,
-                   mean_episode_infer_wall_s=float(np.mean([t['infer_wall_s'] for t in trials])) if trials else None,
-                   mean_episode_real_equiv_s=float(np.mean([t['real_equiv_s'] for t in trials])) if trials else None,
-                   api_cost_usd=spent[0] - spent_before if args.controller == 'gpt' else 0.,
-                   api_calls=sum(t['api_calls'] for t in trials),
-                   price_checked_on=prices.checked if args.controller == 'gpt' else None,
                    wall_s=time.monotonic() - t_wall)
-    if args.controller == 'gpt':
-        summary['api_cost_per_item_success_usd'] = (spent[0] - spent_before) / n_ok if n_ok else None
+    if len(ARMS) == 1:
+        summary.update({k: v for k, v in per_arm[0].items() if k not in ('arm', 'label', 'rooms', 'provider')})
+    else:
+        summary['arms'] = per_arm
     save_ledger()
-    summary['api_cost_this_run_usd'] = spent[0] - spent_before
-    summary['api_cost_condition_total_usd'] = spent[0]
+    save_planner_ledger()
+    if args.planner != 'none':
+        P_ = [t.get('planner', {}) for t in trials]
+        summary['planner'] = dict(kind=args.planner, model=args.planner_model if args.planner == 'gpt' else str(args.planner_ckpt),
+                                  effort=args.planner_effort if args.planner == 'gpt' else None,
+                                  calls=sum(x.get('calls', 0) for x in P_), look_again=sum(x.get('look_again', 0) for x in P_),
+                                  retries=sum(x.get('retries', 0) for x in P_), invalid=sum(x.get('invalid', 0) for x in P_),
+                                  wait_s=sum(x.get('wait_s', 0.) for x in P_),
+                                  cost_usd=PLAN['spent'] - PLAN['spent_before'] if args.planner == 'gpt' else 0.)
     (args.output / 'summary.json').write_text(json.dumps(summary, indent=2, default=float) + '\n')
-    line = (f'RESULT {args.controller}: 쓰레기 {n_ok}/{len(items_all)} 성공, 회차 전체성공 {summary["episode_all_success"]}/{len(trials)}, '
-            f'회차 평균 시뮬 {summary["mean_episode_sim_s"]:.1f}s + 추론 대기 {summary["mean_episode_infer_wall_s"]:.1f}s '
-            f'= 실물 환산 {summary["mean_episode_real_equiv_s"]:.1f}s')
-    if args.controller == 'gpt':
-        per = summary['api_cost_per_item_success_usd']
-        line += (f', API ${spent[0] - spent_before:.2f}' + (f' · 성공 1개당 ${per:.2f}' if per else ' · 성공 없음')
-                 + f' (추정, 가격표 {prices.checked}) · 조건 누적 ${spent[0]:.2f}/${args.gpt_budget:.0f}')
-    print(line, flush=True)
+    for A, s_ in zip(ARMS, per_arm):
+        if not s_['episodes']:
+            print(f"RESULT {A['key']}: 끝난 회차 없음", flush=True)
+            continue
+        line = (f"RESULT {A['key'] if args.controller == 'gpt' else args.controller}: 쓰레기 {s_['item_success']}/{s_['items']} 성공, "
+                f"회차 전체성공 {s_['episode_all_success']}/{s_['episodes']}, "
+                f"회차 평균 시뮬 {s_['mean_episode_sim_s']:.1f}s + 추론 대기 {s_['mean_episode_infer_wall_s']:.1f}s "
+                f"= 실물 환산 {s_['mean_episode_real_equiv_s']:.1f}s")
+        if args.controller == 'gpt':
+            per = s_['api_cost_per_item_success_usd']
+            line += (f", API ${s_['api_cost_usd']:.2f}" + (f' · 성공 1개당 ${per:.2f}' if per else ' · 성공 없음')
+                     + f" (추정, 가격표 {s_['price_checked_on']}) · 조건 누적 ${A['spent']:.2f}/${args.gpt_budget:.0f}")
+        print(line, flush=True)
     if policy is not None and hasattr(policy, 'close'):
         policy.close()
 
