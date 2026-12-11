@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<!-- 팔·그리퍼 관절 범위. URDF <limit>과 ros2_control의 min/max가 함께 쓴다.
+     Isaac(use_sim)은 원래 값을 쓰고, 실물·mock은 모터에 설정한 Min/Max Position Limit을 쓴다.
+     관절 rad = (틱 - 2048) * pi / 2048, 그리퍼 m = rad * -0.015 (하드웨어 플러그인 변환식).
+     소수점은 모터 리밋 안쪽으로 맞췄다. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:if value="$(arg use_sim)">
+    <xacro:property name="j1_lower" value="${-pi*0.9}"/>
+    <xacro:property name="j1_upper" value="${pi*0.9}"/>
+    <xacro:property name="j2_lower" value="${-pi*0.57}"/>
+    <xacro:property name="j2_upper" value="${pi*0.5}"/>
+    <xacro:property name="j3_lower" value="${-pi*0.3}"/>
+    <xacro:property name="j3_upper" value="${pi*0.44}"/>
+    <xacro:property name="j4_lower" value="${-pi*0.57}"/>
+    <xacro:property name="j4_upper" value="${pi*0.65}"/>
+    <xacro:property name="grip_lower" value="-0.010"/>
+    <xacro:property name="grip_upper" value="0.019"/>
+    <xacro:property name="grip_initial" value="0.0"/>
+    <!-- Isaac은 원래 범위라 접은 자세(엘보 86°)가 밖이다. 시작값은 원래대로 0으로 둔다. -->
+    <xacro:property name="rest_j1" value="0.0"/>
+    <xacro:property name="rest_j2" value="0.0"/>
+    <xacro:property name="rest_j3" value="0.0"/>
+    <xacro:property name="rest_j4" value="0.0"/>
+  </xacro:if>
+  <xacro:unless value="$(arg use_sim)">
+    <!-- ID11 0~4095, ID12 709~3257, ID13 717~2731, ID14 859~3470, ID15 2503~3982 (모터에 넣은 값) -->
+    <!-- 접어 둔 자세(joint2 708틱 -117.8°, joint3 3029틱 +86.2°)가 들어가도록 joint2 하한을 695틱(-118.9°), joint3 상한을 3072틱(+90°)으로 넓혔다. 토크를 풀면 joint2가 704~708틱에 내려앉는다 -->
+    <xacro:property name="j1_lower" value="-3.1415"/>
+    <xacro:property name="j1_upper" value="3.1400"/>
+    <xacro:property name="j2_lower" value="-2.0755"/>
+    <xacro:property name="j2_upper" value="1.8545"/>
+    <xacro:property name="j3_lower" value="-2.0417"/>
+    <xacro:property name="j3_upper" value="1.5708"/>
+    <xacro:property name="j4_lower" value="-1.8239"/>
+    <xacro:property name="j4_upper" value="2.1813"/>
+    <!-- 그리퍼(ID15)는 틱이 클수록 열린다(공식과 방향 반대). 2503틱 = 닫힘 -0.010 m가 되도록
+         m = 0.015 * rad - 0.020469 로 바꿔 읽는다. 0.019 m(모델 최대 열림) = 3763틱, 모터 리밋 3982틱 = 0.024 m.
+         리밋은 모델 범위에 닫힘 쪽 0.2 mm 여유만 더했다. -->
+    <!-- 관절 방향(모터가 반대로 고정됐으면 -1). 2026-11-27 joint1을 +0.3에 멈춰 두고 확인: 원래 방향(+1)에서
+         + = 로봇 기준 왼쪽으로 모델과 같다. 움직이는 동안 눈으로 본 방향은 되돌아오는 동작과 헷갈렸다. -->
+    <xacro:property name="joint_dirs" value="1 1 1 1"/>
+    <xacro:property name="joint_offs" value="0 0 0 0"/>
+    <xacro:property name="grip_meter_per_rad" value="0.015"/>
+    <xacro:property name="grip_meter_offset" value="-0.020469"/>
+    <xacro:property name="grip_lower" value="-0.0102"/>
+    <xacro:property name="grip_upper" value="0.019"/>
+    <xacro:property name="grip_initial" value="-0.010"/>
+    <!-- 접은 자세(이슈 #8): 숄더·엘보 링크를 포개 팔꿈치를 차체 뒤쪽에 낮게 내린 자세.
+         mock은 이 자세로 시작하고, 실물은 정상 종료 때 이 자세로 내린 뒤 토크를 끈다. -->
+    <xacro:property name="rest_j1" value="-0.002014"/>
+    <xacro:property name="rest_j2" value="-2.054000"/>
+    <xacro:property name="rest_j3" value="1.502186"/>
+    <xacro:property name="rest_j4" value="0.128309"/>
+    <!-- 실물은 토크를 풀면 손목이 0.686 rad(39°)까지 떨어져 받쳐진다. 접은 뒤 손목을 그 2° 위까지 내리고 토크를 끈다 -->
+    <xacro:property name="settle_j4" value="0.65"/>
+  </xacro:unless>
+</robot>

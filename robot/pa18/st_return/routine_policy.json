@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "routine": [
+    "st",
+    "dr",
+    "fr",
+    "dr",
+    "st",
+    "fr",
+    "st"
+  ],
+  "training": {
+    "method": "UCB1",
+    "seed": 18,
+    "validation_seed": 2028,
+    "extra_episodes_per_leg": 12,
+    "held_out_per_leg": 8
+  },
+  "legs": {
+    "st_dr": {
+      "action": {
+        "straightness": 0.7,
+        "elbow": 0.25,
+        "wrist": -0.35,
+        "rate": 1.0
+      },
+      "reward": 92.073701
+    },
+    "dr_fr": {
+      "action": {
+        "straightness": 0.03,
+        "elbow": 0.0,
+        "wrist": 0.0,
+        "rate": 1.0
+      },
+      "reward": 94.968277
+    },
+    "fr_dr": {
+      "action": {
+        "straightness": 0.03,
+        "elbow": 0.0,
+        "wrist": 0.0,
+        "rate": 1.0
+      },
+      "reward": 94.968278
+    },
+    "dr_st": {
+      "action": {
+        "straightness": 0.7,
+        "elbow": 0.0,
+        "wrist": -0.2,
+        "rate": 1.0
+      },
+      "reward": 93.669884
+    },
+    "st_fr": {
+      "action": {
+        "straightness": 0.6,
+        "elbow": 0.0,
+        "wrist": -0.25,
+        "rate": 1.0
+      },
+      "reward": 93.135238
+    },
+    "fr_st": {
+      "action": {
+        "straightness": 0.3,
+        "elbow": -0.35,
+        "wrist": 0.0,
+        "rate": 1.0
+      },
+      "reward": 93.797923
+    }
+  }
+}
