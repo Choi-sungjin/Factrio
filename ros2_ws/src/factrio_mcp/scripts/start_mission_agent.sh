@@ -24,7 +24,7 @@ PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "[start_mission_agent] DOMAIN_ID=${DOMAIN_ID} LAPTOP_IP=${LAPTOP_IP} PI_IP=${PI_IP} BIN_MODE=${BIN_MODE}" >&2
 
 # 1. Generate FastDDS unicast peer XML inside container
-docker exec "${CONTAINER}" bash -c "python3 /astra/astra_console/write_fastdds_peers.py --local ${LAPTOP_IP} --peers ${LAPTOP_IP} ${PI_IP}"
+docker exec "${CONTAINER}" bash -c "python3 /astra/ros2_ws/src/factrio_console/factrio_console/write_fastdds_peers.py --local ${LAPTOP_IP} --peers ${LAPTOP_IP} ${PI_IP}"
 
 # 2. Ensure unified PC ROS 2 stack (Nav2 + AMCL + Foxglove) is running with FastDDS XML
 if ! docker exec "${CONTAINER}" pgrep -f "factrio_pc.launch.py" >/dev/null 2>&1; then

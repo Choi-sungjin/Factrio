@@ -51,7 +51,7 @@ PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "${PKG_DIR}/../.." && pwd)"
 
 # 1. Generate FastDDS unicast peer XML inside container
-docker exec "${CONTAINER}" bash -c "python3 /astra/astra_console/write_fastdds_peers.py --local ${LAPTOP_IP} --peers ${LAPTOP_IP} ${PI_IP}"
+docker exec "${CONTAINER}" bash -c "python3 /astra/ros2_ws/src/factrio_console/factrio_console/write_fastdds_peers.py --local ${LAPTOP_IP} --peers ${LAPTOP_IP} ${PI_IP}"
 
 # 2. Launch unified PC ROS 2 stack (factrio_pc.launch.py: rtsp_client + isaac_ros_apriltag + Nav2 + foxglove_bridge)
 if ! docker exec "${CONTAINER}" pgrep -f "factrio_pc.launch.py" >/dev/null 2>&1; then

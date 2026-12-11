@@ -1,7 +1,7 @@
 """PC/Laptop-side unified launch for Factrio real robot (distinct from robot.launch.py on the Pi).
 
 Starts the full off-board PC perception, navigation, and visualization stack:
-  1. astra_camera rtsp_client (D435 RGB + 16-bit Depth + 3rd-floor Pi RGB over RTSP TCP :8554)
+  1. factrio_camera rtsp_client (D435 RGB + 16-bit Depth + 3rd-floor Pi RGB over RTSP TCP :8554)
   2. isaac_ros_apriltag GPU detector (wrist D435 + 3rd-floor Pi cameras)
   3. factrio_navigation (map_server + AMCL + MPPI + TrashMarkLayer + collision_monitor)
   4. foxglove_bridge WebSocket server (:8766)
@@ -42,7 +42,7 @@ def _start(context):
     if arg('enable_rtsp').lower() == 'true':
         actions.append(
             Node(
-                package='astra_camera',
+                package='factrio_camera',
                 executable='rtsp_client',
                 name='rtsp_client',
                 output='screen',

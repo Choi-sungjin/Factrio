@@ -2693,7 +2693,7 @@ class FreeRobot(Node):
 
     def move_arm(self, x=None, y=None, z=None, pitch=None, joints=None, preset=None, duration: float = 0.85):
         presets = {
-            'stow': [0.0, -0.95, 0.30, 0.95],
+            'stow': [0.0, -1.31, 1.05, 0.26],
             'carry': [0.0, -0.747, 0.648, 0.099],
             'look_down': [0.0, -0.50, -0.10, 1.15],
             'look_back': [-2.80, -0.9173, 0.5952, 0.9403],
@@ -2797,7 +2797,7 @@ class FreeRobot(Node):
         arm_tag = ''
         if has_arm:
             presets = {
-                'stow': [0.0, -0.95, 0.30, 0.95],
+                'stow': [0.0, -1.31, 1.05, 0.26],
                 'carry': [0.0, -0.747, 0.648, 0.099],
                 'look_down': [0.0, -0.50, -0.10, 1.15],
                 'look_back': [-2.80, -0.9173, 0.5952, 0.9403],
@@ -3470,7 +3470,7 @@ class FreeRobot(Node):
         if err_l:
             return {'ok': False, 'message': err_l}
         if stow_after:
-            self._send_smooth_arm([0.0, -0.95, 0.30, 0.95], duration=0.90)
+            self._send_smooth_arm([0.0, -1.31, 1.05, 0.26], duration=0.90)
             time.sleep(0.10)
         if not frames_upper and not frames_mid and not frames_lower:
             return {'ok': False, 'message': 'panorama failed: no wrist camera frames received', 'images': [], 'state': {}}
@@ -3580,7 +3580,7 @@ class FreeRobot(Node):
                     pass
 
         if stow_after:
-            self._send_smooth_arm([0.0, -0.95, 0.30, 0.95], duration=0.90)
+            self._send_smooth_arm([0.0, -1.31, 1.05, 0.26], duration=0.90)
             time.sleep(0.10)
         return {
             'ok': True,

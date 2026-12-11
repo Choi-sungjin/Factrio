@@ -217,7 +217,7 @@ def main() -> int:
     ap.add_argument('--keep-images', type=int, default=int(os.environ.get('ASTRA_KEEP_IMAGES', '1')), help='Max recent images to keep in history (default 1 = latest only)')
     ap.add_argument('--keep-turns', type=int, default=int(os.environ.get('ASTRA_KEEP_TURNS', '6')), help='Sliding window of recent tool turns to keep before 0ms compaction')
     ap.add_argument('--image-detail', default=os.environ.get('ASTRA_IMAGE_DETAIL', 'high'), choices=['low', 'high', 'auto'])
-    ap.add_argument('--max-turns', type=int, default=100)
+    ap.add_argument('--max-turns', type=int, default=0, help='Max tool turns per prompt (0 = unlimited)')
     ap.add_argument('--prompt', default='', help='Optional initial prompt (empty = interactive REPL)')
     ap.add_argument('--once', action='store_true', help='Exit after completing the initial prompt (non-interactive)')
     args = ap.parse_args()
@@ -342,7 +342,9 @@ def main() -> int:
         nonlocal tot_in, tot_cached, tot_out, turn
         content = prebuilt_content if prebuilt_content is not None else [{'type': 'input_text', 'text': user_text}]
         history.append({'role': 'user', 'content': content})
-        for _ in range(args.max_turns):
+        step_i = 0
+        while args.max_turns <= 0 or step_i < args.max_turns:
+            step_i += 1
             turn += 1
             if _count_image_messages(history) > args.keep_images:
                 _prune_old_images(history, keep_last_n=args.keep_images)
@@ -547,7 +549,8 @@ def main() -> int:
                 print(f'[astra_agent] ERROR: {exc}', flush=True)
     finally:
         log_f.close()
-        backend.close()
+        if hasattr(backend, 'close'):
+            backend.close()
     return 0
 
 
