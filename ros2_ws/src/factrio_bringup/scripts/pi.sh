@@ -41,7 +41,9 @@ case "${CMD}" in
       dynamixel_sdk \
       coin_d4_driver \
       topic_based_ros2_control \
+      factrio_camera \
       factrio_d435_bridge \
+      factrio_estop \
       turtlebot3_manipulation_description \
       turtlebot3_manipulation_hardware \
       turtlebot3_manipulation_bringup \
@@ -85,6 +87,7 @@ EOF
       rm -f "${PGID_FILE}"
     fi
     pkill -f "factrio_bringup.*pi\.launch\.py" 2>/dev/null || true
+    pkill -f "[l]idar_estop" 2>/dev/null || true
     pkill -f "[p]i_lidar_estop" 2>/dev/null || true
     pkill -f "[f]actrio_d435_bridge_node" 2>/dev/null || true
     pkill -f "[r]os2_cam_compress" 2>/dev/null || true

@@ -23,4 +23,6 @@ target_link_libraries(rtsp_client PRIVATE rclcpp::rclcpp ${sensor_msgs_TARGETS} 
   PkgConfig::GST_APP PkgConfig::GST_VIDEO)
 
 install(TARGETS rtsp_server rtsp_client DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/pi_cam_bridge.py DESTINATION lib/${PROJECT_NAME} RENAME pi_cam_bridge)
+install(PROGRAMS scripts/ros2_cam_compress.py DESTINATION lib/${PROJECT_NAME} RENAME ros2_cam_compress)
 ament_package()
