@@ -52,7 +52,7 @@ if [[ -z "${PI_V4}" ]] && { [[ "${MAC_PEER}" == *:* ]] || [[ -z "$(ip -4 route g
   fi
   PI_V6=($(ip -6 addr show dev wlan0 scope global 2>/dev/null | awk -v p="${PREFIX}" -v s="${PI_SRC}" '/inet6 2/ && !/deprecated/ {split($2,a,"/"); if (p=="" || index(a[1], p)==1) {if (a[1]==s) first=a[1]; else rest[++n]=a[1]}} END {if (first!="") print first; for (i=1;i<=n;i++) print rest[i]}'))
   PI_LOCAL=("${PI_V6[@]:0:2}")
-  ros2 run factrio_pi_bringup write_fastdds_peers --local "${PI_LOCAL[@]}" --peers "${MAC_PEER}" "${PI_LOCAL[@]}"
+  ros2 run factrio_console write_fastdds_peers --local "${PI_LOCAL[@]}" --peers "${MAC_PEER}" "${PI_LOCAL[@]}"
 else
   PI_IP="${PI_V4:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
   PI_IP="${PI_IP:-10.2.150.218}"
@@ -67,7 +67,7 @@ else
       PEERS+=("${cand}")
     fi
   done
-  ros2 run factrio_pi_bringup write_fastdds_peers --local "${PI_IP}" --peers "${PEERS[@]}"
+  ros2 run factrio_console write_fastdds_peers --local "${PI_IP}" --peers "${PEERS[@]}"
 fi
 export FASTDDS_DEFAULT_PROFILES_FILE="/tmp/astra_fastdds_peers.xml"
 
@@ -83,13 +83,9 @@ cleanup_and_stop() {
 }
 
 setsid ros2 launch factrio_pi_bringup real_pi_bringup.launch.py \
-  opencr_port:=/dev/ttyACM0 lidar_port:=/dev/ttyUSB0 > "${LOG_FILE}" 2>&1 < /dev/null &
+  opencr_port:=/dev/ttyACM0 lidar_port:=/dev/ttyUSB0 enable_estop:=true > "${LOG_FILE}" 2>&1 < /dev/null &
 LAUNCH_PID=$!
 echo "${LAUNCH_PID}" > "${PGID_FILE}"
-
-# Start Pi-local 50 Hz LiDAR e-stop guard immediately (never skip even if controller wait times out)
-pkill -f "[p]i_lidar_estop" || true
-setsid ros2 run factrio_pi_bringup pi_lidar_estop > /tmp/pi_lidar_estop.log 2>&1 < /dev/null &
 
 echo "[start_pi_bringup] Launched bringup PGID=${LAUNCH_PID} (log: ${LOG_FILE}). Waiting for controllers..."
 READY=0

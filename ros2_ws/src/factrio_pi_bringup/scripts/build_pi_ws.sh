@@ -18,6 +18,7 @@ colcon build --symlink-install \
     dynamixel_sdk \
     coin_d4_driver \
     topic_based_ros2_control \
+    factrio_console \
     factrio_d435_bridge \
     turtlebot3_manipulation_description \
     turtlebot3_manipulation_hardware \

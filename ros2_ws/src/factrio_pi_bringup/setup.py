@@ -12,7 +12,6 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'launch'), glob('launch/*.py')),
-        (os.path.join('share', package_name, 'config'), glob('config/*')),
         (os.path.join('share', package_name, 'scripts'), glob('scripts/*')),
         (os.path.join('share', package_name, 'firmware'), glob('firmware/*')),
     ],
@@ -20,7 +19,7 @@ setup(
     zip_safe=True,
     maintainer='Astra Team',
     maintainer_email='hsmint@frontier.local',
-    description='Raspberry Pi hardware bringup and local safety guard for Factrio / Astra.',
+    description='Raspberry Pi hardware bringup and local safety guard for Factrio.',
     license='MIT',
     entry_points={
         'console_scripts': [
@@ -29,7 +28,6 @@ setup(
             'ros2_cam_compress = factrio_pi_bringup.ros2_cam_compress:main',
             'pi_arm_park = factrio_pi_bringup.pi_arm_park:main',
             'pi_arm_unpark = factrio_pi_bringup.pi_arm_unpark:main',
-            'write_fastdds_peers = factrio_pi_bringup.write_fastdds_peers:main',
         ],
     },
 )
