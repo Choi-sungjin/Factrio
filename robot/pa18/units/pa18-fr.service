@@ -1,0 +1,15 @@
+[Unit]
+Description=PA18 native arm trajectory executor
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/factrio-pa18/current/forward
+Environment=OPENBLAS_NUM_THREADS=1 ROS_DOMAIN_ID=18 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ExecStart=/bin/bash -c 'source /opt/ros/lyrical/setup.bash && exec ./fr_native serve'
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=infinity
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,207 @@
+#usda 1.0
+(
+    defaultPrim = "ItemStand"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "ItemStand" (
+    doc = "Item stand 205 x 205 x 70 mm (static). Origin: bottom centre. Front face (tag) = +X."
+    kind = "component"
+    variants = {
+        string tagId = "id21"
+    }
+    prepend variantSets = "tagId"
+)
+{
+    def "Looks"
+    {
+        def Material "Stand"
+        {
+            token outputs:surface.connect = </ItemStand/Looks/Stand/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.88, 0.87, 0.84)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.55
+                token outputs:surface
+            }
+        }
+
+        def Material "StandPhysics" (
+            prepend apiSchemas = ["PhysicsMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.55
+            float physics:restitution = 0
+            float physics:staticFriction = 0.65
+        }
+    }
+
+    def Cube "Body" (
+        prepend apiSchemas = ["MaterialBindingAPI", "PhysicsCollisionAPI"]
+    )
+    {
+        rel material:binding = </ItemStand/Looks/Stand>
+        rel material:binding:physics = </ItemStand/Looks/StandPhysics> (
+            bindMaterialAs = "weakerThanDescendants"
+        )
+        double size = 1
+        float3 xformOp:scale = (0.205, 0.205, 0.07)
+        double3 xformOp:translate = (0, 0, 0.035)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+    variantSet "tagId" = {
+        "id21" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </ItemStand/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0.103, -0.03, 0.005000001), (0.103, 0.03, 0.005000001), (0.103, 0.03, 0.065), (0.103, -0.03, 0.065)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </ItemStand/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00021.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </ItemStand/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </ItemStand/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+        "id22" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </ItemStand/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0.103, -0.03, 0.005000001), (0.103, 0.03, 0.005000001), (0.103, 0.03, 0.065), (0.103, -0.03, 0.065)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </ItemStand/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00022.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </ItemStand/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </ItemStand/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+        "id23" {
+            def Mesh "Tag" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                rel material:binding = </ItemStand/Tag_Mat>
+                normal3f[] normals = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                    interpolation = "vertex"
+                )
+                point3f[] points = [(0.103, -0.03, 0.005000001), (0.103, 0.03, 0.005000001), (0.103, 0.03, 0.065), (0.103, -0.03, 0.065)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "vertex"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+
+            def Material "Tag_Mat"
+            {
+                token outputs:surface.connect = </ItemStand/Tag_Mat/Surface.outputs:surface>
+
+                def Shader "St"
+                {
+                    uniform token info:id = "UsdPrimvarReader_float2"
+                    token inputs:varname = "st"
+                    float2 outputs:result
+                }
+
+                def Shader "Tex"
+                {
+                    uniform token info:id = "UsdUVTexture"
+                    asset inputs:file = @./textures/tag36h11_00023.png@
+                    token inputs:sourceColorSpace = "sRGB"
+                    float2 inputs:st.connect = </ItemStand/Tag_Mat/St.outputs:result>
+                    float3 outputs:rgb
+                }
+
+                def Shader "Surface"
+                {
+                    uniform token info:id = "UsdPreviewSurface"
+                    color3f inputs:diffuseColor.connect = </ItemStand/Tag_Mat/Tex.outputs:rgb>
+                    float inputs:roughness = 0.95
+                    token outputs:surface
+                }
+            }
+
+        }
+        "none" {
+
+        }
+    }
+}
+

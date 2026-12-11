@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.10)
+project(factrio_brain_mission)
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+# PA18(라즈베리 파이, RAM 3.7 GB, 스왑 없음): 큰 번역 단위 하나가 2 GB 넘게 먹어 브링업과 함께면 멈춘다.
+# GCC 가비지 수집을 자주 하게 해 최대 메모리를 줄인다. 빌드는 MAKEFLAGS=-j1 colcon build --executor sequential 로.
+# 컴파일하는 기계 기준(HOST) — PC 크로스 빌드(x86_64 → aarch64)에서는 메모리가 넉넉하니 걸지 않는다.
+if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "aarch64|arm" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  add_compile_options(--param=ggc-min-expand=10 --param=ggc-min-heapsize=65536)
+endif()
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(trajectory_msgs REQUIRED)
+find_package(nav2_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(factrio_interfaces REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgcodecs imgproc calib3d objdetect OPTIONAL_COMPONENTS aruco)  # 4.7 미만은 contrib aruco
+find_package(SQLite3 REQUIRED)
+find_package(nlohmann_json REQUIRED)
+add_executable(brain_mission_node src/brain_mission_node.cpp src/arm_ik.cpp src/floor_rgb.cpp src/grasp_rag.cpp)
+# 종료 시 호출 스택에 함수 이름이 나오게(진단용)
+target_link_options(brain_mission_node PRIVATE -rdynamic)
+target_include_directories(brain_mission_node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(brain_mission_node rclcpp::rclcpp rclcpp_action::rclcpp_action tf2::tf2 tf2_ros::tf2_ros ${nav2_msgs_TARGETS} ${visualization_msgs_TARGETS}
+  ${std_msgs_TARGETS} ${sensor_msgs_TARGETS} ${trajectory_msgs_TARGETS} ${nav_msgs_TARGETS} ${geometry_msgs_TARGETS} ${factrio_interfaces_TARGETS}
+  ${OpenCV_LIBS} SQLite::SQLite3 nlohmann_json::nlohmann_json)
+install(TARGETS brain_mission_node RUNTIME DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+install(PROGRAMS scripts/brain_chat.py scripts/brain_chat.sh scripts/brain_mission.sh scripts/brain_perception.sh scripts/brain_vla.sh scripts/brain_e2e_dryrun.py scripts/pick_test_drive.py DESTINATION lib/${PROJECT_NAME})
+ament_package()

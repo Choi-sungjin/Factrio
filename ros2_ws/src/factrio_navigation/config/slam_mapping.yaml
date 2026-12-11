@@ -1,0 +1,58 @@
+# slam_toolbox online async — 지도 만들기(explore 모드). 입력은 자기 몸을 뺀 /scan_filtered.
+slam_toolbox:
+  ros__parameters:
+    solver_plugin: solver_plugins::CeresSolver
+    ceres_linear_solver: SPARSE_NORMAL_CHOLESKY
+    ceres_preconditioner: SCHUR_JACOBI
+    ceres_trust_strategy: LEVENBERG_MARQUARDT
+    ceres_dogleg_type: TRADITIONAL_DOGLEG
+    ceres_loss_function: None
+    odom_frame: odom
+    map_frame: map
+    base_frame: base_footprint
+    scan_topic: /scan_filtered
+    mode: mapping
+    debug_logging: false
+    throttle_scans: 1
+    transform_publish_period: 0.05
+    map_update_interval: 2.0
+    resolution: 0.05
+    min_laser_range: 0.12
+    max_laser_range: 3.5
+    minimum_time_interval: 0.3
+    transform_timeout: 0.3
+    tf_buffer_duration: 30.0
+    stack_size_to_use: 40000000
+    enable_interactive_mode: false
+    use_scan_matching: true
+    use_scan_barycenter: true
+    minimum_travel_distance: 0.1
+    minimum_travel_heading: 0.2
+    scan_buffer_size: 10
+    scan_buffer_maximum_scan_distance: 3.5
+    link_match_minimum_response_fine: 0.1
+    # 루프 클로저(2026-12-06 트윈): 탐사 뒤 출발점 복귀를 넣고 아래 값들을 바꿔 봤지만 이 작은 경기장(1.9×2.2 m)에서는
+    # 어느 값에서도 루프 클로저 이벤트가 0번이었다(바로 잇기 0.4 / 탐색 0.8 / 체인 5 두 번, 0.12 / 1.0 / 5 한 번 — 복귀 시간 초과).
+    # karto는 새 스캔을 근처 체인에 먼저 잇고(LinkNearChains) 그다음 루프 클로저를 찾아, 다시 지나간 곳은 대부분 "이미 이어진
+    # 이웃"이 된다. 효과가 확인 안 된 값을 남기지 않으려고 여러 번 검증한 원래 값으로 둔다. 실물 큰 경기장에서 다시 본다.
+    link_scan_maximum_distance: 1.5
+    loop_search_maximum_distance: 2.0
+    do_loop_closing: true
+    loop_match_minimum_chain_size: 10
+    loop_match_maximum_variance_coarse: 3.0
+    loop_match_minimum_response_coarse: 0.35
+    loop_match_minimum_response_fine: 0.45
+    correlation_search_space_dimension: 0.5
+    correlation_search_space_resolution: 0.01
+    correlation_search_space_smear_deviation: 0.1
+    loop_search_space_dimension: 4.0
+    loop_search_space_resolution: 0.05
+    loop_search_space_smear_deviation: 0.03
+    distance_variance_penalty: 0.5
+    angle_variance_penalty: 1.0
+    fine_search_angle_offset: 0.00349
+    coarse_search_angle_offset: 0.349
+    coarse_angle_resolution: 0.0349
+    minimum_angle_penalty: 0.9
+    minimum_distance_penalty: 0.5
+    use_response_expansion: true

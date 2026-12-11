@@ -1,0 +1,61 @@
+{
+  "agent": "gpt",
+  "split": "train",
+  "episodes": 400,
+  "success": 0.91,
+  "by_category": {
+    "pick": {
+      "ok": 30,
+      "n": 37,
+      "rate": 0.811
+    },
+    "place_auto": {
+      "ok": 9,
+      "n": 11,
+      "rate": 0.818
+    },
+    "place_bin": {
+      "ok": 83,
+      "n": 86,
+      "rate": 0.965
+    },
+    "pose_q": {
+      "ok": 13,
+      "n": 18,
+      "rate": 0.722
+    },
+    "sequence": {
+      "ok": 112,
+      "n": 127,
+      "rate": 0.882
+    },
+    "sort_all": {
+      "ok": 20,
+      "n": 26,
+      "rate": 0.769
+    },
+    "sort_by_size": {
+      "ok": 15,
+      "n": 17,
+      "rate": 0.882
+    },
+    "sort_kinds": {
+      "ok": 59,
+      "n": 63,
+      "rate": 0.937
+    },
+    "sort_pose": {
+      "ok": 14,
+      "n": 15,
+      "rate": 0.933
+    }
+  },
+  "turns": 1339,
+  "mean_turns": 3.35,
+  "latency_median_s": 3.51,
+  "cost_session": 2.7740751999999946,
+  "ledger_total": 48.07636419999999,
+  "wall_s": 371.1,
+  "budget_stop": false,
+  "success_before_rejudge": 0.8875
+}

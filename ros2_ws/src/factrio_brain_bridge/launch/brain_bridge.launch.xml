@@ -1,0 +1,6 @@
+<launch>
+  <arg name="brain_url" default=""/>
+  <node pkg="factrio_brain_bridge" exec="brain_bridge_node" name="brain_bridge_node" output="screen">
+    <param name="brain_url" value="$(var brain_url)" type="str"/>
+  </node>
+</launch>

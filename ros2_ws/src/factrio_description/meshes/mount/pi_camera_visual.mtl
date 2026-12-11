@@ -1,0 +1,97 @@
+# Factrio photorealistic multi-material MTL
+newmtl pi_bracket_black
+Ka 0.0840 0.0900 0.1020
+Kd 0.1400 0.1500 0.1700
+Ks 0.1800 0.1800 0.1800
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_spacer_rubber
+Ka 0.0420 0.0420 0.0480
+Kd 0.0700 0.0700 0.0800
+Ks 0.0500 0.0500 0.0500
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_pcb_green
+Ka 0.0900 0.2940 0.1320
+Kd 0.1500 0.4900 0.2200
+Ks 0.1200 0.1200 0.1200
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_gold_pads
+Ka 0.5160 0.4320 0.1560
+Kd 0.8600 0.7200 0.2600
+Ks 0.4500 0.4500 0.4500
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_sensor_charcoal
+Ka 0.1560 0.1620 0.1740
+Kd 0.2600 0.2700 0.2900
+Ks 0.1000 0.1000 0.1000
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_lens_bezel
+Ka 0.1080 0.1140 0.1260
+Kd 0.1800 0.1900 0.2100
+Ks 0.1500 0.1500 0.1500
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_black_details
+Ka 0.0360 0.0360 0.0480
+Kd 0.0600 0.0600 0.0800
+Ks 0.1000 0.1000 0.1000
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_lens_pinhole
+Ka 0.0120 0.0240 0.0540
+Kd 0.0200 0.0400 0.0900
+Ks 0.6000 0.6000 0.6000
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_flex_neck
+Ka 0.1080 0.1020 0.0960
+Kd 0.1800 0.1700 0.1600
+Ks 0.1200 0.1200 0.1200
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_csi_ivory
+Ka 0.5280 0.5160 0.4800
+Kd 0.8800 0.8600 0.8000
+Ks 0.1000 0.1000 0.1000
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_ffc_white
+Ka 0.5760 0.5760 0.5820
+Kd 0.9600 0.9600 0.9700
+Ks 0.1000 0.1000 0.1000
+Ns 48.0
+d 1.0
+illum 2
+
+newmtl pi_ffc_blue
+Ka 0.0840 0.2760 0.4800
+Kd 0.1400 0.4600 0.8000
+Ks 0.1500 0.1500 0.1500
+Ns 48.0
+d 1.0
+illum 2
+

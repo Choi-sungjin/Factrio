@@ -1,0 +1,150 @@
+{
+  "agent": "gpt",
+  "split": "train",
+  "episodes": 2500,
+  "success": 0.9388,
+  "by_category": {
+    "ambiguous": {
+      "ok": 30,
+      "n": 32,
+      "rate": 0.938
+    },
+    "bins_q": {
+      "ok": 52,
+      "n": 55,
+      "rate": 0.945
+    },
+    "bins_where": {
+      "ok": 49,
+      "n": 49,
+      "rate": 1.0
+    },
+    "chitchat": {
+      "ok": 55,
+      "n": 55,
+      "rate": 1.0
+    },
+    "conditional": {
+      "ok": 313,
+      "n": 348,
+      "rate": 0.899
+    },
+    "find": {
+      "ok": 122,
+      "n": 124,
+      "rate": 0.984
+    },
+    "goto": {
+      "ok": 121,
+      "n": 125,
+      "rate": 0.968
+    },
+    "inventory": {
+      "ok": 69,
+      "n": 82,
+      "rate": 0.841
+    },
+    "look_around": {
+      "ok": 40,
+      "n": 40,
+      "rate": 1.0
+    },
+    "patrol": {
+      "ok": 76,
+      "n": 76,
+      "rate": 1.0
+    },
+    "pick": {
+      "ok": 94,
+      "n": 96,
+      "rate": 0.979
+    },
+    "place_auto": {
+      "ok": 33,
+      "n": 35,
+      "rate": 0.943
+    },
+    "place_bin": {
+      "ok": 205,
+      "n": 207,
+      "rate": 0.99
+    },
+    "pose_q": {
+      "ok": 30,
+      "n": 42,
+      "rate": 0.714
+    },
+    "put_down": {
+      "ok": 41,
+      "n": 41,
+      "rate": 1.0
+    },
+    "refuse": {
+      "ok": 47,
+      "n": 47,
+      "rate": 1.0
+    },
+    "reset": {
+      "ok": 32,
+      "n": 33,
+      "rate": 0.97
+    },
+    "scan_bins": {
+      "ok": 42,
+      "n": 42,
+      "rate": 1.0
+    },
+    "sequence": {
+      "ok": 291,
+      "n": 333,
+      "rate": 0.874
+    },
+    "size_q": {
+      "ok": 124,
+      "n": 128,
+      "rate": 0.969
+    },
+    "sort_all": {
+      "ok": 59,
+      "n": 69,
+      "rate": 0.855
+    },
+    "sort_by_size": {
+      "ok": 58,
+      "n": 62,
+      "rate": 0.935
+    },
+    "sort_kinds": {
+      "ok": 152,
+      "n": 161,
+      "rate": 0.944
+    },
+    "sort_pose": {
+      "ok": 40,
+      "n": 45,
+      "rate": 0.889
+    },
+    "status": {
+      "ok": 46,
+      "n": 46,
+      "rate": 1.0
+    },
+    "stop_idle": {
+      "ok": 12,
+      "n": 12,
+      "rate": 1.0
+    },
+    "where": {
+      "ok": 114,
+      "n": 115,
+      "rate": 0.991
+    }
+  },
+  "turns": 7636,
+  "mean_turns": 3.05,
+  "latency_median_s": 2.93,
+  "cost_session": 15.141479199999983,
+  "ledger_total": 44.244618199999984,
+  "wall_s": 1717.0,
+  "budget_stop": false
+}

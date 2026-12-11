@@ -1,0 +1,1073 @@
+diff --git a/turtlebot3_manipulation_description/launch/model.launch.py b/turtlebot3_manipulation_description/launch/model.launch.py
+index 9c592a2..d6aaadc 100644
+--- a/turtlebot3_manipulation_description/launch/model.launch.py
++++ b/turtlebot3_manipulation_description/launch/model.launch.py
+@@ -26,6 +26,7 @@ from launch.substitutions import LaunchConfiguration
+ from launch.substitutions import PathJoinSubstitution
+ 
+ from launch_ros.actions import Node
++from launch_ros.parameter_descriptions import ParameterValue
+ from launch_ros.substitutions import FindPackageShare
+ 
+ 
+@@ -75,7 +76,7 @@ def generate_launch_description():
+         Node(
+             package='robot_state_publisher',
+             executable='robot_state_publisher',
+-            parameters=[{'robot_description': urdf_file}],
++            parameters=[{'robot_description': ParameterValue(urdf_file, value_type=str)}],
+             output='screen'),
+ 
+         Node(
+diff --git a/turtlebot3_manipulation_description/ros2_control/turtlebot3_manipulation_system.ros2_control.xacro b/turtlebot3_manipulation_description/ros2_control/turtlebot3_manipulation_system.ros2_control.xacro
+index 8486828..7d0d421 100644
+--- a/turtlebot3_manipulation_description/ros2_control/turtlebot3_manipulation_system.ros2_control.xacro
++++ b/turtlebot3_manipulation_description/ros2_control/turtlebot3_manipulation_system.ros2_control.xacro
+@@ -18,6 +18,19 @@
+             <param name="dxl_joints_profile_velocity">500</param>
+             <param name="dxl_gripper_profile_acceleration">20</param>
+             <param name="dxl_gripper_profile_velocity">200</param>
++            <param name="joint_directions">${joint_dirs}</param>
++            <param name="joint_offsets">${joint_offs}</param>
++            <param name="gripper_meter_per_rad">${grip_meter_per_rad}</param>
++            <param name="gripper_meter_offset">${grip_meter_offset}</param>
++            <!-- 정상 종료(on_deactivate) 때 팔을 home 자세를 거쳐 접은 자세로 천천히 내리고, 손목을 받쳐지는 각도까지 내린 뒤 관절 토크를 끈다.
++                 제때 도착하지 못하면 팔이 떨어지지 않게 토크를 켠 채로 둔다. -->
++            <param name="park_on_deactivate">true</param>
++            <param name="park_via_positions">0.0 -1.0 0.7 0.3</param>
++            <param name="park_positions">${rest_j1} ${rest_j2} ${rest_j3} ${rest_j4}</param>
++            <param name="park_settle_positions">${rest_j1} ${rest_j2} ${rest_j3} ${settle_j4}</param>
++            <param name="park_max_speed">0.6</param>
++            <param name="park_tolerance">0.06</param>
++            <param name="park_timeout">6.0</param>
+           </xacro:unless>
+         </hardware>
+         <xacro:wheel_interfaces prefix="${prefix}"/>
+@@ -67,10 +80,15 @@
+             <param name="initial_value">0.0</param>
+           </state_interface>
+         </sensor>
++        <xacro:unless value="${use_fake_hardware}">
++          <sensor name="gripper_feedback">
++            <state_interface name="current_raw"/>
++          </sensor>
++        </xacro:unless>
+         <xacro:arm_interfaces prefix="${prefix}"/>
+         <joint name="${prefix}gripper_right_joint">
+           <state_interface name="position">
+-            <param name="initial_value">0.0</param>
++            <param name="initial_value">${grip_initial}</param>
+           </state_interface>
+           <state_interface name="velocity">
+             <param name="initial_value">0.0</param>
+@@ -128,11 +146,11 @@
+   <xacro:macro name="arm_interfaces" params="prefix">
+     <joint name="${prefix}joint1">
+       <command_interface name="position">
+-        <param name="min">${-pi*0.9}</param>
+-        <param name="max">${pi*0.9}</param>
++        <param name="min">${j1_lower}</param>
++        <param name="max">${j1_upper}</param>
+       </command_interface>
+       <state_interface name="position">
+-        <param name="initial_value">0.0</param>
++        <param name="initial_value">${rest_j1}</param>
+       </state_interface>
+       <state_interface name="velocity">
+         <param name="initial_value">0.0</param>
+@@ -140,11 +158,11 @@
+     </joint>
+     <joint name="${prefix}joint2">
+       <command_interface name="position">
+-        <param name="min">${-pi*0.57}</param>
+-        <param name="max">${pi*0.5}</param>
++        <param name="min">${j2_lower}</param>
++        <param name="max">${j2_upper}</param>
+       </command_interface>
+       <state_interface name="position">
+-        <param name="initial_value">0.0</param>
++        <param name="initial_value">${rest_j2}</param>
+       </state_interface>
+       <state_interface name="velocity">
+         <param name="initial_value">0.0</param>
+@@ -152,11 +170,11 @@
+     </joint>
+     <joint name="${prefix}joint3">
+       <command_interface name="position">
+-        <param name="min">${-pi*0.3}</param>
+-        <param name="max">${pi*0.44}</param>
++        <param name="min">${j3_lower}</param>
++        <param name="max">${j3_upper}</param>
+       </command_interface>
+       <state_interface name="position">
+-        <param name="initial_value">0.0</param>
++        <param name="initial_value">${rest_j3}</param>
+       </state_interface>
+       <state_interface name="velocity">
+         <param name="initial_value">0.0</param>
+@@ -164,11 +182,11 @@
+     </joint>
+     <joint name="${prefix}joint4">
+       <command_interface name="position">
+-        <param name="min">${-pi*0.57}</param>
+-        <param name="max">${pi*0.65}</param>
++        <param name="min">${j4_lower}</param>
++        <param name="max">${j4_upper}</param>
+       </command_interface>
+       <state_interface name="position">
+-        <param name="initial_value">0.0</param>
++        <param name="initial_value">${rest_j4}</param>
+       </state_interface>
+       <state_interface name="velocity">
+         <param name="initial_value">0.0</param>
+@@ -176,11 +194,11 @@
+     </joint>
+     <joint name="${prefix}gripper_left_joint">
+       <command_interface name="position">
+-        <param name="min">-0.010</param>
+-        <param name="max">0.019</param>
++        <param name="min">${grip_lower}</param>
++        <param name="max">${grip_upper}</param>
+       </command_interface>
+       <state_interface name="position">
+-        <param name="initial_value">0.0</param>
++        <param name="initial_value">${grip_initial}</param>
+       </state_interface>
+       <state_interface name="velocity">
+         <param name="initial_value">0.0</param>
+diff --git a/turtlebot3_manipulation_description/urdf/open_manipulator_x.urdf.xacro b/turtlebot3_manipulation_description/urdf/open_manipulator_x.urdf.xacro
+index 936b164..6ccf820 100644
+--- a/turtlebot3_manipulation_description/urdf/open_manipulator_x.urdf.xacro
++++ b/turtlebot3_manipulation_description/urdf/open_manipulator_x.urdf.xacro
+@@ -3,6 +3,9 @@
+ <!--
+ Copied and modified from open_manipulator-x example -
+ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipulator_description/urdf/open_manipulator.urdf.xacro
++2026-11-27: meshes replaced with the ROBOTIS RM-X52 STEP (rm-x52.stp, tools/make_rmx52_meshes.py).
++Each mesh is in its own link frame (mm, scale 0.001). Joint origins, limits and inertials are unchanged:
++the STEP joint positions match them (J2 76.5 mm above the base, 128/24, 124, fingers 81.7).
+ -->
+ <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+ 
+@@ -10,7 +13,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+ 
+     <xacro:property
+       name="meshes_file_direction"
+-      value="package://turtlebot3_manipulation_description/meshes/open_manipulator_x"/>
++      value="package://turtlebot3_manipulation_description/meshes/rm_x52"/>
+ 
+     <link name="${prefix}link1">
+       <visual>
+@@ -22,9 +25,9 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       </visual>
+ 
+       <collision>
+-        <origin xyz="0 0 0" rpy="0 0 0"/>
++        <origin xyz="0 0 0.0202" rpy="0 0 0"/>
+         <geometry>
+-          <box size="0.05 0.05 0.05"/>
++          <box size="0.0465 0.0285 0.0404"/>
+         </geometry>
+       </collision>
+ 
+@@ -42,13 +45,13 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <child link="${prefix}link2"/>
+       <origin xyz="0.012 0.0 0.017" rpy="0 0 0"/>
+       <axis xyz="0 0 1"/>
+-      <limit velocity="4.8" effort="1" lower="${-pi*0.9}" upper="${pi*0.9}" />
++      <limit velocity="4.8" effort="1" lower="${j1_lower}" upper="${j1_upper}" />
+       <dynamics damping="0.1"/>
+     </joint>
+ 
+     <link name="${prefix}link2">
+       <visual>
+-        <origin xyz="0 0 0.019" rpy="0 0 0"/>
++        <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+           <mesh filename="${meshes_file_direction}/link2.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+@@ -56,9 +59,9 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       </visual>
+ 
+       <collision>
+-        <origin xyz="0 0 0.019" rpy="0 0 0"/>
++        <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+-          <mesh filename="${meshes_file_direction}/link2.stl" scale="0.001 0.001 0.001"/>
++          <mesh filename="${meshes_file_direction}/collision/link2.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+       </collision>
+ 
+@@ -76,7 +79,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <child link="${prefix}link3"/>
+       <origin xyz="0.0 0.0 0.0595" rpy="0 0 0"/>
+       <axis xyz="0 1 0"/>
+-      <limit velocity="4.8" effort="1" lower="${-pi*0.57}" upper="${pi*0.5}" />
++      <limit velocity="4.8" effort="1" lower="${j2_lower}" upper="${j2_upper}" />
+       <dynamics damping="0.1"/>
+     </joint>
+ 
+@@ -92,7 +95,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <collision>
+         <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+-          <mesh filename="${meshes_file_direction}/link3.stl" scale="0.001 0.001 0.001"/>
++          <mesh filename="${meshes_file_direction}/collision/link3.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+       </collision>
+ 
+@@ -110,7 +113,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <child link="${prefix}link4"/>
+       <origin xyz="0.024 0 0.128" rpy="0 0 0"/>
+       <axis xyz="0 1 0"/>
+-      <limit velocity="4.8" effort="1" lower="${-pi*0.3}" upper="${pi*0.44}" />
++      <limit velocity="4.8" effort="1" lower="${j3_lower}" upper="${j3_upper}" />
+       <dynamics damping="0.1"/>
+     </joint>
+ 
+@@ -126,7 +129,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <collision>
+         <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+-          <mesh filename="${meshes_file_direction}/link4.stl" scale="0.001 0.001 0.001"/>
++          <mesh filename="${meshes_file_direction}/collision/link4.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+       </collision>
+ 
+@@ -144,7 +147,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <child link="${prefix}link5"/>
+       <origin xyz="0.124 0.0 0.0" rpy="0 0 0"/>
+       <axis xyz="0 1 0"/>
+-      <limit velocity="4.8" effort="1" lower="${-pi*0.57}" upper="${pi*0.65}" />
++      <limit velocity="4.8" effort="1" lower="${j4_lower}" upper="${j4_upper}" />
+       <dynamics damping="0.1"/>
+     </joint>
+ 
+@@ -160,7 +163,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <collision>
+         <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+-          <mesh filename="${meshes_file_direction}/link5.stl" scale="0.001 0.001 0.001"/>
++          <mesh filename="${meshes_file_direction}/collision/link5.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+       </collision>
+ 
+@@ -178,7 +181,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <child link="${prefix}gripper_left_link"/>
+       <origin xyz="0.0817 0.021 0.0" rpy="0 0 0"/>
+       <axis xyz="0 1 0"/>
+-      <limit velocity="4.8" effort="1" lower="-0.010" upper="0.019" />
++      <limit velocity="4.8" effort="1" lower="${grip_lower}" upper="${grip_upper}" />
+       <dynamics damping="0.1"/>
+     </joint>
+ 
+@@ -186,7 +189,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <visual>
+         <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+-          <mesh filename="${meshes_file_direction}/gripper_left_palm.stl" scale="0.001 0.001 0.001"/>
++          <mesh filename="${meshes_file_direction}/gripper_left.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+         <material name="grey"/>
+       </visual>
+@@ -194,7 +197,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <collision>
+         <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+-          <mesh filename="${meshes_file_direction}/gripper_left_palm.stl" scale="0.001 0.001 0.001"/>
++          <mesh filename="${meshes_file_direction}/collision/gripper_left.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+       </collision>
+ 
+@@ -218,7 +221,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <child link="${prefix}gripper_right_link"/>
+       <origin xyz="0.0817 -0.021 0" rpy="0 0 0"/>
+       <axis xyz="0 -1 0"/>
+-      <limit velocity="4.8" effort="1" lower="-0.010" upper="0.019" />
++      <limit velocity="4.8" effort="1" lower="${grip_lower}" upper="${grip_upper}" />
+       <mimic joint="${prefix}gripper_left_joint" multiplier="1"/>
+       <dynamics damping="0.1"/>
+     </joint>
+@@ -227,7 +230,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <visual>
+         <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+-          <mesh filename="${meshes_file_direction}/gripper_right_palm.stl" scale="0.001 0.001 0.001"/>
++          <mesh filename="${meshes_file_direction}/gripper_right.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+         <material name="grey"/>
+       </visual>
+@@ -235,7 +238,7 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
+       <collision>
+         <origin xyz="0 0 0" rpy="0 0 0"/>
+         <geometry>
+-          <mesh filename="${meshes_file_direction}/gripper_right_palm.stl" scale="0.001 0.001 0.001"/>
++          <mesh filename="${meshes_file_direction}/collision/gripper_right.stl" scale="0.001 0.001 0.001"/>
+         </geometry>
+       </collision>
+ 
+diff --git a/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf.xacro b/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf.xacro
+index 4de1a02..5c89b16 100644
+--- a/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf.xacro
++++ b/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf.xacro
+@@ -10,6 +10,7 @@
+   <xacro:arg name="opencr_port" default="/dev/ttyACM0"/>
+   <xacro:arg name="camera_mount_xyz" default="0.1061547 0 0.065"/>
+   <xacro:arg name="camera_mount_rpy" default="0 0 0"/>
++  <xacro:include filename="$(find turtlebot3_manipulation_description)/urdf/joint_limits.xacro"/>
+   <xacro:include filename="d435.urdf.xacro"/>
+   <xacro:sensor_d435 parent="$(arg prefix)base_link" name="$(arg prefix)camera"
+       use_nominal_extrinsics="${'$(arg use_sim)' == 'true' or '$(arg use_fake_hardware)' == 'true'}">
+@@ -26,18 +27,18 @@
+     <inertial><origin xyz="-0.040 0 0.025"/><mass value="0.040"/><inertia ixx="0.00010" ixy="0" ixz="0" iyy="0.00003" iyz="0" izz="0.00012"/></inertial>
+   </link>
+ 
+-  <xacro:include filename="$(find turtlebot3_manipulation_description)/gazebo/materials.xacro" />
++  <xacro:include filename="../gazebo/materials.xacro" />
+ 
+   <!-- Include TurtleBot3 Waffle Pi urdf macro -->
+-  <xacro:include filename="$(find turtlebot3_manipulation_description)/urdf/turtlebot3_waffle_pi.urdf.xacro" />
++  <xacro:include filename="turtlebot3_waffle_pi.urdf.xacro" />
+ 
+ 
+   <!-- Include OpenManipulator-X urdf macro -->
+-  <xacro:include filename="$(find turtlebot3_manipulation_description)/urdf/open_manipulator_x.urdf.xacro" />
++  <xacro:include filename="open_manipulator_x.urdf.xacro" />
+ 
+ 
+   <!-- Include TurtleBot3 Manipulation ros2 control macro -->
+-  <xacro:include filename="$(find turtlebot3_manipulation_description)/ros2_control/turtlebot3_manipulation_system.ros2_control.xacro" />
++  <xacro:include filename="../ros2_control/turtlebot3_manipulation_system.ros2_control.xacro" />
+ 
+   <xacro:turtlebot3_waffle_pi prefix="$(arg prefix)" />
+ 
+diff --git a/turtlebot3_manipulation_description/urdf/turtlebot3_waffle_pi.urdf.xacro b/turtlebot3_manipulation_description/urdf/turtlebot3_waffle_pi.urdf.xacro
+index 031c461..14060dd 100644
+--- a/turtlebot3_manipulation_description/urdf/turtlebot3_waffle_pi.urdf.xacro
++++ b/turtlebot3_manipulation_description/urdf/turtlebot3_waffle_pi.urdf.xacro
+@@ -169,28 +169,30 @@ https://github.com/ROBOTIS-GIT/turtlebot3/blob/kinetic-devel/turtlebot3_descript
+     <origin xyz="-0.024 0 0.122" rpy="0 0 0"/>
+   </joint>
+ 
++  <!-- LDS-03 (COIN-D4). base_scan = optical centre (scan plane). Mesh from the COIN-D4 reference
++       dimensions (meshes/lds03/lds03.json): body 38.2 mm square, z -26.5 (mount face) .. +7.9 mm. -->
+   <link name="${prefix}base_scan">
+     <visual>
+-      <origin xyz="0 0 0.0" rpy="0 0 0"/>
++      <origin xyz="0 0 0" rpy="0 0 0"/>
+       <geometry>
+-        <box size="0.0397 0.0547 0.034"/>
++        <mesh filename="package://turtlebot3_manipulation_description/meshes/lds03/lds03.stl"/>
+       </geometry>
+       <material name="dark"/>
+     </visual>
+ 
+     <collision>
+-      <origin xyz="0 0 0" rpy="0 0 0"/>
++      <origin xyz="0 0 -0.0093" rpy="0 0 0"/>
+       <geometry>
+-        <box size="0.0397 0.0547 0.034"/>
++        <cylinder radius="0.0191" length="0.0344"/>
+       </geometry>
+     </collision>
+ 
+     <inertial>
+       <mass value="0.042" />
+-      <origin xyz="0 0 0" />
+-      <inertia ixx="0.00001452" ixy="0.0" ixz="0.0"
+-               iyy="0.00000956" iyz="0.0"
+-               izz="0.00001599" />
++      <origin xyz="0 0 -0.011" />
++      <inertia ixx="8.64e-06" ixy="0.0" ixz="0.0"
++               iyy="8.55e-06" iyz="0.0"
++               izz="9.34e-06" />
+     </inertial>
+   </link>
+ 
+diff --git a/turtlebot3_manipulation_hardware/include/turtlebot3_manipulation_hardware/opencr.hpp b/turtlebot3_manipulation_hardware/include/turtlebot3_manipulation_hardware/opencr.hpp
+index 6e2475c..878c9e3 100644
+--- a/turtlebot3_manipulation_hardware/include/turtlebot3_manipulation_hardware/opencr.hpp
++++ b/turtlebot3_manipulation_hardware/include/turtlebot3_manipulation_hardware/opencr.hpp
+@@ -19,6 +19,7 @@
+ 
+ #include <stdlib.h>
+ #include <array>
++#include <chrono>
+ #include <memory>
+ #include <mutex>
+ #include <string>
+@@ -90,10 +91,16 @@ public:
+ 
+   bool read_all();
+ 
++  // 팔 모터는 Extended 모드라 OpenCR이 모터 전원을 다시 켤 때 위치값이 한 바퀴(4096틱) 어긋날 수 있다.
++  // 활성화 뒤 처음 읽은 값을 0~4095로 접는 보정을 정하고, 읽기·쓰기에 같은 보정을 쓴다.
++  void reset_turn_offsets();
++
+   std::array<double, 2> get_wheel_positions();
+   std::array<double, 2> get_wheel_velocities();
+ 
+-  bool set_wheel_velocities(const std::vector<double> & velocities);
++  // force=false 이면 마지막으로 보낸 값과 같을 때 건너뛴다 (일정 시간이 지나면 다시 보냄).
++  // 공식 펌웨어는 요청을 약 20ms에 하나씩 처리해서, 매 주기 모두 보내면 제어 주기가 6Hz로 떨어진다.
++  bool set_wheel_velocities(const std::vector<double> & velocities, bool force = true);
+ 
+   std::array<double, 4> get_joint_positions();
+   std::array<double, 4> get_joint_velocities();
+@@ -101,12 +108,12 @@ public:
+   double get_gripper_position();
+   double get_gripper_velocity();
+ 
+-  bool set_joint_positions(const std::vector<double> & radians);
++  bool set_joint_positions(const std::vector<double> & radians, bool force = true);
+   bool set_joint_profile_acceleration(
+     const std::array<int32_t, 4> & acceleration);
+   bool set_joint_profile_velocity(const std::array<int32_t, 4> & velocity);
+ 
+-  bool set_gripper_position(const double & meters);
++  bool set_gripper_position(const double & meters, bool force = true);
+   bool set_gripper_profile_acceleration(const int32_t & acceleration);
+   bool set_gripper_profile_velocity(const int32_t & velocity);
+ 
+@@ -115,6 +122,10 @@ public:
+   bool set_zero_pose();
+ 
+   bool set_gripper_current();
++  // 그리퍼 변환 m = rad * meter_per_rad + meter_offset (모터 영점·방향이 공식과 다를 때 맞춘다)
++  void set_gripper_conversion(double meter_per_rad, double meter_offset);
++  // 관절 변환 q = direction * rad + offset (모터가 반대로 고정됐을 때 direction = -1)
++  void set_joint_conversion(const std::array<double, 4> & direction, const std::array<double, 4> & offset);
+ 
+   bool open_gripper();
+   bool close_gripper();
+@@ -133,8 +144,29 @@ private:
+   bool set_gripper_variables(
+     const uint16_t & address, const int32_t & variables);
+ 
++  int32_t unwrap_tick(uint8_t index, int32_t tick);
++
+   std::unique_ptr<DynamixelSDKWrapper> dxl_sdk_wrapper_;
+ 
++  // 마지막으로 보낸 명령과 시각 (같은 값 반복 전송 줄이기)
++  std::array<int32_t, 2> last_wheel_cmd_{{0, 0}};
++  std::array<int32_t, 4> last_joint_ticks_{{0, 0, 0, 0}};
++  int32_t last_gripper_tick_{0};
++  bool wheel_sent_{false};
++  bool joint_sent_{false};
++  bool gripper_sent_{false};
++  std::chrono::steady_clock::time_point last_wheel_write_{};
++  std::chrono::steady_clock::time_point last_joint_write_{};
++  std::chrono::steady_clock::time_point last_gripper_write_{};
++
++  // 관절 1~4와 그리퍼의 회전 보정(4096의 배수)
++  std::array<int32_t, 5> turn_offset_{{0, 0, 0, 0, 0}};
++  std::array<bool, 5> turn_offset_ready_{{false, false, false, false, false}};
++  double gripper_meter_per_rad_{opencr::grippers::RAD_TO_METER};
++  double gripper_meter_offset_{0.0};
++  std::array<double, 4> joint_direction_{{1.0, 1.0, 1.0, 1.0}};
++  std::array<double, 4> joint_offset_{{0.0, 0.0, 0.0, 0.0}};
++
+   uint8_t data_[CONTROL_TABLE_SIZE];
+   uint8_t data_buffer_[CONTROL_TABLE_SIZE];
+ 
+diff --git a/turtlebot3_manipulation_hardware/include/turtlebot3_manipulation_hardware/turtlebot3_manipulation_system.hpp b/turtlebot3_manipulation_hardware/include/turtlebot3_manipulation_hardware/turtlebot3_manipulation_system.hpp
+index dd79df3..ad25b98 100644
+--- a/turtlebot3_manipulation_hardware/include/turtlebot3_manipulation_hardware/turtlebot3_manipulation_system.hpp
++++ b/turtlebot3_manipulation_hardware/include/turtlebot3_manipulation_hardware/turtlebot3_manipulation_system.hpp
+@@ -17,6 +17,8 @@
+ #ifndef TURTLEBOT3_MANIPULATION_HARDWARE__TURTLEBOT3_MANIPULATION_SYSTEM_HPP_
+ #define TURTLEBOT3_MANIPULATION_HARDWARE__TURTLEBOT3_MANIPULATION_SYSTEM_HPP_
+ 
++#include <array>
++#include <chrono>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -79,6 +81,8 @@ private:
+   std::string usb_port_;
+   uint32_t baud_rate_;
+   uint8_t heartbeat_;
++  // 하트비트는 100ms마다 보낸다 (펌웨어 끊김 판정 500ms)
++  std::chrono::steady_clock::time_point last_heartbeat_time_{};
+   bool active_{false};
+ 
+   std::array<int32_t, 4> joints_acceleration_;
+@@ -96,7 +100,21 @@ private:
+   std::vector<double> dxl_positions_;
+   std::vector<double> dxl_velocities_;
+ 
++  double gripper_current_raw_{0.0};
+   std::vector<double> opencr_sensor_states_;
++
++  // 정상 종료 때 팔을 접은 자세로 내린다 (이슈 #8)
++  bool park_arm();
++  bool move_arm_to(const std::array<double, 4> & goal);
++  bool park_on_deactivate_{false};
++  std::array<double, 4> park_via_{{0.0, -1.0, 0.7, 0.3}};
++  std::array<double, 4> park_goal_{{0.0, 0.0, 0.0, 0.0}};
++  // 접은 뒤 손목을 받쳐지는 각도까지 내려 토크를 풀어도 떨어지지 않게 한다 (없으면 생략)
++  bool park_settle_enabled_{false};
++  std::array<double, 4> park_settle_{{0.0, 0.0, 0.0, 0.0}};
++  double park_max_speed_{0.6};    // rad/s
++  double park_tolerance_{0.06};   // rad
++  double park_timeout_{6.0};      // s, 계획한 이동 시간이 지난 뒤 도착을 기다리는 시간
+ };
+ }  // namespace turtlebot3_manipulation_hardware
+ }  // namespace robotis
+diff --git a/turtlebot3_manipulation_hardware/src/opencr.cpp b/turtlebot3_manipulation_hardware/src/opencr.cpp
+index 1046fa4..5864d7e 100644
+--- a/turtlebot3_manipulation_hardware/src/opencr.cpp
++++ b/turtlebot3_manipulation_hardware/src/opencr.cpp
+@@ -17,6 +17,7 @@
+ #include "turtlebot3_manipulation_hardware/opencr.hpp"
+ 
+ #include <unistd.h>
++#include <chrono>
+ #include <algorithm>
+ #include <memory>
+ #include <string>
+@@ -26,6 +27,19 @@ namespace robotis
+ {
+ namespace turtlebot3_manipulation_hardware
+ {
++namespace
++{
++// 같은 값이어도 이 시간이 지나면 다시 보낸다. 바퀴는 펌웨어 하트비트 끊김(500ms) 뒤 명령이 0으로 지워지므로 짧게 둔다.
++constexpr auto WHEEL_RESEND = std::chrono::milliseconds(200);
++constexpr auto ARM_RESEND = std::chrono::milliseconds(1000);
++
++bool skip_write(bool force, bool sent, bool same, std::chrono::steady_clock::time_point last,
++  std::chrono::milliseconds period)
++{
++  return !force && sent && same && std::chrono::steady_clock::now() - last < period;
++}
++}  // namespace
++
+ OpenCR::OpenCR(const uint8_t & id)
+ {
+   dxl_sdk_wrapper_ = std::make_unique<DynamixelSDKWrapper>(id);
+@@ -196,7 +210,7 @@ std::array<double, 2> OpenCR::get_wheel_velocities()
+   return velocities;
+ }
+ 
+-bool OpenCR::set_wheel_velocities(const std::vector<double> & velocities)
++bool OpenCR::set_wheel_velocities(const std::vector<double> & velocities, bool force)
+ {
+   union Data {
+     int32_t dword[6];
+@@ -217,10 +231,20 @@ bool OpenCR::set_wheel_velocities(const std::vector<double> & velocities)
+   data.dword[4] = 0;
+   data.dword[5] = static_cast<int32_t>(angular_velocity_z * 100);
+ 
++  const std::array<int32_t, 2> cmd{{data.dword[0], data.dword[5]}};
++  if (skip_write(force, wheel_sent_, cmd == last_wheel_cmd_, last_wheel_write_, WHEEL_RESEND)) {
++    return true;
++  }
++
+   uint8_t * p_data = &data.byte[0];
+   bool comm_result = dxl_sdk_wrapper_->write(
+     opencr_control_table.cmd_velocity_linear_x.address, 24, p_data);
+ 
++  if (comm_result) {
++    last_wheel_cmd_ = cmd;
++    wheel_sent_ = true;
++    last_wheel_write_ = std::chrono::steady_clock::now();
++  }
+   return comm_result;
+ }
+ 
+@@ -289,16 +313,36 @@ std::array<double, 4> OpenCR::get_joint_positions()
+ 
+   for (uint8_t i = 0; i < ticks.size(); i++) {
+     positions[i] = convert_tick_to_radian(
+-      ticks[i],
++      unwrap_tick(i, ticks[i]),
+       opencr::joints::MAX_TICK,
+       opencr::joints::MIN_TICK,
+       opencr::joints::MAX_RADIAN,
+-      opencr::joints::MIN_RADIAN);
++      opencr::joints::MIN_RADIAN) * joint_direction_[i] + joint_offset_[i];
+   }
+ 
+   return positions;
+ }
+ 
++void OpenCR::reset_turn_offsets()
++{
++  turn_offset_.fill(0);
++  turn_offset_ready_.fill(false);
++}
++
++int32_t OpenCR::unwrap_tick(uint8_t index, int32_t tick)
++{
++  if (!turn_offset_ready_[index]) {
++    // tick + offset 이 0~4095 가 되도록 4096의 배수를 고른다 (음수 나눗셈 내림 처리 포함)
++    int32_t turns = tick / 4096;
++    if (tick % 4096 < 0) {
++      turns -= 1;
++    }
++    turn_offset_[index] = -4096 * turns;
++    turn_offset_ready_[index] = true;
++  }
++  return tick + turn_offset_[index];
++}
++
+ std::array<double, 4> OpenCR::get_joint_velocities()
+ {
+   std::array<double, 4> velocities = {0.0, 0.0, 0.0, 0.0};
+@@ -319,7 +363,7 @@ std::array<double, 4> OpenCR::get_joint_velocities()
+   };
+ 
+   for (uint8_t i = 0; i < rpms.size(); i++) {
+-    velocities[i] = rpms[i] * opencr::joints::RPM_TO_RAD_PER_SEC;
++    velocities[i] = rpms[i] * opencr::joints::RPM_TO_RAD_PER_SEC * joint_direction_[i];
+   }
+ 
+   return velocities;
+@@ -334,13 +378,13 @@ double OpenCR::get_gripper_position()
+     opencr_control_table.present_position_gripper.length);
+ 
+   radian = convert_tick_to_radian(
+-    tick,
++    unwrap_tick(4, tick),
+     opencr::joints::MAX_TICK,
+     opencr::joints::MIN_TICK,
+     opencr::joints::MAX_RADIAN,
+     opencr::joints::MIN_RADIAN);
+ 
+-  return radian * opencr::grippers::RAD_TO_METER;
++  return radian * gripper_meter_per_rad_ + gripper_meter_offset_;
+ }
+ 
+ double OpenCR::get_gripper_velocity()
+@@ -351,7 +395,7 @@ double OpenCR::get_gripper_velocity()
+     opencr_control_table.present_velocity_gripper.address,
+     opencr_control_table.present_velocity_gripper.length);
+ 
+-  return velocity = rpm * opencr::joints::RPM_TO_RAD_PER_SEC;
++  return velocity = rpm * opencr::joints::RPM_TO_RAD_PER_SEC * gripper_meter_per_rad_;
+ }
+ 
+ bool OpenCR::set_joints_variables(
+@@ -373,22 +417,33 @@ bool OpenCR::set_joints_variables(
+   return comm_result;
+ }
+ 
+-bool OpenCR::set_joint_positions(const std::vector<double> & radians)
++bool OpenCR::set_joint_positions(const std::vector<double> & radians, bool force)
+ {
+   std::array<int32_t, 4> tick = {0, 0, 0, 0};
+   for (uint8_t i = 0; i < radians.size(); i++) {
+     tick[i] = convert_radian_to_tick(
+-      radians[i],
++      (radians[i] - joint_offset_[i]) / joint_direction_[i],
+       opencr::joints::MAX_TICK,
+       opencr::joints::MIN_TICK,
+       opencr::joints::MAX_RADIAN,
+-      opencr::joints::MIN_RADIAN);
++      opencr::joints::MIN_RADIAN) - turn_offset_[i];
++  }
++
++  if (skip_write(force, joint_sent_, tick == last_joint_ticks_, last_joint_write_, ARM_RESEND)) {
++    return true;
+   }
+ 
+   bool comm_result = set_joints_variables(
+     opencr_control_table.goal_position_joint_1.address, tick);
+ 
+-  return comm_result && dxl_sdk_wrapper_->write_byte(opencr_control_table.goal_position_write_joints.address, 1);
++  comm_result = comm_result &&
++    dxl_sdk_wrapper_->write_byte(opencr_control_table.goal_position_write_joints.address, 1);
++  if (comm_result) {
++    last_joint_ticks_ = tick;
++    joint_sent_ = true;
++    last_joint_write_ = std::chrono::steady_clock::now();
++  }
++  return comm_result;
+ }
+ 
+ bool OpenCR::set_joint_profile_acceleration(const std::array<int32_t, 4> & acceleration)
+@@ -422,20 +477,31 @@ bool OpenCR::set_gripper_variables(const uint16_t & address, const int32_t & var
+   return comm_result;
+ }
+ 
+-bool OpenCR::set_gripper_position(const double & meters)
++bool OpenCR::set_gripper_position(const double & meters, bool force)
+ {
+-  double radian = meters / opencr::grippers::RAD_TO_METER;
++  double radian = (meters - gripper_meter_offset_) / gripper_meter_per_rad_;
+   int32_t tick = convert_radian_to_tick(
+     radian,
+     opencr::joints::MAX_TICK,
+     opencr::joints::MIN_TICK,
+     opencr::joints::MAX_RADIAN,
+-    opencr::joints::MIN_RADIAN);
++    opencr::joints::MIN_RADIAN) - turn_offset_[4];
++
++  if (skip_write(force, gripper_sent_, tick == last_gripper_tick_, last_gripper_write_, ARM_RESEND)) {
++    return true;
++  }
+ 
+   bool comm_result = set_gripper_variables(
+     opencr_control_table.goal_position_gripper.address, tick);
+ 
+-  return comm_result && dxl_sdk_wrapper_->write_byte(opencr_control_table.goal_position_write_gripper.address, 1);
++  comm_result = comm_result &&
++    dxl_sdk_wrapper_->write_byte(opencr_control_table.goal_position_write_gripper.address, 1);
++  if (comm_result) {
++    last_gripper_tick_ = tick;
++    gripper_sent_ = true;
++    last_gripper_write_ = std::chrono::steady_clock::now();
++  }
++  return comm_result;
+ }
+ 
+ bool OpenCR::set_gripper_profile_acceleration(const int32_t & acceleration)
+@@ -472,6 +538,19 @@ bool OpenCR::set_home_pose()
+   return set_joint_positions(home_pose);
+ }
+ 
++void OpenCR::set_joint_conversion(
++  const std::array<double, 4> & direction, const std::array<double, 4> & offset)
++{
++  joint_direction_ = direction;
++  joint_offset_ = offset;
++}
++
++void OpenCR::set_gripper_conversion(double meter_per_rad, double meter_offset)
++{
++  gripper_meter_per_rad_ = meter_per_rad;
++  gripper_meter_offset_ = meter_offset;
++}
++
+ bool OpenCR::set_gripper_current()
+ {
+   union Data {
+diff --git a/turtlebot3_manipulation_hardware/src/turtlebot3_manipulation_system.cpp b/turtlebot3_manipulation_hardware/src/turtlebot3_manipulation_system.cpp
+index b4cc635..fbac8bd 100644
+--- a/turtlebot3_manipulation_hardware/src/turtlebot3_manipulation_system.cpp
++++ b/turtlebot3_manipulation_hardware/src/turtlebot3_manipulation_system.cpp
+@@ -19,6 +19,8 @@
+ #include <chrono>
+ #include <cmath>
+ #include <memory>
++#include <sstream>
++#include <string>
+ #include <vector>
+ 
+ #include "hardware_interface/types/hardware_interface_type_values.hpp"
+@@ -59,6 +61,50 @@ hardware_interface::CallbackReturn TurtleBot3ManipulationSystemHardware::on_init
+   gripper_acceleration_ = stoi(info_.hardware_parameters["dxl_gripper_profile_acceleration"]);
+   gripper_velocity_ = stoi(info_.hardware_parameters["dxl_gripper_profile_velocity"]);
+ 
++  // 정상 종료 때 팔 접기 (파라미터가 없으면 원래처럼 바로 토크를 끈다)
++  const auto & hw = info_.hardware_parameters;
++  auto read_pose = [&hw](const std::string & key, std::array<double, 4> & out) {
++      const auto it = hw.find(key);
++      if (it == hw.end()) {return false;}
++      std::istringstream in(it->second);
++      std::array<double, 4> v{};
++      for (auto & x : v) {
++        if (!(in >> x)) {return false;}
++      }
++      out = v;
++      return true;
++    };
++  auto read_double = [&hw](const std::string & key, double & out) {
++      const auto it = hw.find(key);
++      if (it != hw.end()) {out = std::stod(it->second);}
++    };
++  const auto park_it = hw.find("park_on_deactivate");
++  park_on_deactivate_ = park_it != hw.end() &&
++    (park_it->second == "true" || park_it->second == "True" || park_it->second == "1");
++  if (park_on_deactivate_) {
++    read_pose("park_via_positions", park_via_);
++    if (!read_pose("park_positions", park_goal_)) {
++      RCLCPP_WARN(logger, "park_positions is missing or invalid. Arm parking is disabled");
++      park_on_deactivate_ = false;
++    }
++    park_settle_enabled_ = read_pose("park_settle_positions", park_settle_);
++    read_double("park_max_speed", park_max_speed_);
++    read_double("park_tolerance", park_tolerance_);
++    read_double("park_timeout", park_timeout_);
++    park_max_speed_ = std::max(park_max_speed_, 0.05);
++  }
++  if (park_on_deactivate_) {
++    RCLCPP_INFO(
++      logger, "Arm parking on stop: rest [%.3f %.3f %.3f %.3f] via [%.3f %.3f %.3f %.3f]",
++      park_goal_[0], park_goal_[1], park_goal_[2], park_goal_[3],
++      park_via_[0], park_via_[1], park_via_[2], park_via_[3]);
++    if (park_settle_enabled_) {
++      RCLCPP_INFO(
++        logger, "Arm parking settle pose [%.3f %.3f %.3f %.3f]",
++        park_settle_[0], park_settle_[1], park_settle_[2], park_settle_[3]);
++    }
++  }
++
+   opencr_ = std::make_unique<OpenCR>(id_);
+   if (opencr_->open_port(usb_port_)) {
+     RCLCPP_INFO(logger, "Succeeded to open port");
+@@ -67,6 +113,48 @@ hardware_interface::CallbackReturn TurtleBot3ManipulationSystemHardware::on_init
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+ 
++  // 그리퍼 변환 (없으면 공식값 rad * -0.015)
++  {
++    const auto & hwp = info_.hardware_parameters;
++    const auto k = hwp.find("gripper_meter_per_rad");
++    const auto b = hwp.find("gripper_meter_offset");
++    if (k != hwp.end() && b != hwp.end()) {
++      opencr_->set_gripper_conversion(std::stod(k->second), std::stod(b->second));
++      RCLCPP_INFO(
++        logger, "Gripper conversion: m = rad * %s + %s", k->second.c_str(), b->second.c_str());
++    }
++  }
++
++  // 관절 방향·오프셋 (없으면 그대로). 예: joint_directions "-1 1 1 1" 이면 joint1만 반대로 읽고 쓴다
++  {
++    const auto & hwp = info_.hardware_parameters;
++    auto read4 = [&hwp](const std::string & key, std::array<double, 4> & out) {
++        const auto it = hwp.find(key);
++        if (it == hwp.end()) {return false;}
++        std::istringstream in(it->second);
++        std::array<double, 4> v{};
++        for (auto & x : v) {
++          if (!(in >> x)) {return false;}
++        }
++        out = v;
++        return true;
++      };
++    std::array<double, 4> direction{{1.0, 1.0, 1.0, 1.0}};
++    std::array<double, 4> offset{{0.0, 0.0, 0.0, 0.0}};
++    const bool has_dir = read4("joint_directions", direction);
++    const bool has_off = read4("joint_offsets", offset);
++    for (auto & d : direction) {
++      d = d < 0.0 ? -1.0 : 1.0;
++    }
++    if (has_dir || has_off) {
++      opencr_->set_joint_conversion(direction, offset);
++      RCLCPP_INFO(
++        logger, "Joint conversion: direction [%.0f %.0f %.0f %.0f] offset [%.4f %.4f %.4f %.4f]",
++        direction[0], direction[1], direction[2], direction[3],
++        offset[0], offset[1], offset[2], offset[3]);
++    }
++  }
++
+   if (opencr_->set_baud_rate(baud_rate_)) {
+     RCLCPP_INFO(logger, "Succeeded to set baudrate");
+   } else {
+@@ -126,6 +214,11 @@ TurtleBot3ManipulationSystemHardware::export_state_interfaces()
+   }
+ 
+   for (uint8_t i = 0, k = 0; i < info_.sensors.size(); i++) {
++    if (info_.sensors[i].name == "gripper_feedback") {
++      state_interfaces.emplace_back(hardware_interface::StateInterface(
++        "gripper_feedback", "current_raw", &gripper_current_raw_));
++      continue;
++    }
+     for (uint8_t j = 0; j < info_.sensors[i].state_interfaces.size(); j++) {
+       state_interfaces.emplace_back(
+         hardware_interface::StateInterface(
+@@ -181,6 +274,7 @@ hardware_interface::CallbackReturn TurtleBot3ManipulationSystemHardware::on_acti
+   opencr_->imu_recalibration();
+   rclcpp::sleep_for(std::chrono::seconds(3));
+ 
++  opencr_->reset_turn_offsets();
+   if (!opencr_->read_all()) {
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+@@ -225,8 +319,17 @@ hardware_interface::CallbackReturn TurtleBot3ManipulationSystemHardware::on_deac
+   }
+   RCLCPP_INFO(logger, "Ready for stop");
+   opencr_->set_wheel_velocities({0.0, 0.0});
++  bool parked = true;
++  if (park_on_deactivate_) {
++    parked = park_arm();
++    if (!parked) {
++      RCLCPP_WARN(logger, "Arm did not reach the rest pose. Joint torque stays ON so the arm does not drop");
++    }
++  }
+   opencr_->wheels_torque(opencr::OFF);
+-  opencr_->joints_torque(opencr::OFF);
++  if (parked) {
++    opencr_->joints_torque(opencr::OFF);
++  }
+   opencr_->play_sound(opencr::SOUND::DESCENDING);
+ 
+   active_ = false;
+@@ -260,6 +363,8 @@ hardware_interface::return_type TurtleBot3ManipulationSystemHardware::read(
+   std::copy(arm_positions.begin(), arm_positions.end(), dxl_positions_.begin() + 2);
+   std::copy(arm_velocities.begin(), arm_velocities.end(), dxl_velocities_.begin() + 2);
+ 
++  const auto & current = opencr_control_table.present_current_gripper;
++  gripper_current_raw_ = opencr_->get_data<int16_t>(current.address, current.length);
+   dxl_positions_[6] = opencr_->get_gripper_position();
+   dxl_velocities_[6] = opencr_->get_gripper_velocity();
+ 
+@@ -291,25 +396,128 @@ hardware_interface::return_type TurtleBot3ManipulationSystemHardware::write(
+   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
+ {
+   RCLCPP_INFO_ONCE(logger, "Start to write wheels and manipulator commands");
+-  opencr_->send_heartbeat(heartbeat_++);
++  const auto now = std::chrono::steady_clock::now();
++  if (now - last_heartbeat_time_ >= std::chrono::milliseconds(100)) {
++    opencr_->send_heartbeat(heartbeat_++);
++    last_heartbeat_time_ = now;
++  }
+ 
+-  if (opencr_->set_wheel_velocities(dxl_wheel_commands_) == false) {
++  // 바뀐 명령만 보낸다 (같은 값은 일정 시간마다 다시 보냄)
++  if (opencr_->set_wheel_velocities(dxl_wheel_commands_, false) == false) {
+     RCLCPP_ERROR(logger, "Can't control wheels");
+     return hardware_interface::return_type::ERROR;
+   }
+ 
+-  if (opencr_->set_joint_positions(dxl_joint_commands_) == false) {
++  if (opencr_->set_joint_positions(dxl_joint_commands_, false) == false) {
+     RCLCPP_ERROR(logger, "Can't control joints");
+     return hardware_interface::return_type::ERROR;
+   }
+ 
+-  if (opencr_->set_gripper_position(dxl_gripper_commands_[0]) == false) {
++  if (opencr_->set_gripper_position(dxl_gripper_commands_[0], false) == false) {
+     RCLCPP_ERROR(logger, "Can't control gripper");
+     return hardware_interface::return_type::ERROR;
+   }
+ 
+   return hardware_interface::return_type::OK;
+ }
++bool TurtleBot3ManipulationSystemHardware::move_arm_to(const std::array<double, 4> & goal)
++{
++  if (!opencr_->read_all()) {
++    return false;
++  }
++  const auto start = opencr_->get_joint_positions();
++  double max_delta = 0.0;
++  for (size_t i = 0; i < 4; ++i) {
++    max_delta = std::max(max_delta, std::abs(goal[i] - start[i]));
++  }
++  if (max_delta < park_tolerance_) {
++    return true;
++  }
++
++  // 시작과 끝이 부드러운 코사인 보간으로 목표를 조금씩 보낸다
++  const double duration = std::max(1.0, max_delta / park_max_speed_);
++  const auto t0 = std::chrono::steady_clock::now();
++  const auto deadline = t0 + std::chrono::duration<double>(duration + park_timeout_);
++  auto last_heartbeat = t0 - std::chrono::seconds(1);
++  std::vector<double> command(4, 0.0);
++  while (true) {
++    const auto now = std::chrono::steady_clock::now();
++    const double s = std::min(1.0, std::chrono::duration<double>(now - t0).count() / duration);
++    const double a = 0.5 - 0.5 * std::cos(M_PI * s);
++    for (size_t i = 0; i < 4; ++i) {
++      command[i] = start[i] + (goal[i] - start[i]) * a;
++    }
++    // 펌웨어는 하트비트가 500ms 끊기면 팔 목표를 무시한다
++    if (now - last_heartbeat >= std::chrono::milliseconds(100)) {
++      opencr_->send_heartbeat(heartbeat_++);
++      last_heartbeat = now;
++    }
++    opencr_->set_joint_positions(command, true);
++
++    if (s >= 1.0) {
++      if (opencr_->read_all()) {
++        const auto position = opencr_->get_joint_positions();
++        double error = 0.0;
++        for (size_t i = 0; i < 4; ++i) {
++          error = std::max(error, std::abs(goal[i] - position[i]));
++        }
++        if (error < park_tolerance_) {
++          return true;
++        }
++      }
++      if (now > deadline) {
++        return false;
++      }
++      rclcpp::sleep_for(std::chrono::milliseconds(50));
++    } else {
++      rclcpp::sleep_for(std::chrono::milliseconds(30));
++    }
++  }
++}
++
++bool TurtleBot3ManipulationSystemHardware::park_arm()
++{
++  if (!opencr_->read_all()) {
++    RCLCPP_WARN(logger, "Can't read joints before parking");
++    return false;
++  }
++  // 마지막 자세: 손목을 받친 자세가 있으면 그것, 없으면 접은 자세
++  const auto & final_pose = park_settle_enabled_ ? park_settle_ : park_goal_;
++  const auto position = opencr_->get_joint_positions();
++  double final_distance = 0.0;  // 마지막 자세까지 네 관절 중 가장 큰 차이
++  double arm_distance = 0.0;    // 접은 자세까지 joint1~3만 (손목은 따로 본다)
++  for (size_t i = 0; i < 4; ++i) {
++    final_distance = std::max(final_distance, std::abs(final_pose[i] - position[i]));
++    if (i < 3) {arm_distance = std::max(arm_distance, std::abs(park_goal_[i] - position[i]));}
++  }
++  if (final_distance < park_tolerance_) {
++    RCLCPP_INFO(logger, "Arm is already at the rest pose");
++    return true;
++  }
++  // 팔이 접은 자세에서 멀면(joint1~3 중 약 20° 넘게) home 자세를 거친다
++  if (arm_distance > 0.35) {
++    RCLCPP_INFO(logger, "Parking arm: moving to the via pose");
++    if (!move_arm_to(park_via_)) {
++      return false;
++    }
++  }
++  // joint1~3이 아직 접은 자세가 아니면, 손목을 든 채로 먼저 접는다 (충돌 검사한 경로)
++  if (arm_distance > park_tolerance_ || !park_settle_enabled_) {
++    RCLCPP_INFO(logger, "Parking arm: lowering to the rest pose");
++    if (!move_arm_to(park_goal_)) {
++      return false;
++    }
++  }
++  if (park_settle_enabled_) {
++    RCLCPP_INFO(logger, "Parking arm: lowering the wrist onto its support");
++    if (!move_arm_to(park_settle_)) {
++      return false;
++    }
++  }
++  RCLCPP_INFO(logger, "Arm parked");
++  return true;
++}
++
+ }  // namespace turtlebot3_manipulation_hardware
+ }  // namespace robotis
+ 
+diff --git a/turtlebot3_manipulation_moveit_config/config/initial_positions.yaml b/turtlebot3_manipulation_moveit_config/config/initial_positions.yaml
+index 0b4d3e7..2ab8ad8 100644
+--- a/turtlebot3_manipulation_moveit_config/config/initial_positions.yaml
++++ b/turtlebot3_manipulation_moveit_config/config/initial_positions.yaml
+@@ -1,7 +1,7 @@
+ # Default initial positions for turtlebot3_manipulation's ros2_control fake system
+ 
+ initial_positions:
+-  joint1: 0
+-  joint2: 0
+-  joint3: 0
+-  joint4: 0
++  joint1: -0.002014
++  joint2: -2.054
++  joint3: 1.502186
++  joint4: 0.128309
+diff --git a/turtlebot3_manipulation_moveit_config/config/turtlebot3_manipulation.srdf b/turtlebot3_manipulation_moveit_config/config/turtlebot3_manipulation.srdf
+index 92421b1..cf92d9c 100644
+--- a/turtlebot3_manipulation_moveit_config/config/turtlebot3_manipulation.srdf
++++ b/turtlebot3_manipulation_moveit_config/config/turtlebot3_manipulation.srdf
+@@ -31,6 +31,13 @@
+         <joint name="joint3" value="0.7"/>
+         <joint name="joint4" value="0.3"/>
+     </group_state>
++    <!-- 접은 자세(이슈 #8). 숄더·엘보 링크를 포개 팔꿈치를 차체 뒤쪽에 낮게 내린다. 실물·mock 범위에서만 들어간다. -->
++    <group_state name="rest" group="arm">
++        <joint name="joint1" value="-0.002014"/>
++        <joint name="joint2" value="-2.054"/>
++        <joint name="joint3" value="1.502186"/>
++        <joint name="joint4" value="0.128309"/>
++    </group_state>
+     <group_state name="close" group="gripper">
+         <joint name="gripper_left_joint" value="-0.01"/>
+     </group_state>
