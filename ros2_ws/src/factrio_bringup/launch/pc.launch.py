@@ -7,7 +7,7 @@ Starts the full off-board PC perception, navigation, and visualization stack:
   4. foxglove_bridge WebSocket server (:8766)
 
 Usage:
-  ros2 launch factrio_mcp factrio_pc.launch.py pi_ip:=10.2.151.1
+  ros2 launch factrio_bringup pc.launch.py pi_ip:=10.2.151.1
 """
 from pathlib import Path
 
@@ -72,11 +72,11 @@ def _start(context):
 
     # 2. Isaac ROS GPU AprilTag detector (wrist + Pi)
     if arg('enable_apriltag').lower() == 'true':
-        mcp_share = _pkg_share('factrio_mcp')
-        if _pkg_share('isaac_ros_apriltag') is not None and mcp_share is not None:
+        bringup_share = _pkg_share('factrio_bringup')
+        if _pkg_share('isaac_ros_apriltag') is not None and bringup_share is not None:
             actions.append(
                 IncludeLaunchDescription(
-                    PythonLaunchDescriptionSource(str(mcp_share / 'launch' / 'isaac_apriltag.launch.py')),
+                    PythonLaunchDescriptionSource(str(bringup_share / 'launch' / 'isaac_apriltag.launch.py')),
                     launch_arguments={
                         'tag_size': arg('tag_size'),
                         'use_sim_time': use_sim_time,
