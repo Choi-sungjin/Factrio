@@ -2083,6 +2083,14 @@ class FreeRobot(Node):
         info = {'used': True, 'remaining_dist_m': round(rem_dist, 3), 'steps': steps}
         return ok, f'move_base fallback rem={rem_dist:.3f}m ({"; ".join(steps)})', info
 
+    def _motion_now(self) -> float:
+        """Wall monotonic seconds on real robot; ROS /clock sim seconds in Isaac Sim (RTF-independent)."""
+        if self.sim_time:
+            t_ns = self.get_clock().now().nanoseconds
+            if t_ns > 0:
+                return t_ns * 1e-9
+        return time.monotonic()
+
     def navigate_to(self, x: float, y: float, yaw=None, frame: str = 'map', timeout: float = 45.0, precise: bool = False):
         if self.nav_client is None:
             return {'ok': False, 'message': 'nav2_msgs not installed in this container', 'images': [], 'state': {}}
@@ -2132,7 +2140,7 @@ class FreeRobot(Node):
         else:
             self._active_nav_goal = gh
             res_fut = gh.get_result_async()
-            t_nav0 = time.monotonic()
+            t_nav0 = self._motion_now()
             max_nav_t = max(5.0, float(timeout))
             stall_limit_s = 7.0 if not self.sim_time else max_nav_t
             last_prog_t = t_nav0
@@ -2141,11 +2149,11 @@ class FreeRobot(Node):
             result = None
             stalled_early = False
             arrived_early = False
-            while (time.monotonic() - t_nav0) < max_nav_t:
+            while (self._motion_now() - t_nav0) < max_nav_t:
                 if res_fut.done():
                     result = res_fut.result()
                     break
-                now = time.monotonic()
+                now = self._motion_now()
                 cur_map = self.lookup_pose('map')
                 if cur_map is not None:
                     rem_xy = math.hypot(gx - cur_map['x'], gy - cur_map['y'])
@@ -2466,7 +2474,7 @@ class FreeRobot(Node):
         target = float(angle)
         prev_yaw = start['yaw_rad']
         acc = 0.0
-        t0 = time.monotonic()
+        t0 = self._motion_now()
         timeout = (abs(target) / max(speed, 0.15) * 1.65 + 0.80) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.2) * 2.5 + 3.0)
         reason = 'reached'
         stop_detail = ''
@@ -2474,7 +2482,7 @@ class FreeRobot(Node):
         dt_loop = 0.04
         dw_max = 1.00 * dt_loop
         lag_s = 0.14 if not self.sim_time else 0.0
-        while time.monotonic() - t0 < timeout:
+        while self._motion_now() - t0 < timeout:
             if use_lidar:
                 near = self.lidar_min_in_cone('all')
                 if near is not None and near < guard:
@@ -2526,7 +2534,7 @@ class FreeRobot(Node):
         start = self._fresh_odom_pose() or self.lookup_pose('odom')
         if start is None:
             return False, 'odom TF unavailable'
-        t0 = time.monotonic()
+        t0 = self._motion_now()
         timeout = (abs(target) / max(speed, 0.05) * 1.55 + 0.70) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.1) * 2.5 + 3.0)
         reason = 'reached'
         stop_detail = ''
@@ -2534,11 +2542,11 @@ class FreeRobot(Node):
         dt_loop = 0.04
         dv_max = 0.28 * dt_loop
         lag_s = 0.14 if not self.sim_time else 0.0
-        last_prog_t = time.monotonic()
+        last_prog_t = self._motion_now()
         last_prog_s = 0.0
         corner_guard = min(guard, 0.20) if use_lidar else 0.0
         corner_cones = ('front_left', 'front_right') if direction > 0 else ('back_left', 'back_right')
-        while time.monotonic() - t0 < timeout:
+        while self._motion_now() - t0 < timeout:
             if use_lidar:
                 if self._pi_estop_active and (time.monotonic() - self._pi_estop_rx) < 0.5:
                     reason = 'lidar_stop'
@@ -2567,10 +2575,11 @@ class FreeRobot(Node):
             dx, dy = cur['x'] - start['x'], cur['y'] - start['y']
             signed = dx * math.cos(start['yaw_rad']) + dy * math.sin(start['yaw_rad'])
             prog = signed * direction
+            now_m = self._motion_now()
             if prog - last_prog_s >= 0.004:
                 last_prog_s = prog
-                last_prog_t = time.monotonic()
-            elif (time.monotonic() - last_prog_t) >= 0.85 and (time.monotonic() - t0) >= 0.90:
+                last_prog_t = now_m
+            elif (now_m - last_prog_t) >= 0.85 and (now_m - t0) >= 0.90:
                 reason = 'stall_stop'
                 stop_detail = f'wheels stalled against obstacle/wall after {prog:.3f} m'
                 break

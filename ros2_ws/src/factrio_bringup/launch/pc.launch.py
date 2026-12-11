@@ -74,6 +74,9 @@ def _start(context):
                     launch_arguments={
                         'map': map_path,
                         'use_sim_time': use_sim_time,
+                        'init_x': arg('init_x'),
+                        'init_y': arg('init_y'),
+                        'init_yaw_deg': arg('init_yaw_deg'),
                     }.items(),
                 )
             )
@@ -130,5 +133,8 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_nav2', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('enable_foxglove', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('use_sim_time', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('init_x', default_value='0.0'),
+        DeclareLaunchArgument('init_y', default_value='0.0'),
+        DeclareLaunchArgument('init_yaw_deg', default_value='0.0'),
         OpaqueFunction(function=_start),
     ])

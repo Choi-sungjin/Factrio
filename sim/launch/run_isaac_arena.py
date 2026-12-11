@@ -132,6 +132,8 @@ def parse_args():
     p.add_argument('--steps', type=int, default=0, help='Stop after N simulation steps (0 = run until closed)')
     p.add_argument('--snapshot', type=Path, default=None,
                    help='Render verification screenshots into this directory and exit')
+    p.add_argument('--record-mp4', type=Path, default=None,
+                   help='Record 3D RTX overhead overview video directly via Replicator -> ffmpeg MP4')
     return p.parse_args()
 
 
@@ -292,7 +294,7 @@ def bind_robot_contacts(stage: Usd.Stage, robot_prim: Usd.Prim):
     finger = contact_mat('finger_rubber', 1.4, 'max')
 
     prims = list(Usd.PrimRange(robot_prim))
-    base_prim = next((p for p in prims if p.HasAPI(UsdPhysics.RigidBodyAPI) and p.GetName() == 'base_footprint'), None)
+    base_prim = next((p for p in prims if p.HasAPI(UsdPhysics.RigidBodyAPI) and p.GetName() in ('base_footprint', 'base_link')), None)
     if base_prim is None:
         return None
     base_path = str(base_prim.GetPath())
@@ -1235,6 +1237,35 @@ def main():
         bridge.item_centre_local = item_centres
         sim_log('완료', 'ROS 2 연결 활성화 | 시계·라이다·카메라·관절 상태 수신')
 
+    rec_ann = None
+    rec_proc = None
+    rec_next_t = 0.0
+    if args.record_mp4 is not None:
+        import subprocess as _sp
+        ov_cam = UsdGeom.Camera.Define(stage, '/World/OverviewCam')
+        look_mat = Gf.Matrix4d().SetLookAt(
+            Gf.Vec3d(0.0, -2.05, 2.45),
+            Gf.Vec3d(0.0, 0.05, 0.05),
+            Gf.Vec3d(0.0, 0.0, 1.0),
+        ).GetInverse()
+        ov_cam.AddTransformOp().Set(look_mat)
+        ov_cam.CreateClippingRangeAttr(Gf.Vec2f(0.1, 30.0))
+        ov_cam.CreateHorizontalApertureAttr(24.0)
+        ov_cam.CreateVerticalApertureAttr(13.5)
+        ov_cam.CreateFocalLengthAttr(18.0)
+        ov_prod = rep.create.render_product('/World/OverviewCam', (1280, 720))
+        rec_ann = rep.AnnotatorRegistry.get_annotator('rgb')
+        rec_ann.attach(ov_prod)
+        args.record_mp4.parent.mkdir(parents=True, exist_ok=True)
+        rec_proc = _sp.Popen(
+            ['ffmpeg', '-y', '-f', 'rawvideo', '-vcodec', 'rawvideo', '-pix_fmt', 'rgb24',
+             '-s', '1280x720', '-r', '24', '-i', '-',
+             '-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-pix_fmt', 'yuv420p',
+             '-movflags', '+faststart', str(args.record_mp4)],
+            stdin=_sp.PIPE, stderr=_sp.DEVNULL,
+        )
+        sim_log('정보', f'3D RTX 오버뷰 영상 녹화 시작 -> {args.record_mp4}')
+
     tick = 0
     no_ros_vis: bool | None = None
     try:
@@ -1276,8 +1307,22 @@ def main():
                         positions=[[dx, dy, 0.001]] if vis else [[9.0, 9.0, 0.001]],
                         orientations=quat,
                     )
+            if rec_ann is not None and rec_proc is not None and now_t >= rec_next_t:
+                rgba = rec_ann.get_data()
+                if rgba is not None and getattr(rgba, 'ndim', 0) == 3 and rgba.shape[0] == 720 and rgba.shape[1] == 1280:
+                    try:
+                        rec_proc.stdin.write(np.ascontiguousarray(rgba[:, :, :3], dtype=np.uint8).tobytes())
+                        rec_next_t = now_t + 0.25
+                    except Exception:
+                        pass
             tick += 1
     finally:
+        if rec_proc is not None:
+            try:
+                rec_proc.stdin.close()
+                rec_proc.wait(timeout=15)
+            except Exception:
+                pass
         if bridge is not None:
             bridge.close()
 
