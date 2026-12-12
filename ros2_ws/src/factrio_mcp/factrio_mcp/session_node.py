@@ -2331,7 +2331,9 @@ class FreeRobot(Node):
                     vis_now = list(getattr(self, '_last_visible_objects', None) or [])
                 except Exception:
                     vis_now = []
-                standoff_m = 0.145  # 5cm clear of +0.095m front bumper, keeps object center (~0.175m, r_arm=0.255m) inside 0.27m reach
+                holding_now = bool(getattr(self, '_holding_item', False)) or self._is_holding_item()
+                standoff_m = 0.22 if holding_now else 0.145  # wider 12.5cm bumper buffer while carrying; 5cm when empty-handed for grasp reach
+                corridor_y = 0.21 if holding_now else 0.185  # covers full +-0.165m Waffle wheel track + object half-width
                 block_x = None
                 block_y = 0.0
                 live_pts = []
@@ -2344,33 +2346,44 @@ class FreeRobot(Node):
                             bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
                             ox, oy = float(bpt.get('x', 9.9)), float(bpt.get('y', 9.9))
                         live_pts.append((ox, oy))
-                        if 0.05 < ox < (distance + standoff_m) and abs(oy) < 0.155:
+                        if 0.05 < ox < (distance + standoff_m) and abs(oy) < corridor_y:
                             if block_x is None or ox < block_x:
                                 block_x, block_y = ox, oy
                     except Exception:
                         continue
-                # Also check known pending items in item_memory (protects transparent PET / stowed-arm drives!)
-                # Skip entries that were just nudged or are already superseded by a live D435 detection nearby.
+                # Also check known pending items in item_memory & trash_registry (protects transparent PET / carry / stowed-arm drives!)
+                # Skip entries that were picked/dropped/nudged or are already superseded by a live D435 detection nearby.
                 cur_mp = self.lookup_pose('map')
                 if cur_mp is not None:
                     cyaw = float(cur_mp['yaw_rad'])
                     c_y, s_y = math.cos(cyaw), math.sin(cyaw)
+                    pending_map_pts = []
                     for it_v in self.item_memory.values():
                         if (
                             not isinstance(it_v, dict)
-                            or it_v.get('status') == 'picked'
+                            or it_v.get('status') in ('picked', 'dropped')
                             or it_v.get('nudged')
                             or 'map_xy' not in it_v
                         ):
                             continue
+                        pending_map_pts.append((float(it_v['map_xy'][0]), float(it_v['map_xy'][1])))
+                    for tr_v in self.trash_registry.values():
+                        if (
+                            not isinstance(tr_v, dict)
+                            or tr_v.get('status') != 'candidate'
+                            or 'map_xy' not in tr_v
+                        ):
+                            continue
+                        pending_map_pts.append((float(tr_v['map_xy'][0]), float(tr_v['map_xy'][1])))
+                    for mx_p, my_p in pending_map_pts:
                         try:
-                            dx_m = float(it_v['map_xy'][0]) - float(cur_mp['x'])
-                            dy_m = float(it_v['map_xy'][1]) - float(cur_mp['y'])
+                            dx_m = mx_p - float(cur_mp['x'])
+                            dy_m = my_p - float(cur_mp['y'])
                             ox = dx_m * c_y + dy_m * s_y
                             oy = -dx_m * s_y + dy_m * c_y
                             if any(math.hypot(ox - lx, oy - ly) < 0.18 for lx, ly in live_pts):
                                 continue
-                            if 0.05 < ox < (distance + standoff_m) and abs(oy) < 0.155:
+                            if 0.05 < ox < (distance + standoff_m) and abs(oy) < corridor_y:
                                 if block_x is None or ox < block_x:
                                     block_x, block_y = ox, oy
                         except Exception:
