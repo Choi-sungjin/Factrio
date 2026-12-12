@@ -653,6 +653,15 @@ def main() -> int:
     args = ap.parse_args()
 
     provider = args.provider
+    model_aliases = {
+        'fable5.2': 'claude-fable-5-2',
+        'fable-5.2': 'claude-fable-5-2',
+        'fable-5-2': 'claude-fable-5-2',
+        'carbon': 'gemini-4-carbon',
+        'gemini-4-carbon': 'gemini-4-carbon',
+    }
+    if args.model.lower() in model_aliases:
+        args.model = model_aliases[args.model.lower()]
     ml = args.model.lower()
     if provider == 'auto':
         if ml.startswith(('gemini', 'carbon')):
@@ -662,9 +671,9 @@ def main() -> int:
         else:
             provider = 'openai'
     elif provider == 'gemini' and not ml.startswith(('gemini', 'carbon')):
-        args.model = os.environ.get('ASTRA_GEMINI_MODEL', 'carbon')
+        args.model = os.environ.get('ASTRA_GEMINI_MODEL', 'gemini-4-carbon')
     elif provider == 'anthropic' and not ml.startswith(('claude', 'fable')):
-        args.model = os.environ.get('ASTRA_ANTHROPIC_MODEL', 'fable5.2')
+        args.model = os.environ.get('ASTRA_ANTHROPIC_MODEL', 'claude-fable-5-2')
 
     api_key = _load_api_key(provider)
     agents_md = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'AGENTS.md'
