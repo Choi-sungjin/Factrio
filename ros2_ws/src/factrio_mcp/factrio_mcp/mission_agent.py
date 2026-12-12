@@ -45,7 +45,8 @@ def _load_dotenv_var(*names: str) -> str:
     candidates = [
         pathlib.Path.cwd() / '.env',
         repo_root / '.env',
-        pathlib.Path.home() / 'Documents' / 'AstraV2' / '.env',
+        pathlib.Path.home() / 'Factrio' / '.env',
+        pathlib.Path.home() / 'Documents' / 'Factrio' / '.env',
         pathlib.Path.home() / '.gemini' / '.env',
     ]
     for env_path in candidates:
