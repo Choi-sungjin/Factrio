@@ -216,7 +216,7 @@ local_costmap:
         clearance_m: 0.14
         gradient_m: 0.14
         cost_scaling_factor: 8.0
-        skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
+        skip_status: ["picked", "dropped", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
         # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
@@ -229,8 +229,8 @@ local_costmap:
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
         padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
         min_radius_m: 0.10
-        clearance_m: 0.14
-        gradient_m: 0.14
+        clearance_m: 0.10
+        gradient_m: 0.10
         cost_scaling_factor: 6.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       inflation_layer:
@@ -298,7 +298,7 @@ global_costmap:
         clearance_m: 0.14
         gradient_m: 0.14
         cost_scaling_factor: 8.0
-        skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
+        skip_status: ["picked", "dropped", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
         # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
@@ -311,8 +311,8 @@ global_costmap:
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
         padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
         min_radius_m: 0.10
-        clearance_m: 0.14
-        gradient_m: 0.14
+        clearance_m: 0.10
+        gradient_m: 0.10
         cost_scaling_factor: 6.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       obstacle_layer:

@@ -894,7 +894,7 @@ class FreeRobot(Node):
         best_k = None
         best_d = float(radius)
         for k, v in self.item_memory.items():
-            if v.get('status') == 'picked' or 'map_xy' not in v:
+            if v.get('status') in ('picked', 'dropped') or 'map_xy' not in v:
                 continue
             d = math.hypot(float(v['map_xy'][0]) - mx, float(v['map_xy'][1]) - my)
             if d <= best_d:
@@ -1549,7 +1549,7 @@ class FreeRobot(Node):
             msg.targets.append(item)
         # Also publish pending AI-labeled known_items (e.g. transparent PET) so Nav2 TrashMarkLayer avoids running them over!
         for idx, (kind, it) in enumerate(sorted(self.item_memory.items()), start=901):
-            if not isinstance(it, dict) or it.get('status') == 'picked' or 'map_xy' not in it:
+            if not isinstance(it, dict) or it.get('status') in ('picked', 'dropped') or 'map_xy' not in it:
                 continue
             item = TrashTarget()
             item.id = int(idx)
@@ -3839,11 +3839,33 @@ class FreeRobot(Node):
         if not arm_res.get('ok'):
             arm_res['message'] = f'drop_in_bin(tag={tag_id}) aborted at move_arm: ' + str(arm_res.get('message', ''))
             return arm_res
-        g_ok, g_meas = self._send_gripper(0.0185, duration=0.40)
+        open_pos = 0.020 if self.sim_time else 0.0185
+        g_ok, g_meas = self._send_gripper(open_pos, duration=0.40)
         if g_meas is None:
             g_meas = self.joint_summary().get('gripper')
+        if self.sim_time:
+            # Sim-only: PhysX rigid cartons held near max width (~0.0197) can stay wedged at 0.020;
+            # briefly pitch wrist downward + lift so the item cleanly drops into the bin.
+            self.move_arm(
+                x=float(rec.get('x', 0.255)),
+                y=float(rec.get('y', 0.0)),
+                z=float(rec.get('z', 0.275)) + 0.03,
+                pitch=min(1.15, float(rec.get('pitch', -0.10)) + 0.65),
+                duration=0.35,
+            )
         drop_ok = bool(g_ok) or (g_meas is not None and g_meas >= 0.014)
         self._holding_item = False
+        if drop_ok:
+            kind = TAG_KINDS.get(tag_id)
+            if kind:
+                entry = self.item_memory.get(kind)
+                if isinstance(entry, dict):
+                    entry['status'] = 'dropped'
+                else:
+                    self.item_memory[kind] = {'status': 'dropped'}
+                self._save_item_memory()
+                self._publish_mission_markers()
+                self._publish_trash_targets()
         # Capture wrist camera snapshot right over the bin so AI visually verifies the dropped item inside the bin!
         wrist_verify_img = None
         self._wait_fresh_wrist(timeout=1.2, settle_s=0.20, require_wrist=True)
