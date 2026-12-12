@@ -112,65 +112,6 @@ hardware_interface::CallbackReturn TurtleBot3ManipulationSystemHardware::on_init
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
-std::vector<hardware_interface::StateInterface>
-TurtleBot3ManipulationSystemHardware::export_state_interfaces()
-{
-  std::vector<hardware_interface::StateInterface> state_interfaces;
-  for (uint8_t i = 0; i < info_.joints.size(); i++) {
-    state_interfaces.emplace_back(
-      hardware_interface::StateInterface(
-        info_.joints[i].name, hardware_interface::HW_IF_POSITION, &dxl_positions_[i]));
-    state_interfaces.emplace_back(
-      hardware_interface::StateInterface(
-        info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &dxl_velocities_[i]));
-  }
-
-  for (uint8_t i = 0, k = 0; i < info_.sensors.size(); i++) {
-    for (uint8_t j = 0; j < info_.sensors[i].state_interfaces.size(); j++) {
-      state_interfaces.emplace_back(
-        hardware_interface::StateInterface(
-          info_.sensors[i].name,
-          info_.sensors[i].state_interfaces[j].name,
-          &opencr_sensor_states_[k++])
-      );
-    }
-  }
-
-  return state_interfaces;
-}
-
-std::vector<hardware_interface::CommandInterface>
-TurtleBot3ManipulationSystemHardware::export_command_interfaces()
-{
-  std::vector<hardware_interface::CommandInterface> command_interfaces;
-
-  command_interfaces.emplace_back(
-    hardware_interface::CommandInterface(
-      info_.joints[0].name, hardware_interface::HW_IF_VELOCITY, &dxl_wheel_commands_[0]));
-  command_interfaces.emplace_back(
-    hardware_interface::CommandInterface(
-      info_.joints[1].name, hardware_interface::HW_IF_VELOCITY, &dxl_wheel_commands_[1]));
-
-  command_interfaces.emplace_back(
-    hardware_interface::CommandInterface(
-      info_.joints[2].name, hardware_interface::HW_IF_POSITION, &dxl_joint_commands_[0]));
-  command_interfaces.emplace_back(
-    hardware_interface::CommandInterface(
-      info_.joints[3].name, hardware_interface::HW_IF_POSITION, &dxl_joint_commands_[1]));
-  command_interfaces.emplace_back(
-    hardware_interface::CommandInterface(
-      info_.joints[4].name, hardware_interface::HW_IF_POSITION, &dxl_joint_commands_[2]));
-  command_interfaces.emplace_back(
-    hardware_interface::CommandInterface(
-      info_.joints[5].name, hardware_interface::HW_IF_POSITION, &dxl_joint_commands_[3]));
-
-  command_interfaces.emplace_back(
-    hardware_interface::CommandInterface(
-      info_.joints[6].name, hardware_interface::HW_IF_POSITION, &dxl_gripper_commands_[0]));
-
-  return command_interfaces;
-}
-
 hardware_interface::CallbackReturn TurtleBot3ManipulationSystemHardware::on_activate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
@@ -188,6 +129,12 @@ hardware_interface::CallbackReturn TurtleBot3ManipulationSystemHardware::on_acti
   std::copy_n(positions.begin(), 4, dxl_joint_commands_.begin());
   dxl_gripper_commands_[0] = opencr_->get_gripper_position();
   std::fill(dxl_wheel_commands_.begin(), dxl_wheel_commands_.end(), 0.0);
+  set_command(info_.joints[0].name + "/" + hardware_interface::HW_IF_VELOCITY, 0.0);
+  set_command(info_.joints[1].name + "/" + hardware_interface::HW_IF_VELOCITY, 0.0);
+  for (size_t i = 0; i < 4; ++i) {
+    set_command(info_.joints[2 + i].name + "/" + hardware_interface::HW_IF_POSITION, dxl_joint_commands_[i]);
+  }
+  set_command(info_.joints[6].name + "/" + hardware_interface::HW_IF_POSITION, dxl_gripper_commands_[0]);
   RCLCPP_INFO(logger, "Joints and wheels torque ON");
   if (!opencr_->set_wheel_velocities(dxl_wheel_commands_) ||
       !opencr_->set_joint_positions(dxl_joint_commands_) ||
@@ -284,6 +231,18 @@ hardware_interface::return_type TurtleBot3ManipulationSystemHardware::read(
   opencr_sensor_states_[12] = opencr_->get_battery().design_capacity;
   opencr_sensor_states_[13] = opencr_->get_battery().present;
 
+  for (size_t i = 0; i < info_.joints.size(); ++i) {
+    set_state(info_.joints[i].name + "/" + hardware_interface::HW_IF_POSITION, dxl_positions_[i]);
+    set_state(info_.joints[i].name + "/" + hardware_interface::HW_IF_VELOCITY, dxl_velocities_[i]);
+  }
+  for (size_t i = 0, k = 0; i < info_.sensors.size(); ++i) {
+    for (size_t j = 0; j < info_.sensors[i].state_interfaces.size(); ++j) {
+      set_state(
+        info_.sensors[i].name + "/" + info_.sensors[i].state_interfaces[j].name,
+        opencr_sensor_states_[k++]);
+    }
+  }
+
   return hardware_interface::return_type::OK;
 }
 
@@ -292,6 +251,13 @@ hardware_interface::return_type TurtleBot3ManipulationSystemHardware::write(
 {
   RCLCPP_INFO_ONCE(logger, "Start to write wheels and manipulator commands");
   opencr_->send_heartbeat(heartbeat_++);
+
+  dxl_wheel_commands_[0] = get_command(info_.joints[0].name + "/" + hardware_interface::HW_IF_VELOCITY);
+  dxl_wheel_commands_[1] = get_command(info_.joints[1].name + "/" + hardware_interface::HW_IF_VELOCITY);
+  for (size_t i = 0; i < 4; ++i) {
+    dxl_joint_commands_[i] = get_command(info_.joints[2 + i].name + "/" + hardware_interface::HW_IF_POSITION);
+  }
+  dxl_gripper_commands_[0] = get_command(info_.joints[6].name + "/" + hardware_interface::HW_IF_POSITION);
 
   if (opencr_->set_wheel_velocities(dxl_wheel_commands_) == false) {
     RCLCPP_ERROR(logger, "Can't control wheels");
