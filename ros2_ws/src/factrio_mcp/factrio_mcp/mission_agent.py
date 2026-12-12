@@ -341,6 +341,8 @@ def _history_to_gemini_contents(history: list[dict[str, Any]]) -> list[dict[str,
             _append_parts('model', [fc_part])
         elif itype == 'function_call_output':
             cid = str(item.get('call_id', ''))
+            if cid and cid not in call_id_to_name:
+                continue
             fname = call_id_to_name.get(cid, 'tool')
             raw_out = item.get('output', '')
             try:
@@ -461,6 +463,7 @@ def _build_anthropic_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _history_to_anthropic_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Translate canonical Responses-API history into alternating Anthropic user/assistant messages."""
+    seen_call_ids: set[str] = set()
     messages: list[dict[str, Any]] = []
 
     def _append_blocks(role: str, blocks: list[dict[str, Any]]) -> None:
@@ -505,22 +508,28 @@ def _history_to_anthropic_messages(history: list[dict[str, Any]]) -> list[dict[s
                         blocks.append({'type': 'text', 'text': txt})
             _append_blocks('assistant', blocks)
         elif itype == 'function_call':
+            cid = str(item.get('call_id', ''))
+            if cid:
+                seen_call_ids.add(cid)
             try:
                 fargs = json.loads(item['arguments']) if isinstance(item.get('arguments'), str) and item['arguments'] else (item.get('arguments') or {})
             except Exception:
                 fargs = {}
             _append_blocks('assistant', [{
                 'type': 'tool_use',
-                'id': str(item.get('call_id', '')),
+                'id': cid,
                 'name': str(item.get('name', '')),
                 'input': fargs if isinstance(fargs, dict) else {},
             }])
         elif itype == 'function_call_output':
+            cid = str(item.get('call_id', ''))
+            if cid and cid not in seen_call_ids:
+                continue
             raw_out = item.get('output', '')
             out_str = raw_out if isinstance(raw_out, str) else _compact_json(raw_out)
             _append_blocks('user', [{
                 'type': 'tool_result',
-                'tool_use_id': str(item.get('call_id', '')),
+                'tool_use_id': cid,
                 'content': out_str,
             }])
     return messages
@@ -721,6 +730,12 @@ def main() -> int:
             tail = []
         else:
             cut_idx = fc_indices[-args.keep_turns]
+            # Never split a parallel tool-call turn: walk back to the first function_call / assistant msg of that turn
+            while cut_idx > 0 and (
+                history[cut_idx - 1].get('type') == 'function_call'
+                or history[cut_idx - 1].get('role') == 'assistant'
+            ):
+                cut_idx -= 1
             tail = history[cut_idx:]
         summary_obj = {
             'mission_goal': '3종 분리수거(can=30, pet=31, paper=32) 완료 후 시작 좌표 stow 복귀 -> stop()',
