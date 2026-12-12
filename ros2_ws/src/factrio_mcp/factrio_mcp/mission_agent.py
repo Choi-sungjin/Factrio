@@ -534,18 +534,18 @@ def _call_anthropic_api(
     tools: list[dict[str, Any]],
     history: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    budget_map = {'low': 1024, 'medium': 4096, 'high': 8192}
-    use_thinking = reasoning_effort in budget_map and ('3-5' not in model and '3.5' not in model)
-    max_tokens = (budget_map[reasoning_effort] + 2048) if use_thinking else 4096
+    effort_set = {'low', 'medium', 'high'}
+    use_thinking = reasoning_effort in effort_set and ('3-5' not in model and '3.5' not in model)
     payload: dict[str, Any] = {
         'model': model,
-        'max_tokens': max_tokens,
+        'max_tokens': 4096,
         'system': [{'type': 'text', 'text': instructions, 'cache_control': {'type': 'ephemeral'}}],
         'tools': _build_anthropic_tools(tools),
         'messages': _history_to_anthropic_messages(history),
     }
     if use_thinking:
-        payload['thinking'] = {'type': 'enabled', 'budget_tokens': budget_map[reasoning_effort]}
+        payload['thinking'] = {'type': 'adaptive'}
+        payload['output_config'] = {'effort': reasoning_effort}
     else:
         payload['temperature'] = 0.2
     headers = {
