@@ -161,7 +161,7 @@ class TargetPoseGpt(Node):
             u, v = K[0, 0] * pc[0] / pc[2] + K[0, 2], K[1, 1] * pc[1] / pc[2] + K[1, 2]
             w, h = f.camera_info.width, f.camera_info.height
             # the whole item must be in the image: 12 cm (half of a 20 cm bottle + room) around the centre
-            # (Isaac 20261209-163007: the closest frame cut the PET's base off -> GPT gave one end only)
+            # (the closest frame cut the PET's base off -> GPT gave one end only)
             m = K[0, 0] * 0.12 / pc[2] + 8
             if not (m < u < w - m and m < v < h - m):
                 continue

@@ -673,7 +673,7 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
   const bool has_wall = (wall_side == "back" || wall_side == "left" || wall_side == "right");
   const double eff_min_pitch = has_wall ? std::max(min_grasp_pitch_deg, 45.0) : min_grasp_pitch_deg;
   if (!ref_opt) {
-    // Real run 20261208-221304: a lying PET got grid_arc_0108 (sag arc ends at 12 deg pitch): the level jaws only
+    // A lying PET got grid_arc_0108 (sag arc ends at 12 deg pitch): the level jaws only
     // grazed the bottle top and closed on air 3 times. Lying items and wall-adjacent fallbacks skip shallow records.
     auto hits = retrieveByXyz(target_base_xyz_m, "any", 1, eff_min_pitch > 0.0 ? 30 : 3, false);
     for (const auto & h : hits) {
@@ -866,7 +866,7 @@ SmoothArcPlanResult CuRoboRagDb::planSmoothArcFromRag(
     std::hypot(res.planned_ee_fk_m[0] - tcp_goal[0], res.planned_ee_fk_m[1] - tcp_goal[1]),
     res.planned_ee_fk_m[2] - tcp_goal[2]) * 1000.0;
   // Never report success when exact IK failed and fell back to an unmorphed distant grid cell (e.g. 47.1 mm short
-  // at r_j1 = 0.365 m in real run 20261210-084716 -> closed on empty air instead of moving the base closer).
+  // at r_j1 = 0.365 m -> closed on empty air instead of moving the base closer).
   constexpr double kMaxPickFkErrMm = 12.0;
   if (res.fk_error_mm > kMaxPickFkErrMm) {
     std::ostringstream oss;

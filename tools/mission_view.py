@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""요약 미션 로그: 미션 전이와 GPT/Gemini/SmolVLA 핵심 상태를 시간순으로 표시합니다.
+"""요약 미션 로그: 물품 단위(T0·페트병) 진행과 GPT/Gemini/SmolVLA 호출(입력·출력)을 시간순으로 표시합니다.
 
-Reads logs/real_runs/<stamp>/{mission,gpt}.log (or logs/isaac_runs/...) and prints
+기본: tools/mission_digest.py 형식 — 물품별 결과 줄 + 모델 호출 입력/출력, 세부 이벤트는 숨김(mission.log에 원문).
+회차 결과 이벤트가 오면(또는 Ctrl+C) 회차 폴더에 summary.md, mission_brief.log를 씁니다.
+
+--all: 예전 원문 보기. Reads logs/real_runs/<stamp>/{mission,gpt}.log (or logs/isaac_runs/...) and prints
   - mission [Run ...] events with the run prefix stripped and repeated noise folded
     (tag re-reads, empty search captures, "sending goal"),
   - each gpt_action request as one block: instruction, input (image file, depth grid, exact prompt
@@ -9,7 +12,7 @@ Reads logs/real_runs/<stamp>/{mission,gpt}.log (or logs/isaac_runs/...) and prin
     latency + tokens, checks/warnings, and the final result.
 
   tools/mission_view.py                      # latest logs/real_runs/* run
-  tools/mission_view.py logs/real_runs/20261210-084716
+  tools/mission_view.py logs/real_runs/<stamp>
   tools/mission_view.py -f                   # follow a live run (Ctrl+C to stop)
   tools/mission_view.py --prompt             # also print the full text prompt sent to GPT
   tools/mission_view.py --all                # no folding / filtering of mission lines
@@ -307,18 +310,82 @@ def latest_run():
     return os.path.dirname(runs[-1])
 
 
+def digest_view(d, a):
+    """Item-centric view (tools/mission_digest.py) over mission.log + gpt.log + vla.log; writes summary.md."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import mission_digest as md
+    dg = md.Digest(d)
+    tty = sys.stdout.isatty()
+    srcs = [('m', os.path.join(d, 'mission.log'))]
+    if not a.no_gpt:
+        srcs += [('g', os.path.join(d, 'gpt.log')), ('v', os.path.join(d, 'vla.log'))]
+    pos = {k: 0 for k, _ in srcs}
+    buf = {k: '' for k, _ in srcs}
+    written = [None]
+
+    def poll():
+        recs = []
+        for k, path in srcs:
+            if not os.path.exists(path):
+                continue
+            with open(path, encoding='utf-8', errors='replace') as f:
+                f.seek(pos[k])
+                data = f.read()
+                pos[k] = f.tell()
+            *lines, buf[k] = (buf[k] + data).split('\n')
+            for line in lines:
+                if k == 'v' and '[SmolVLA] 모델 실행' in line:
+                    dg.feed_vla(None, '', 'INFO', line.strip())
+                    continue
+                if k == 'm':
+                    p = md.parse_mission_line(line)
+                    if p:
+                        recs.append((p[0], 0, 'm', p))
+                else:
+                    m = md.ROS_HEAD.match(md.ANSI.sub('', line))
+                    if m:
+                        recs.append((float(m[2]), 1, k, (m[3], m[1], m[4].strip())))
+        for t, _, k, p in sorted(recs, key=lambda r: (r[0], r[1])):
+            for txt, c in md.feed(dg, k, t, p):
+                print(md.paint(txt, c, tty), flush=True)
+        if a.follow and dg.final is not None and written[0] != dg.final:
+            write()
+            written[0] = dg.final
+
+    def write():
+        try:
+            md.write_files(dg, d)
+            print(col(f'          → 요약 저장: {d}/summary.md', 'dim'), flush=True)
+        except OSError as e:
+            print(col(f'          요약 저장 실패: {e}', 'yel'), flush=True)
+
+    if not a.follow:
+        poll()
+        return
+    try:
+        while True:
+            poll()
+            time.sleep(0.3)
+    except KeyboardInterrupt:
+        poll()
+        if dg.t0 is not None:
+            write()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('dir', nargs='?', help='run log folder (default: latest logs/real_runs/*)')
     ap.add_argument('-f', '--follow', action='store_true', help='follow a live run')
     ap.add_argument('--prompt', action='store_true', help='print the full text prompt sent to GPT')
-    ap.add_argument('--all', action='store_true', help='no folding/filtering of mission lines')
+    ap.add_argument('--all', action='store_true', help='old raw view: every mission line + GPT blocks (no digest)')
     ap.add_argument('--no-gpt', action='store_true', help='mission events only')
     a = ap.parse_args()
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
     d = a.dir or latest_run()
     print(col(f'{datetime.now().strftime("%H:%M:%S")}  [정보] [미션] 로그 보기 | {d}', 'dim'))
+    if not a.all:
+        return digest_view(d, a)
     readers = [Reader(os.path.join(d, 'mission.log'), 'm')]
     if not a.no_gpt:
         readers.append(Reader(os.path.join(d, 'gpt.log'), 'g'))

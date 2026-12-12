@@ -12,6 +12,8 @@
 #   FOXGLOVE=1 BAG=1 bash scripts/real_mission.sh        # with Foxglove (Camera + Nav2 + 3D + Mission) + bag
 #   RVIZ=1 BAG=1 bash scripts/real_mission.sh            # with RViz window + bag
 #   RUN_MODE=full_eval BAG=1 bash scripts/real_mission.sh  # official full-pipeline evaluation run
+#   BAG=1 BAG_PICAM=1 bash scripts/real_mission.sh       # bag also records /pi_cam/compressed (keeps the camera on all run!)
+#   BIN_TAG_CAMERA=wrist bash scripts/real_mission.sh    # read bin tags with the wrist D435 when empty-handed (default pi)
 #   NO_START=1 bash scripts/real_mission.sh              # bring up full stack only; trigger /mission/start manually
 #   RESTART_RPI=1 bash scripts/real_mission.sh           # force-restart RPi bringup even if already running
 #
@@ -24,7 +26,7 @@ cd "$ROOT"
 source "$ROOT/scripts/log_style.sh"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
@@ -105,13 +107,16 @@ PC_PEER="${PC_PEER:-${PC_IP:-10.2.15.120}}"
 
 LOG="$ROOT/logs/real_runs/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOG"
-printf 'ROS_DOMAIN_ID=%s ROS_STATIC_PEERS=%s RUN_MODE=%s BAG=%s %q ' \
-  "$ROS_DOMAIN_ID" "${ROS_STATIC_PEERS:-}" "${RUN_MODE:-practice}" "${BAG:-0}" "$0" "$@" > "$LOG/command.txt"
+export FACTRIO_LAUNCH_LOG="$LOG/launcher.log"
+printf 'ROS_DOMAIN_ID=%s ROS_STATIC_PEERS=%s RUN_MODE=%s BAG=%s BAG_PICAM=%s BIN_TAG_CAMERA=%s %q ' \
+  "$ROS_DOMAIN_ID" "${ROS_STATIC_PEERS:-}" "${RUN_MODE:-practice}" "${BAG:-0}" "${BAG_PICAM:-0}" "${BIN_TAG_CAMERA:-pi}" "$0" "$@" > "$LOG/command.txt"
 echo >> "$LOG/command.txt"
 
 case "$VLM_BACKEND" in gemini) EFFECTIVE_VLM_LABEL="Gemini" ;; gpt) EFFECTIVE_VLM_LABEL="GPT" ;; *) EFFECTIVE_VLM_LABEL="끄기" ;; esac
-case "$POLICY_BACKEND" in vla) PICK_LABEL="SmolVLA" ;; *) PICK_LABEL="GPT" ;; esac
-case "$EFFECTIVE_PLACE_BACKEND" in vla) PLACE_LABEL="SmolVLA" ;; mission) PLACE_LABEL="미션 제어" ;; *) PLACE_LABEL="GPT" ;; esac
+# gpt_action backend = whichever VLM action node runs (gemini_action_node with VLM_BACKEND=gemini)
+case "$VLM_BACKEND" in gemini) ACTION_LABEL="Gemini" ;; *) ACTION_LABEL="GPT" ;; esac
+case "$POLICY_BACKEND" in vla) PICK_LABEL="SmolVLA" ;; *) PICK_LABEL="$ACTION_LABEL" ;; esac
+case "$EFFECTIVE_PLACE_BACKEND" in vla) PLACE_LABEL="SmolVLA" ;; mission) PLACE_LABEL="미션 제어" ;; *) PLACE_LABEL="$ACTION_LABEL" ;; esac
 RUN_MODE_LABEL="${RUN_MODE:-practice}"
 [[ "$RUN_MODE_LABEL" == "practice" ]] && RUN_MODE_LABEL="연습"
 [[ "$RUN_MODE_LABEL" == "full_eval" ]] && RUN_MODE_LABEL="전체 평가"
@@ -142,6 +147,8 @@ stop_all() {
   for g in "${GROUPS_[@]}"; do kill -TERM -- -"$g" 2>/dev/null || true; done
   sleep 2
   for g in "${GROUPS_[@]}"; do kill -KILL -- -"$g" 2>/dev/null || true; done
+  [[ -s "$LOG/mission.log" ]] && python3 "$ROOT/tools/mission_digest.py" "$LOG" --write --quiet 2>/dev/null && \
+    factrio_log 완료 기록 "물품별 요약 | $LOG/summary.md"
   factrio_log 완료 실물 "종료 완료 | 로그=$LOG"
 }
 trap stop_all EXIT INT TERM HUP
@@ -150,6 +157,7 @@ start() {
   local name=$1; shift
   "$@" > "$LOG/$name.log" 2>&1 &
   GROUPS_+=($!)
+  printf '%s [기동] [%s] pid=%s | %s\n' "$(date +%s.%N)" "$name" "$!" "$*" >> "$LOG/launcher.log"
   [[ "$name" == "bag" || "$name" == "bringup" || "$name" == "foxglove" ]] || CORE+=($!)
 }
 
@@ -206,7 +214,7 @@ fi
 # Verify live topics from RPi actually arrive on PC over Wi-Fi FastDDS
 factrio_log 진행 센서 "라이다·관절 상태 수신 확인"
 # Pass the type: without it `topic echo` exits at once when the topic is not discovered yet
-# (daemon was just stopped above), so all 3 tries finished in a few seconds (20261209-112311).
+# (daemon was just stopped above), so all 3 tries finished in a few seconds.
 for tp_ty in /scan:sensor_msgs/msg/LaserScan /joint_states:sensor_msgs/msg/JointState; do
   tp="${tp_ty%%:*}"
   ok=0
@@ -220,7 +228,7 @@ for tp_ty in /scan:sensor_msgs/msg/LaserScan /joint_states:sensor_msgs/msg/Joint
   fi
 done
 factrio_log 완료 센서 "라이다·관절 상태 수신 완료"
-# Battery (OpenCR via battery_broadcaster): arm servos drop out near 11.6 V under load (20261208-223806)
+# Battery (OpenCR via battery_broadcaster): arm servos drop out near 11.6 V under load
 BATT_V="$(timeout 30 ros2 topic echo --once --no-daemon --field values /battery_broadcaster/values control_msgs/msg/Float64Values 2>/dev/null | head -1 | \
   python3 -c "import re,sys; n=re.findall(r'[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?', sys.stdin.read().split('[',1)[-1]); print(f'{float(n[0]):.2f}' if n else '')" 2>/dev/null || true)"
 if [[ -z "$BATT_V" ]]; then
@@ -331,7 +339,7 @@ if [[ "$VLM_BACKEND" != "none" ]]; then
     wait_for "$LOG/gpt.log" "gpt_action_node ====" 60
   fi
 fi
-factrio_log 완료 정책 "집기=$POLICY_BACKEND | 놓기=$EFFECTIVE_PLACE_BACKEND"
+factrio_log 완료 정책 "집기=$PICK_LABEL | 놓기=$PLACE_LABEL"
 
 # 6. mission_node
 # shellcheck disable=SC2086
@@ -340,16 +348,22 @@ start mission ros2 run factrio_mission mission_node --ros-args \
   -p "pick_backend:=$POLICY_BACKEND" \
   -p "place_backend:=$EFFECTIVE_PLACE_BACKEND" \
   -p "run_mode:=${RUN_MODE:-practice}" \
-  -p "mission_version:=${MISSION_VERSION:-v1.0}" \
+  -p "mission_version:=${MISSION_VERSION:-v1.1.2-bin-lookup-20261211}" \
   -p "pi_cam_yaw_bias_deg:=${PI_CAM_YAW_BIAS_DEG:-2.4}" \
+  -p "bin_tag_camera:=${BIN_TAG_CAMERA:-pi}" \
   ${MISSION_ARGS:-}
 wait_for "$LOG/mission.log" "\[준비 완료\] 미션 노드" 45
 factrio_log 완료 미션 "전체 미션 노드 준비 완료"
 
-# 7. Optional MCAP bag recording (NEVER include /pi_cam/* — subscribing keeps RPi camera on continuously!)
+# 7. Optional MCAP bag recording. /pi_cam/record/compressed = the Pi frames only while the camera runs for the
+# mission's tag reads (its subscribers never start the camera). /pi_cam/compressed and /pi_cam/bin_tag_pose stay out:
+# subscribing keeps the RPi camera (+ AprilTag) running all run (with BAG_PICAM=1: 56 controller
+# overruns, arm missing scan postures). BAG_PICAM=1 still adds /pi_cam/compressed for a camera-on-all-run test.
 # --disable-keyboard-controls: with `set -m` the recorder is a background job, and its keyboard handler touching the
-# terminal stopped it (SIGTTOU, state T) before it wrote anything: 2026-12-08 run had a 0-byte bag.log and no bag
+# terminal stopped it (SIGTTOU, state T) before it wrote anything (0-byte bag.log, no bag)
 if [[ "${BAG:-0}" == "1" ]]; then
+  PICAM_TOPICS=(/pi_cam/record/compressed)
+  [[ "${BAG_PICAM:-0}" == "1" ]] && PICAM_TOPICS+=(/pi_cam/compressed /pi_cam/camera_info)
   start bag ros2 bag record -s mcap -o "$LOG/bag" --disable-keyboard-controls --topics \
     /tf /tf_static /scan /odom /joint_states /rgbd/frame \
     /cmd_vel /cmd_vel_guarded /bumper_guard/active /collision_monitor_state \
@@ -358,7 +372,8 @@ if [[ "${BAG:-0}" == "1" ]]; then
     /trash_search_node/targets /trash_search_node/detections /trash_search_node/candidate_frame \
     /gpt_action/instruction /gpt_action/result /gpt_action/raw /gpt_action/grasp_check /gpt_action/candidate_check \
     /vla/instruction /vla/episode_lease /vla/rear_guard_busy /vla/stop /vla/model_raw /vla/action_candidate /vla/dispatch_note /vla/done \
-    /perception/vlm_decision /perception/object_pose /amcl_pose /plan
+    /perception/vlm_decision /perception/object_pose /amcl_pose /plan \
+    /global_costmap/costmap /global_costmap/published_footprint "${PICAM_TOPICS[@]}"
   sleep 2
   factrio_log 정보 기록 "기록 시작 | $LOG/bag"
 fi
@@ -368,10 +383,11 @@ if [[ "${FOXGLOVE:-0}" == "1" ]]; then
   factrio_log 완료 시각화 "실행 완료"
 fi
 
-# Stream mission events + GPT input/output live to terminal, noise folded (own process group under set -m so
-# stop_all kills it). RAW_LOG=1: the old unfiltered [Run ...] stream. Afterwards: tools/mission_view.py "$LOG"
+# Stream the per-item mission view + GPT/Gemini/VLA inputs and outputs (tools/mission_digest.py; own process group
+# under set -m so stop_all kills it); summary.md is written on the result event and again in stop_all.
+# RAW_LOG=1: the unfiltered [Run ...] stream. Afterwards: tools/mission_view.py "$LOG" (or --all for every line)
 if [[ "${RAW_LOG:-0}" == "1" ]]; then
-  bash -c "tail -n +1 -f '$LOG/mission.log' | grep --line-buffered -E '\\[준비 완료\\] 미션 노드|\\[미션\\]'" &
+  bash -c "tail -n +1 -f '$LOG/mission.log' | grep --line-buffered -E '\\[준비 완료\\] 미션 노드|\\[Run '" &
 else
   python3 "$ROOT/tools/mission_view.py" -f "$LOG" &
 fi

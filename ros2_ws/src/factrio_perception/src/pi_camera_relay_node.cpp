@@ -96,12 +96,12 @@ public:
     ae_highlight_target_ = declare_parameter<double>("ae_highlight_target", 200.0);
     ae_max_gain_ = static_cast<int32_t>(declare_parameter<int>("ae_max_gain", 176));
     ae_roi_top_ = declare_parameter<double>("ae_roi_top", 0.30);   // highlight statistics from this image height down
-    // false (2026-12-07): the sensor delivers upright images on this robot; true turned /pi_cam/compressed and the tag
+    // false: the sensor delivers upright images on this robot; true turned /pi_cam/compressed and the tag
     // detection upside down (carpet at the top in rqt), so tag y / z came out mirrored
     flip_180_ = declare_parameter<bool>("flip_180", false);
     // solvePnP uses the black square's corners: tutor assets (project3_isaac_assets tools/make_tags.py) print the
     // tag 60 mm with a 1-cell white quiet zone -> black square 48 mm (6 mm cells). 0.060 (the paper size) made
-    // every tag distance 1.25x too long (Isaac 2026-12-05: bins registered 16-17 cm behind their position).
+    // every tag distance 1.25x too long (bins registered 16-17 cm behind their position).
     tag_size_m_ = declare_parameter<double>("tag_size_m", 0.048);
     cam_x_base_m_ = declare_parameter<double>("cam_x_base_m", 0.0764);
     cam_y_base_m_ = declare_parameter<double>("cam_y_base_m", 0.0000);
@@ -126,6 +126,12 @@ public:
       "/pi_cam/camera_info", rclcpp::QoS(1).best_effort());
     tag_pub_ = create_publisher<factrio_interfaces::msg::ObjectPose>(
       "/pi_cam/bin_tag_pose", 10);
+    // bag copy of the 640x480 JPEG, published only while the camera already runs for a real consumer (tag reads,
+    // /pi_cam/compressed viewers): its subscribers do NOT start the camera (hasSubscribers ignores it). Recording
+    // /pi_cam/compressed itself kept the camera streaming all run (56 controller overruns,
+    // arm missing scan postures)
+    rec_pub_ = create_publisher<sensor_msgs::msg::CompressedImage>(
+      "/pi_cam/record/compressed", rclcpp::QoS(1).best_effort());
 
 #if FACTRIO_OPENCV_NEW_ARUCO
     cv::aruco::DetectorParameters params;
@@ -285,7 +291,7 @@ private:
     double sum_r = 1.0, sum_g = 1.0, sum_b = 1.0;
     std::array<int, 256> hist{};   // raw green level (black-level corrected, 8-bit) for the highlight exposure
     // rows above ae_roi_top hold the ceiling lights / whiteboard: left out of the highlight statistics, else they set the
-    // exposure and the bins come out dark (rqt 2026-12-07)
+    // exposure and the bins come out dark
     const int roi_y0 = static_cast<int>(std::clamp(ae_roi_top_, 0.0, 0.9) * out_h);
     for (int y = 0; y < out_h; ++y) {
       const uint8_t * row0 = raw + (2 * y) * bytes_per_line_;
@@ -332,7 +338,7 @@ private:
     const double mean_g = sum_g / n_px;
     if (ae_mode_ == "mean") {
       // old: target mean luma ~115. Dark carpet + walls fill most of the view, so the white bins clipped to 255 and the
-      // tags inside them washed out (real 2026-12-07: exposure 1200 / gain 232, both at their limits)
+      // tags inside them washed out (exposure 1200 / gain 232, both at their limits)
       if (mean_g > 4.0) {
         const double target_r = std::clamp(mean_g / (sum_r / n_px), 0.7, 2.8);
         const double target_b = std::clamp(mean_g / (sum_b / n_px), 0.7, 2.8);
@@ -405,7 +411,7 @@ private:
 
   void processAndPublishFrame(
     const cv::Mat & bgr_640, const cv::Mat & bgr_tag, const rclcpp::Time & stamp,
-    bool publish_img, bool detect_tag)
+    bool publish_img, bool detect_tag, bool publish_rec = false)
   {
     // Sony IMX219 f=3.04mm, sensor=3.6736x2.7597mm -> @ 640x480 full FoV: fx=529.62, fy=528.76
     constexpr double fx_640 = 529.62, fy_640 = 528.76, cx_640 = 320.0, cy_640 = 240.0;
@@ -427,7 +433,15 @@ private:
       out_img.header = ci.header;
       out_img.format = "jpeg";
       cv::imencode(".jpg", bgr_640, out_img.data, {cv::IMWRITE_JPEG_QUALITY, jpeg_quality_});
+      if (publish_rec) {rec_pub_->publish(out_img);}
       img_pub_->publish(out_img);
+    } else if (publish_rec && !bgr_640.empty()) {
+      sensor_msgs::msg::CompressedImage out_img;
+      out_img.header.stamp = stamp;
+      out_img.header.frame_id = "pi_camera_optical_frame";
+      out_img.format = "jpeg";
+      cv::imencode(".jpg", bgr_640, out_img.data, {cv::IMWRITE_JPEG_QUALITY, jpeg_quality_});
+      rec_pub_->publish(out_img);
     }
 
     if (!detect_tag || bgr_tag.empty()) {
@@ -573,11 +587,12 @@ private:
         if (flip_180_) {
           cv::rotate(bgr, bgr, cv::ROTATE_180);
         }
+        const bool need_rec = rec_pub_->get_subscription_count() > 0;
         cv::Mat bgr_640;
-        if (need_img) {
+        if (need_img || need_rec) {
           cv::resize(bgr, bgr_640, cv::Size(640, 480), 0.0, 0.0, cv::INTER_AREA);
         }
-        processAndPublishFrame(bgr_640, bgr, this->now(), need_img, need_tag);
+        processAndPublishFrame(bgr_640, bgr, this->now(), need_img, need_tag, need_rec);
       }
 
       ioctl(vfd_, VIDIOC_QBUF, &dq);
@@ -602,7 +617,7 @@ private:
     if (bgr_full.cols != 640 || bgr_full.rows != 480) {
       cv::resize(bgr_full, bgr_640, cv::Size(640, 480), 0.0, 0.0, cv::INTER_AREA);
     }
-    processAndPublishFrame(bgr_640, bgr_full, msg->header.stamp, true, true);
+    processAndPublishFrame(bgr_640, bgr_full, msg->header.stamp, true, true, rec_pub_->get_subscription_count() > 0);
   }
 
   double rate_hz_{3.0};
@@ -635,7 +650,7 @@ private:
   cv::Ptr<cv::aruco::DetectorParameters> aruco_params_;
 #endif
 
-  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr img_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr img_pub_, rec_pub_;
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr info_pub_;
   rclcpp::Publisher<factrio_interfaces::msg::ObjectPose>::SharedPtr tag_pub_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sim_sub_;

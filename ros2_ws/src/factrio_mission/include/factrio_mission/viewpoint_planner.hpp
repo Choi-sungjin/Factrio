@@ -60,7 +60,9 @@ struct ViewpointParams
   double wall_height_m{0.39};         // map obstacles (walls 0.39, bins 0.16: conservative)
   double obstacle_height_m{0.21};     // costmap-only obstacles (boxes 205 mm, marked trash)
   double min_frame_gain_m2{0.01};     // stop adding frames below this marginal gain
-  double min_gain_m2{0.03};           // no viewpoint below this total gain -> search done
+  // no viewpoint below this total gain -> search done. 0.03 sent the real robot to 5 viewpoints seeing 0.03-0.04 m^2 each
+  // (x3-x7, ~3 min, two of them unreachable) -> 0.05 (x1 0.31 / x2 0.07 m^2 kept)
+  double min_gain_m2{0.05};
   double drive_mps{0.15};
   double drive_overhead_s{3.0};       // stow arm, turn, settle
   double frame_s{0.7};                // settle + capture

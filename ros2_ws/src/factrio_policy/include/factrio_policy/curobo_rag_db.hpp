@@ -26,7 +26,7 @@ struct WristCameraPose
 // Exact analytical kinematics for the latest Factrio URDF (`1d92075` / `612865b`):
 //   - 4-DOF OpenMANIPULATOR-X on Waffle Pi (`base_link` frame)
 //   - Eye-in-Hand RealSense D435 `camera_color_optical_frame` on `link5 -> wrist_bracket` (+30 deg)
-//   - 2026-12-03 calibrated servo (`k_sag`) + structural (`0.0222 m/Nm`) Z sag lift
+//   - calibrated servo (`k_sag`) + structural (`0.0222 m/Nm`) Z sag lift
 class FactrioKinematics
 {
 public:

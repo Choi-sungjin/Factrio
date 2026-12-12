@@ -1,13 +1,13 @@
 #pragma once
 // Near-wall grasp point for a lying item (shared by gpt_action_node and gemini_action_node).
 //
-// Rules (2026-12-10):
+// Rules:
 //   d  = distance from the item footprint to the wall, alpha = angle between the item's long axis and the wall normal
 //   1. middle of the footprint >= min_wall_dist from the wall           -> keep the middle (normal pick)
 //   2. alpha <= alpha_max_deg (item points at the wall, "세로")          -> grasp the free end: slide the grasp point
 //      along the axis away from the wall until it is min_wall_dist off it, staying pad_half inside the body.
 //      min_wall_dist 65 mm: the arm then reaches toward the wall and the wrist D435 (58 mm above link5) sits up to
-//      53 mm past the fingertip on the steep (55..82 deg) wall arcs; fingers alone need ~30 mm (Isaac 12-10)
+//      53 mm past the fingertip on the steep (55..82 deg) wall arcs; fingers alone need ~30 mm
 //   3./4./5. (parallel / diagonal / flush) are not decided here: the caller keeps the middle and reports why
 // All coordinates are base_link [m].
 

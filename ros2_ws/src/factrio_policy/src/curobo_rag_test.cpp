@@ -243,7 +243,7 @@ int runSelfTest(const CuRoboRagDb & db)
             << " (pitch=" << std::setprecision(1) << wall_back.pitch_deg << " deg)"
             << " | side_left_rec=" << wall_left.selected_record_id << "\n";
 
-  // [12] Beyond-reach lying can (`{0.249, -0.158, 0.019}`, `r_j1 = 0.365 m`, real run 20261210-084716 any-pitch fallback
+  // [12] Beyond-reach lying can (`{0.249, -0.158, 0.019}`, `r_j1 = 0.365 m`, any-pitch fallback
   // `grid_arc_0198` with `fk_err = 47.1 mm`) must be rejected so `ik_first_` drives the base closer!
   const auto far_can = db.planSmoothArcFromRag({0.249, -0.158, 0.019}, true, "", std::nullopt, "", 0.0, 0.45);
   check(!far_can.success && far_can.fk_error_mm > 12.0,

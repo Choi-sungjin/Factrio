@@ -4,7 +4,7 @@
   ros__parameters:
     detector:
       min_range_m: 0.15
-      max_range_m: 1.24            # 13 px for a 53 mm can at 424x240 (sim 2026-12-03 detection limit)
+      max_range_m: 1.24            # 13 px for a 53 mm can at 424x240 (detection limit)
       depth_jump_ratio: 0.03
       floor_band_m: 0.04
       floor_inlier_m: 0.012
@@ -14,17 +14,18 @@
       max_height_m: 0.30
       cell_m: 0.02
       min_pts_cell: 3
-      min_blob_pts: 80             # real trash >= 300..9000 pts (<0.8 m); bare-floor carpet phantoms were 28..57 pts (2026-12-10)
+      min_blob_pts: 80             # real trash >= 300..9000 pts (<0.8 m); bare-floor carpet phantoms were 28..57 pts
       far_range_m: 0.8             # beyond it a blob needs far_min_blob_pts: phantoms 33-112 pts at 0.9-1.10 m
-      far_min_blob_pts: 140        # (real 2026-12-08/10), real trash >= 405 pts beyond 1 m (12/04 captures)
+      far_min_blob_pts: 140        # real trash >= 405 pts beyond 1 m
       upright_min_height_m: 0.10   # taller = standing item: footprint = extent across the camera ray (the D435
                                    # stretches it 2-3x along the ray: standing can read 212 mm, carton 207 mm)
       min_extent_m: 0.045          # smallest real standing can chord >= 48..53 mm; filters 38x27 mm carpet noise blob
       max_extent_m: 0.35
       wall_margin_m: 0.06          # wall/bin points (map occupied cells) are not trash
       blob_wall_margin_m: 0.12     # blob centre within 12 cm of a map wall/divider = panel end / post foot
-                                   # (real captures 2026-12-04: divider ends detected 7-10 cm off the map line)
+                                   # (divider ends detected 7-10 cm off the map line)
       max_trash_height_m: 0.25     # taller = post/panel (trash: can 12, 1 L carton standing 20 cm)
+      # wrist camera calibration (depth_scale, cam_joint1_offset_deg): camera_calib_real.yaml / camera_calib_sim.yaml
       # fixed props the SLAM map shows as free floor: the 3 bins on the east wall (map frame, x y r in m;
       # sim/config/mission_props.json bins -> map; real detections matched within 5 cm)
       exclude_circles: [1.578, -0.174, 0.22,
@@ -46,7 +47,7 @@
     use_frame_tf: true
     # Fallback, PC /tf at the frame stamp; when packed robot TF is missing on a frame, accept latest odom->camera
     # ONLY within max_tf_lag_s (0.25 s) and otherwise retry the next /rgbd/frame (2.7 s lag during arm pan created
-    # ghost duplicate #0 in real run 20261211-104612). Per capture: tf_mode, tf_lag_ms.
+    # ghost duplicate #0). Per capture: tf_mode, tf_lag_ms.
     odom_frame: odom
     tf_timeout_s: 0.5
     max_tf_lag_s: 0.25

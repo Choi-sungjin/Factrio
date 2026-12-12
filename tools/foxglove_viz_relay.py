@@ -132,7 +132,7 @@ class FoxgloveVizRelay(Node):
         # 6. In sim/bag mode (use_sim_time=true, localhost-only), periodically refresh latched /tf_static so
         # reconnecting or multi-tab Foxglove clients always receive the static TF tree immediately. /map is sent
         # at most once: every /map message makes AMCL rebuild its filter and the costmaps reload the static layer
-        # (Isaac 20261209-171244: republished every 3 s, controller fell from 20 to 6.7 Hz and Nav2 stalled).
+        # (republished every 3 s, controller fell from 20 to 6.7 Hz and Nav2 stalled).
         # With a live map_server it is not sent at all (map_server's own latched /map already serves Foxglove).
         self._cached_map: OccupancyGrid | None = None
         self._map_republished = False

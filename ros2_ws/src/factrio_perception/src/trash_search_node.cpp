@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -104,7 +105,7 @@ public:
     frame_topic_ = declare_parameter<std::string>("frame_topic", "/rgbd/frame");
     frame_sub_opts_ = so;
     // /rgbd/frame over Wi-Fi only around captures: subscribed on the first ~/capture, dropped after
-    // frame_idle_s without one, so nothing streams while the robot drives (odom / scan got dropped, 12/04)
+    // frame_idle_s without one, so nothing streams while the robot drives (odom / scan got dropped)
     frame_on_demand_ = declare_parameter<bool>("frame_on_demand", true);
     frame_idle_s_ = declare_parameter<double>("frame_idle_s", 12.0);
     if (!frame_on_demand_) {
@@ -141,6 +142,7 @@ public:
           std::lock_guard<std::mutex> lk(det_mutex_);
           reg_.clear();
           held_.clear();
+          cand_partial_ids_.clear();
           captures_ = nlohmann::json::array();
           run_id_.clear();
           std::fill(seen_.begin(), seen_.end(), 0);
@@ -155,7 +157,7 @@ public:
 
     // Registered bins (mission_node, tags read up close = n_obs > 0): the detector drops blobs inside their real
     // 246 x 196 mm boxes (+ bin_box_margin_m) instead of the fixed exclude circles at the slots, so trash right in
-    // front of a bin is a candidate (scenario S18). Blobs the circles dropped before are re-checked now.
+    // front of a bin is a candidate. Blobs the circles dropped before are re-checked now.
     bin_box_margin_m_ = declare_parameter<double>("bin_box_margin_m", 0.04);
     bin_sub_ = create_subscription<TrashTargets>(
       declare_parameter<std::string>("bin_marks_topic", "/mission/bin_marks"), latched,
@@ -220,7 +222,7 @@ private:
   };
 
   // map <- frame at the frame stamp. The frame (RPi clock) can be newer than the last map-chain TF on the PC
-  // (RPi-PC clock skew / Wi-Fi delay; 12/04 log: "extrapolation into the future", 1.0-4.7 s), so:
+  // (RPi-PC clock skew / Wi-Fi delay: "extrapolation into the future", 1.0-4.7 s), so:
   //   1. whole chain at the stamp
   //   2. map -> odom latest (slow AMCL correction, as Nav2 does) * odom -> frame at the stamp
   //   3. odom -> frame latest too, only if it is <= max_tf_lag_s from the stamp: the mission captures
@@ -439,6 +441,7 @@ private:
     }
     const int id_before = reg_.next_id();
     std::map<int, cv::Rect> new_cand_boxes;
+    std::map<int, cv::Rect> recheck_boxes;   // first check was on a partial (edge-cut) view, this one is full
     for (size_t idx = 0; idx < fr.detections.size(); ++idx) {
       const auto & d = fr.detections[idx];
       const int id = (q.has_query && static_cast<int>(idx) == best_query_det_idx) ?
@@ -456,6 +459,14 @@ private:
         } else {
           it->second |= d.bbox_px;
         }
+        if (d.touches_border) {cand_partial_ids_.insert(id);}
+      } else if (!q.has_query && id >= 0 && id < id_before && !d.touches_border && cand_partial_ids_.count(id) &&
+        d.bbox_px.width > 0 && d.bbox_px.height > 0)
+      {
+        // a PET's first frame cut it at the image edge and the VLM called it a can;
+        // the next frame saw it whole -> send that one for a second check (its category replaces the first)
+        recheck_boxes.emplace(id, d.bbox_px);
+        cand_partial_ids_.erase(id);
       }
       TrashTarget t;
       t.id = -1;
@@ -476,6 +487,11 @@ private:
     publish_registry();
     if (!new_cand_boxes.empty() && !f->color.data.empty()) {
       publish_candidate_frame(f->header.stamp, q.label, f->color.data, K.width, K.height, new_cand_boxes);
+    }
+    if (!recheck_boxes.empty() && !f->color.data.empty()) {
+      RCLCPP_INFO(get_logger(), "%s: %zu candidate(s) first checked on an edge-cut view, now seen whole -> re-check",
+        q.label.c_str(), recheck_boxes.size());
+      publish_candidate_frame(f->header.stamp, q.label + "_recheck", f->color.data, K.width, K.height, recheck_boxes);
     }
     nlohmann::json jd = nlohmann::json::array();
     for (const auto & t : dm.targets) {
@@ -565,7 +581,7 @@ private:
     std::vector<ExcludeBox> boxes;
     for (const auto & t : m.targets) {
       // Require >= 2 close sightings before replacing the 0.22 m slot exclusion circle: a single 638 mm transit read
-      // (`n_obs == 1` in real 20261210-144738) landed 20 mm deep and prematurely promoted far bin-lip stereo blobs.
+      // (`n_obs == 1`) landed 20 mm deep and prematurely promoted far bin-lip stereo blobs.
       if (t.n_obs < 2) {continue;}
       boxes.push_back({t.position.x, t.position.y, t.yaw_rad, 0.5 * t.length_m + bin_box_margin_m_,
         0.5 * t.width_m + bin_box_margin_m_});
@@ -585,9 +601,9 @@ private:
     std::vector<PromotedCand> promoted_cands;
     for (auto it = held_.begin(); it != held_.end(); ) {
       const auto & d = it->det;
-      // Far D435 stereo captures (> 0.65 m; real 20261210-144738 x1_03/x1_04 at 1.16-1.18 m) scatter a bin's own 25 mm
+      // Far D435 stereo captures (> 0.65 m; 1.16-1.18 m) scatter a bin's own 25 mm
       // front lip 40-85 mm outside the true wall along the ray; pad held-blob depth (`half_wid`) up to +55 mm
-      // (98 + 40 + 55 = 193 mm < S18's 208 mm upright can) and lateral (`half_len`) up to +45 mm.
+      // (98 + 40 + 55 = 193 mm < a 208 mm upright can) and lateral (`half_len`) up to +45 mm.
       const double pad_along = std::min(0.055, 0.10 * std::max(0.0, d.range_m - 0.65));
       const double pad_across = std::min(0.045, 0.08 * std::max(0.0, d.range_m - 0.65));
       bool in_box = false;
@@ -808,6 +824,7 @@ private:
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_pub_;
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr cand_frame_pub_;
   uint64_t cand_seq_{0};
+  std::set<int> cand_partial_ids_;   // candidate checked only on an edge-cut view so far
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
   rclcpp::Subscription<RgbdFrame>::SharedPtr frame_sub_;
   std::string frame_topic_;

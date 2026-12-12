@@ -65,4 +65,13 @@ install(TARGETS viewpoint_planner_node DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test_recovery_geometry test/test_recovery_geometry.cpp)
+  target_include_directories(test_recovery_geometry PRIVATE include)
+  # Assertions must stay active in Release builds too.
+  target_compile_options(test_recovery_geometry PRIVATE -UNDEBUG)
+  add_test(NAME recovery_geometry COMMAND test_recovery_geometry)
+endif()
+
 ament_package()

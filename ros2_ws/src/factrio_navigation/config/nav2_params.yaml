@@ -1,6 +1,6 @@
 # Factrio Nav2 params (ROS 2 Lyrical). Based on nav2_bringup/params/nav2_params.yaml, tuned for the
 # Project 3 arena (1 set = 1.862 x 2.202 m, 394 mm dividers) and the calibrated base cap
-# (velocity_smoother_tuning.yaml: 0.25 m/s, 1.10 rad/s; 0.21 until 2026-12-09). Footprint = Waffle Pi + stowed OpenMANIPULATOR-X.
+# (velocity_smoother_tuning.yaml: 0.25 m/s, 1.10 rad/s; previously 0.21). Footprint = Waffle Pi + stowed OpenMANIPULATOR-X.
 # Map comes from Cartographer (cartographer.launch.xml) -> save_map.sh -> AMCL here.
 # Loaded by navigation.launch.xml (own launch, not nav2_bringup): only the servers Factrio runs are
 # configured here, and nav2_bringup RewrittenYaml placeholders (KEEPOUT_ZONE_ENABLED ...) do not work.
@@ -120,8 +120,8 @@ controller_server:
 
     # Progress checker parameters
     progress_checker:
-      # Simple -> Pose (2026-12-05): Simple counts only translation, so turning in place to the goal yaw (a few
-      # cm from the goal) aborted with "Failed to make progress" after 10 s (Isaac run_1796442102 bin_look_0).
+      # Simple -> Pose: Simple counts only translation, so turning in place to the goal yaw (a few
+      # cm from the goal) aborted with "Failed to make progress" after 10 s at a bin look pose.
       plugin: "nav2_controller::PoseProgressChecker"
       required_movement_radius: 0.15
       required_movement_angle: 0.3    # rad: turning this far also counts as progress
@@ -140,7 +140,7 @@ controller_server:
       path_length_tolerance: 0.5
     precise_bin_goal_checker:
       # bin look / bin staging goals only (mission_node publishes the name on /goal_checker_selector): a robot that
-      # drifted 8 cm toward the bins while turning must not count as arrived (GPT review 2026-12-07)
+      # drifted 8 cm toward the bins while turning must not count as arrived
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.05
       yaw_goal_tolerance: 0.12
@@ -149,10 +149,10 @@ controller_server:
       plugin: "nav2_controller::FeasiblePathHandler"
       prune_distance: 1.0
       # the lattice plans reverse cusps (allow_reverse_expansion): hand MPPI the path only up to the cusp, so it
-      # cannot short-cut a planned back-up (GPT review 2026-12-07; 0.2 m was too loose for 20 cm back-ups)
+      # cannot short-cut a planned back-up (0.2 m was too loose for 20 cm back-ups)
       enforce_path_inversion: true
-      enforce_path_rotation: false   # true did not stop MPPI arcing into the bins (Isaac probe 2026-12-07)
-      inversion_xy_tolerance: 0.07   # 0.05 -> 0.07 (2026-12-09): real run 20261208-225414 stalled 3-7 cm from a cusp
+      enforce_path_rotation: false   # true did not stop MPPI arcing into the bins
+      inversion_xy_tolerance: 0.07   # 0.05 -> 0.07: stalled 3-7 cm from a cusp
       inversion_yaw_tolerance: 0.20
       minimum_rotation_angle: 0.785
       reject_unit_path: false
@@ -175,8 +175,8 @@ controller_server:
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
-      vx_max: 0.21         # 2026-12-10: 0.25 -> 0.21 (below 0.229 m/s wheel motor saturation so outer wheel never clips curvature on corridor turns!)
-      vx_min: 0.0          # 2026-12-09: forward / turn-in-place only in MPPI (rear 56 deg 144..200 deg is occluded by
+      vx_max: 0.21         # 0.25 -> 0.21 (below 0.229 m/s wheel motor saturation so outer wheel never clips curvature on corridor turns!)
+      vx_min: 0.0          # forward / turn-in-place only in MPPI (rear 56 deg 144..200 deg is occluded by
                            # the arm tower on coin_d4_driver; controlled straight reverse stays in approach_controller / trail_retrace)
       vy_max: 0.5
       wz_max: 0.95
@@ -216,13 +216,13 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 10.0  # Project2: 5 left ~1 cm/s commands in front of the goal and stalled
-        threshold_to_consider: 0.35   # 1.4 -> 0.35 (2026-12-04): arena legs are ~1 m, so 1.4 made every leg a
-                                      # straight run at the goal across trash (Isaac trace: heading = goal bearing)
+        threshold_to_consider: 0.35   # 1.4 -> 0.35: arena legs are ~1 m, so 1.4 made every leg a
+                                      # straight run at the goal across trash (heading = goal bearing)
       GoalAngleCritic:
         enabled: true
         cost_power: 1
         cost_weight: 3.0
-        threshold_to_consider: 0.15  # 0.5 stalled MPPI 19 cm beside the goal (trace 2026-12-04 10:23): align heading only once in place
+        threshold_to_consider: 0.15  # 0.5 stalled MPPI 19 cm beside the goal: align heading only once in place
       PreferForwardCritic:
         enabled: true
         cost_power: 1
@@ -232,7 +232,7 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 3.81
-        near_collision_cost: 254   # 253 -> 254 (2026-12-04): with consider_footprint, a footprint over INSCRIBED cells
+        near_collision_cost: 254   # 253 -> 254: with consider_footprint, a footprint over INSCRIBED cells
                                    # is not near collision; 253 made MPPI under-turn off the Lattice plan into trash
         critical_cost: 300.0
         consider_footprint: true
@@ -278,12 +278,12 @@ local_costmap:
       width: 4
       height: 4
       resolution: 0.025
-      footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
-      # 2026-12-09 (GPT cross-review): 5x5 m rolling window covers the entire 1.86 x 2.20 m arena (diagonal 2.88 m); 4x4 (2026-12-09, less SHM load) still reaches 2 m each way so
+      footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm: URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
+      # 5x5 m rolling window covers the entire 1.86 x 2.20 m arena (diagonal 2.88 m); 4x4 (less SHM load) still reaches 2 m each way so
       # dynamic LiDAR walls/partitions never scroll out when visiting far bin pockets; static_layer + voxel_layer +
       # bin_layer BEFORE the inflation_layer (0.35 m, 10.0), trash_layer after it (see below).
       plugins: ["static_layer", "voxel_layer", "bin_layer", "inflation_layer", "trash_layer"]
-      # trash_layer AFTER inflation again (2026-12-09, real 20261209-200819): under the 0.35 m wall inflation the
+      # trash_layer AFTER inflation again: under the 0.35 m wall inflation the
       # trash discs boxed the robot in after a set-down (no Nav2 plan out); trash gets only its own 0.03 m non-lethal slope
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
@@ -300,12 +300,12 @@ local_costmap:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
         # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
         # 16 cm side walls, not the 25 mm front lip: plans ran between the side walls into the bin row and the
-        # robot jammed on a bin corner (Isaac run 23, 2026-12-06).
+        # robot jammed on a bin corner.
         plugin: "factrio_navigation::TrashMarkLayer"
         enabled: true
         targets_topic: /mission/bin_marks
         box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
-                                    # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
+                                    # bin front face and left no room to turn at the look points
         padding_m: 0.01
         min_radius_m: 0.10
         clearance_m: 0.0
@@ -338,7 +338,7 @@ local_costmap:
           clearing: true
           marking: true
           data_type: "LaserScan"
-          inf_is_valid: false         # 2026-12-09: never raytrace-clear up to 4 m on +inf / no-return beams (rear 56 deg blind zone)
+          inf_is_valid: false         # never raytrace-clear up to 4 m on +inf / no-return beams (rear 56 deg blind zone)
           raytrace_max_range: 4.0
           raytrace_min_range: 0.0
           obstacle_max_range: 3.0
@@ -356,13 +356,13 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm (2026-12-06): URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
-      resolution: 0.05            # 0.025 -> 0.05 (2026-12-04): SmacPlannerLattice needs the primitives' grid (5 cm)
+      footprint: "[[-0.200,-0.155],[0.085,-0.155],[0.085,0.155],[-0.200,0.155]]"   # 285 x 310 mm: URDF fixed parts x -0.197..+0.076 (Pi camera), wheels +-0.153; drive poses keep the arm within ~+0.055
+      resolution: 0.05            # 0.025 -> 0.05: SmacPlannerLattice needs the primitives' grid (5 cm)
       track_unknown_space: true
-      # 2026-12-09 (GPT cross-review): lethal sources (static walls, LiDAR obstacles, bin boxes)
+      # lethal sources (static walls, LiDAR obstacles, bin boxes)
       # feed into one inflation_layer (0.35 m, scaling 10.0) except the camera trash discs (after it, own 0.03 m non-lethal slope).
       plugins: ["static_layer", "obstacle_layer", "bin_layer", "inflation_layer", "trash_layer"]
-      # trash_layer AFTER inflation again (2026-12-09, real 20261209-200819): under the 0.35 m wall inflation the
+      # trash_layer AFTER inflation again: under the 0.35 m wall inflation the
       # trash discs boxed the robot in after a set-down (no Nav2 plan out); trash gets only its own 0.03 m non-lethal slope
       trash_layer:
         # Camera-marked floor trash (TrashTargets, map frame) -> lethal discs; LiDAR at 142 mm misses it.
@@ -379,12 +379,12 @@ global_costmap:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
         # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
         # 16 cm side walls, not the 25 mm front lip: plans ran between the side walls into the bin row and the
-        # robot jammed on a bin corner (Isaac run 23, 2026-12-06).
+        # robot jammed on a bin corner.
         plugin: "factrio_navigation::TrashMarkLayer"
         enabled: true
         targets_topic: /mission/bin_marks
         box: true                   # the real 246 x 196 mm rectangle: a 0.32 m disc stuck out 6 cm in front of the
-                                    # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
+                                    # bin front face and left no room to turn at the look points
         padding_m: 0.01
         min_radius_m: 0.10
         clearance_m: 0.0
@@ -407,7 +407,7 @@ global_costmap:
           clearing: true
           marking: true
           data_type: "LaserScan"
-          inf_is_valid: false         # 2026-12-09: never raytrace-clear up to 4 m on +inf / no-return beams (rear 56 deg blind zone)
+          inf_is_valid: false         # never raytrace-clear up to 4 m on +inf / no-return beams (rear 56 deg blind zone)
           raytrace_max_range: 4.0
           raytrace_min_range: 0.0
           obstacle_max_range: 3.0
@@ -447,8 +447,8 @@ planner_server:
     planner_plugins: ["GridBased"]
     costmap_update_timeout: 1.0
     introspection_mode: "disabled"
-    # NavfnPlanner -> SmacPlannerLattice (2026-12-04). Navfn plans a point: around floor trash it put the turn of a
-    # path where the 26 cm rear corner could not swing past the trash (Isaac run_1796389551: stuck 21 cm from the
+    # NavfnPlanner -> SmacPlannerLattice. Navfn plans a point: around floor trash it put the turn of a
+    # path where the 26 cm rear corner could not swing past the trash (stuck 21 cm from the
     # disc edge, "Failed to make progress"). Lattice expands diff-drive primitives (incl. turn in place) and checks
     # the full footprint along them, so a plan only turns where the body fits. Forward only (no reverse sensing).
     GridBased:
@@ -459,23 +459,23 @@ planner_server:
       # unknown, and its 33 inner unknown specks (96 cells) all sit within 1 cell of a wall (inside the
       # wall inflation), so arena goals are unaffected.
       allow_unknown: false
-      allow_reverse_expansion: false   # true -> false (2026-12-09): MPPI vx_min 0.0 / smoother min 0 cannot follow a planned
-                                       # back-up; real run 20261209-200819 target_2 plan started with a 20 cm reverse -> 8 s at 0 m/s.
+      allow_reverse_expansion: false   # true -> false: MPPI vx_min 0.0 / smoother min 0 cannot follow a planned
+                                       # back-up; target_2 plan started with a 20 cm reverse -> 8 s at 0 m/s.
                                        # Reverse stays in the mission (trail escape / approach retrace, rear band checked)
       max_iterations: 1000000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
       analytic_expansion_ratio: 3.5
-      analytic_expansion_max_length: 0.15  # 1.0 -> 0.3 -> 0.15 (2026-12-09): 0.3 still produced overshoot-and-reverse
-                                           # parking cusps on 10/10 target_0/2 plans in real run 20261208-225414
+      analytic_expansion_max_length: 0.15  # 1.0 -> 0.3 -> 0.15: 0.3 still produced overshoot-and-reverse
+                                           # parking cusps on 10/10 target_0/2 plans
       analytic_expansion_max_cost: 200.0
       analytic_expansion_max_cost_override: false
-      reverse_penalty: 8.0             # 2 -> 4 -> 8 (2026-12-08): with rotation 5 > reverse 4 the lattice turned by
-                                       # 3-point reverse cusps (23 of 27 plans backed up, Isaac 20261208-153938); no rear camera
+      reverse_penalty: 8.0             # 2 -> 4 -> 8: with rotation 5 > reverse 4 the lattice turned by
+                                       # 3-point reverse cusps (23 of 27 plans backed up); no rear camera
       change_penalty: 0.05
       non_straight_penalty: 1.05
-      cost_penalty: 5.5                # 2.0 -> 5.5 (2026-12-09): strongly prefer corridor centers over wall-hugging shortcuts
-      rotation_penalty: 2.0            # 5 -> 2 (2026-12-08): turn in place rather than back up (full footprint checked)
+      cost_penalty: 5.5                # 2.0 -> 5.5: strongly prefer corridor centers over wall-hugging shortcuts
+      rotation_penalty: 2.0            # 5 -> 2: turn in place rather than back up (full footprint checked)
       retrospective_penalty: 0.015
       lookup_table_size: 20.0
       cache_obstacle_heuristic: false   # trash marks change between legs
@@ -538,7 +538,7 @@ collision_monitor:
     cmd_vel_in_topic: "cmd_vel_smoothed"
     cmd_vel_out_topic: "cmd_vel_safe"   # -> cmd_vel_hold_node (/mission/hold gate) -> /cmd_vel
     state_topic: "collision_monitor_state"
-    transform_tolerance: 0.5   # Wi-Fi TF lag 0.2-0.3 s (12/04): 0.2 made the scan "invalid source" -> stop-and-go
+    transform_tolerance: 0.5   # Wi-Fi TF lag 0.2-0.3 s: 0.2 made the scan "invalid source" -> stop-and-go
     source_timeout: 1.5
     base_shift_correction: true
     stop_pub_timeout: 2.0

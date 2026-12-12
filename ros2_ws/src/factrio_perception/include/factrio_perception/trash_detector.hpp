@@ -74,18 +74,23 @@ struct DetectorParams
   double cell_m{0.02};
   int min_pts_cell{3};
   int min_blob_pts{25};
-  // far blobs need more points: real 2026-12-08 phantoms 33-50 pts at 1.05-1.10 m, real trash >= 405 pts beyond 1 m
+  // far blobs need more points: phantoms 33-50 pts at 1.05-1.10 m, real trash >= 405 pts beyond 1 m
   double far_range_m{0.8};
   int far_min_blob_pts{100};
   // taller blobs are upright items (can, standing carton/PET): their footprint is the extent across the camera ray.
   // Along the ray the D435 (emitter off) stretches the front face into a level surface at the top height: a standing
-  // carton 69 mm across read 207 mm along the ray (12/04 capture), a standing can 212 mm (2026-12-08 run)
+  // carton 69 mm across read 207 mm along the ray, a standing can 212 mm
   double upright_min_height_m{0.10};
   double min_extent_m{0.03};
   double max_extent_m{0.35};
   double wall_margin_m{0.06};        // points this close to an occupied map cell are wall/bin
   double blob_wall_margin_m{0.12};   // blob centre this close to a map wall: divider ends, wall feet
   double max_trash_height_m{0.25};   // taller blobs are structures (posts, panels), not trash
+  // wrist camera vs LiDAR (map) calibration: depth reads short by a scale, and the camera sits turned about the
+  // joint1 axis (base frame x, y) -- fitted on same-instant LiDAR walls
+  double depth_scale{1.0};
+  double cam_joint1_offset_rad{0.0};
+  std::array<double, 2> joint1_axis_xy{-0.080, 0.0};
   std::vector<std::array<double, 3>> exclude_circles;   // (x, y, r) map, m: fixed props not in the map
   // registered bins: a blob with >= box_point_ratio of its points inside one is that bin. An exclude circle with a
   // box centre inside it is off (the box replaces it: trash just in front of a bin is no longer dropped).

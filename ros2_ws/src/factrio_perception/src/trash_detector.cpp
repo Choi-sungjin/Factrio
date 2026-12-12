@@ -82,10 +82,20 @@ cv::Mat TrashDetector::gripper_mask(int w, int h)
 
 FrameResult TrashDetector::detect(
   const cv::Mat & depth, const Intrinsics & K,
-  const Eigen::Isometry3d & T_map_cam, const Eigen::Isometry3d & T_map_base)
+  const Eigen::Isometry3d & T_map_cam_tf, const Eigen::Isometry3d & T_map_base)
 {
   FrameResult r;
   if (depth.empty() || depth.type() != CV_16UC1 || K.fx <= 0 || K.fy <= 0) {return r;}
+  // camera calibration vs the LiDAR (map): turn the camera about the joint1 axis (base frame), depth scale below
+  Eigen::Isometry3d T_map_cam = T_map_cam_tf;
+  if (p_.cam_joint1_offset_rad != 0.0) {
+    Eigen::Isometry3d R = Eigen::Isometry3d::Identity();
+    const Eigen::Vector3d axis(p_.joint1_axis_xy[0], p_.joint1_axis_xy[1], 0.0);
+    R.translate(axis);
+    R.rotate(Eigen::AngleAxisd(p_.cam_joint1_offset_rad, Eigen::Vector3d::UnitZ()));
+    R.translate(-axis);
+    T_map_cam = T_map_base * R * T_map_base.inverse() * T_map_cam_tf;
+  }
   const int w = depth.cols, h = depth.rows;
   const cv::Mat mask = gripper_mask(w, h);
   const Eigen::Isometry3d T_base_map = T_map_base.inverse();
@@ -105,7 +115,7 @@ FrameResult TrashDetector::detect(
     for (int u = 0; u < w; u += step) {
       const uint16_t d = row[u];
       if (d == 0 || mask.at<uint8_t>(v, u)) {continue;}
-      const double z = d * 1e-3;
+      const double z = d * 1e-3 * p_.depth_scale;
       if (z < p_.min_range_m) {continue;}
       bool jump = false;
       for (const auto & o : {cv::Point(1, 0), cv::Point(-1, 0), cv::Point(0, 1), cv::Point(0, -1)}) {
@@ -315,7 +325,7 @@ int TargetRegistry::add(const Detection & d, const std::string & label)
     const Target & t = targets_[k];
     const double dist = std::hypot(t.x - d.x, t.y - d.y);
     // + 3 cm: a moving capture that sees only one end of a long item puts its blob centre past the half length
-    // (Isaac 2026-12-08: PET end 109 mm from its 179 mm target -> a second target for the same bottle)
+    // (PET end 109 mm from its 179 mm target -> a second target for the same bottle)
     const double gate = std::min(merge_max_m_,
         std::max(merge_radius_m_, 0.5 * std::max(t.length_m, d.length_m) + 0.03));
     if (dist < gate && dist < best_dist) {
@@ -364,7 +374,7 @@ int TargetRegistry::add_for_query(
 
   // 2) Otherwise, check if this close-range verify detection uniquely belongs to the queried open target at
   // (query_x, query_y) whose initial far-range (1.0-1.2 m) stereo depth position drifted 75-130 mm along the ray
-  // (real 20261210-172252: standing PET #0 at (1050, 198) -> close verify (1117, 146), 84.8 mm > 77.5 mm gate).
+  // (standing PET #0 at (1050, 198) -> close verify (1117, 146), 84.8 mm > 77.5 mm gate).
   const double qd = std::hypot(d.x - query_x, d.y - query_y);
   const double qgate = std::min(merge_max_m_, std::max(0.08, query_radius_m) + 0.5 * d.length_m);
   if (qd <= qgate) {

@@ -2,7 +2,7 @@
 //   ~/cmd_vel (TwistStamped) -> limited (v, w) -> left/right wheel velocity commands
 //   odometry: forward travel from the wheel encoders, rotation from the IMU gyro z
 //   publishes ~/odom (nav_msgs/Odometry) and odom -> base_footprint on /tf
-// Why: measured 2026-12-04 on the real arena carpet, in-place turns: wheel odometry over-counted
+// Why: measured on the real arena carpet, in-place turns: wheel odometry over-counted
 // rotation by 4.2 % (ccw) / 0.5 % (cw), the OpenCR gyro by 0.8 % / 0.2 % (lidar reference).
 
 #pragma once

@@ -8,7 +8,7 @@ arm_jog_node:
     arm_joints: ["joint1", "joint2", "joint3", "joint4"]
     gripper_joint: "gripper_left_joint"
 
-    # Measured real hardware limits [rad] with Wrist-D435 + Pi Camera V2 (2026-12-02 `alimit`)
+    # Measured real hardware limits [rad] with Wrist-D435 + Pi Camera V2 (`alimit`)
     lower_limits_rad: [-3.1032, -2.0985, -1.5324, -1.1965]
     upper_limits_rad: [3.0986, 1.5064, 1.5064, 1.9313]
     safety_margin_rad: 0.03

@@ -317,7 +317,7 @@ def bind_robot_contacts(stage: Usd.Stage, robot_prim: Usd.Prim):
 
     # OMX URDF end_effector_link: a red 10 mm TCP marker box between the fingers (RViz aid, nothing on the real
     # robot). Rendered in front of the wrist camera it read as an object to GPT: "bottle or red block?" HOLDs and
-    # a bin place "confirmed" by the marker (Isaac 2026-12-05). Hide it in the sim renders only.
+    # a bin place "confirmed" by the marker. Hide it in the sim renders only.
     # The importer merges the fixed end_effector_link into link5: the marker is a Cube bound to the "red" material.
     for prim in prims:
         rel = prim.GetRelationship('material:binding')

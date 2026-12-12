@@ -11,7 +11,8 @@
 #       ros2 topic pub --once /mission/start std_msgs/msg/String "{data: '시작'}"
 #   BAG=1 ... records a bag next to the logs (no /pi_cam topics, see CLAUDE.md)
 # Arguments go to run_isaac_arena.py. Env: ROS_DOMAIN_ID (43), RUN_MODE (practice), MISSION_VERSION (v1.0-sim),
-# GUI=1 (Isaac window), MISSION_ARGS (extra "-p name:=value ..." for mission_node). Needs .env (OPENAI_API_KEY).
+# GUI=1 (Isaac window), MISSION_ARGS (extra "-p name:=value ..." for mission_node), VLM_BACKEND (gemini | gpt).
+# Needs .env (GEMINI_API_KEY; OPENAI_API_KEY with VLM_BACKEND=gpt).
 # Logs: logs/isaac_runs/<stamp>/{isaac,bringup,relay,search,nav,gpt,mission}.log. Ctrl-C stops everything.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -28,12 +29,13 @@ unset ROS_STATIC_PEERS FASTDDS_DEFAULT_PROFILES_FILE
 set -u   # after the ROS setup scripts (they read unset variables)
 
 POLICY_BACKEND="${POLICY_BACKEND:-gpt_action}"   # "gpt_action" | "vla"
+VLM_BACKEND="${VLM_BACKEND:-gemini}"             # action node: "gemini" (gemini_action_node) | "gpt" (gpt_action_node)
 PLACE_BACKEND="${PLACE_BACKEND:-}"               # defaults to gpt_action (if gpt_action) or mission (if vla; set PLACE_BACKEND=vla for full VLA)
 VLA_CHECKPOINT="${VLA_CHECKPOINT:-$ROOT/logs/checkpoints/smolvla_curobo_v7/best}"
 VLA_DUMMY="${VLA_DUMMY:-false}"
 
 if [ "$POLICY_BACKEND" = "gpt_action" ] && [ ! -f "$ROOT/.env" ]; then
-  factrio_log 오류 Isaac "설정 파일 .env가 없습니다. GPT API 설정을 확인하세요." >&2
+  factrio_log 오류 Isaac "설정 파일 .env가 없습니다. API 키 설정을 확인하세요." >&2
   exit 1
 fi
 if [ "$(cat /sys/class/power_supply/ADP0/online 2>/dev/null || echo 1)" != 1 ]; then
@@ -50,6 +52,7 @@ command -v fastdds >/dev/null 2>&1 && fastdds shm clean >/dev/null 2>&1 || true
 
 LOG="$ROOT/logs/isaac_runs/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOG"
+export FACTRIO_LAUNCH_LOG="$LOG/launcher.log"
 factrio_banner Isaac "전체 미션 시뮬레이션 준비 | ROS 도메인=$ROS_DOMAIN_ID"
 factrio_log 정보 Isaac "실행 로그 위치: $LOG"
 printf '%q ' "$0" "$@" > "$LOG/command.txt"; echo >> "$LOG/command.txt"
@@ -62,10 +65,14 @@ stop_all() {
   for g in "${GROUPS_[@]}"; do kill -INT -- -"$g" 2>/dev/null; done; sleep 6
   for g in "${GROUPS_[@]}"; do kill -TERM -- -"$g" 2>/dev/null; done; sleep 2
   for g in "${GROUPS_[@]}"; do kill -KILL -- -"$g" 2>/dev/null; done
+  [ -s "$LOG/mission.log" ] && python3 "$ROOT/tools/mission_digest.py" "$LOG" --write --quiet 2>/dev/null && \
+    factrio_log 완료 기록 "물품별 요약 | $LOG/summary.md"
 }
 trap stop_all EXIT INT TERM
 CORE=()       # stack processes whose exit ends the run (not the bag recorder)
-start() { local name=$1; shift; "$@" > "$LOG/$name.log" 2>&1 & GROUPS_+=($!); [ "$name" = bag ] || [ "$name" = foxglove ] || [ "$name" = target_pose ] || CORE+=($!); }
+start() { local name=$1; shift; "$@" > "$LOG/$name.log" 2>&1 & GROUPS_+=($!)
+  printf '%s [기동] [%s] pid=%s | %s\n' "$(date +%s.%N)" "$name" "$!" "$*" >> "$LOG/launcher.log"
+  [ "$name" = bag ] || [ "$name" = foxglove ] || [ "$name" = target_pose ] || CORE+=($!); }
 wait_for() {   # file regex timeout_s
   local t=0
   until grep -qE "$2" "$1" 2>/dev/null; do
@@ -101,7 +108,7 @@ until grep -qE "ROS 2 연결 활성화" "$LOG/isaac.log" 2>/dev/null; do
   fi
 done
 # 로봇 시작 좌표 로그에서 지도 기준 x, y, yaw 값을 읽습니다.
-read -r MX MY MYAW_DEG < <(grep -oE "로봇 시작점 [-0-9.]+ [-0-9.]+ [-0-9.]+" "$LOG/isaac.log" | tail -1 | cut -d' ' -f2-)
+read -r MX MY MYAW_DEG < <(grep -oE "로봇 시작점 [-0-9.]+ [-0-9.]+ [-0-9.]+" "$LOG/isaac.log" | tail -1 | cut -d' ' -f3-)
 if [ -z "${MX:-}" ]; then factrio_log 오류 Isaac "시작 위치를 읽지 못했습니다. isaac.log의 맵 변환을 확인하세요." >&2; exit 1; fi
 MYAW=$(python3 -c "import math; print(round(math.radians($MYAW_DEG), 4))")
 factrio_log 완료 Isaac "시뮬레이터 연결 완료 | 시작 위치=($MX, $MY, ${MYAW_DEG}°)"
@@ -110,6 +117,7 @@ start bringup ros2 launch factrio_bringup robot.launch.py mode:=isaac
 wait_for "$LOG/bringup.log" "Configured and activated .*diff_drive" 180
 start relay ros2 run factrio_perception rgbd_relay_node --ros-args -p use_sim_time:=true -p rate_hz:=5.0
 start search ros2 launch factrio_perception trash_search.launch.xml use_sim_time:=true \
+  camera_calib:="$ROOT/ros2_ws/src/factrio_perception/config/camera_calib_sim.yaml" \
   save_dir:="$ROOT/logs/search_runs_sim"
 sleep 10   # Nav2 after the perception nodes: its bond timeout is tight while the PC is busy starting them
 # Nav2 bringup sometimes stalls (component load_node timeout while discovery is busy): stop just Nav2 and start it
@@ -144,8 +152,9 @@ if [ "$POLICY_BACKEND" = "vla" ]; then
 else
   EFFECTIVE_PLACE_BACKEND="${PLACE_BACKEND:-gpt_action}"
 fi
-PICK_LABEL="$([ "$POLICY_BACKEND" = vla ] && echo SmolVLA || echo GPT)"
-case "$EFFECTIVE_PLACE_BACKEND" in vla) PLACE_LABEL="SmolVLA" ;; mission) PLACE_LABEL="미션 제어" ;; *) PLACE_LABEL="GPT" ;; esac
+ACTION_LABEL="$([ "$VLM_BACKEND" = gemini ] && echo Gemini || echo GPT)"
+PICK_LABEL="$([ "$POLICY_BACKEND" = vla ] && echo SmolVLA || echo "$ACTION_LABEL")"
+case "$EFFECTIVE_PLACE_BACKEND" in vla) PLACE_LABEL="SmolVLA" ;; mission) PLACE_LABEL="미션 제어" ;; *) PLACE_LABEL="$ACTION_LABEL" ;; esac
 if [ "$POLICY_BACKEND" = "vla" ] || [ "$EFFECTIVE_PLACE_BACKEND" = "vla" ]; then
   # unbuffered: the worker's ready line reaches vla.log at once; model load waits for the GPU while Isaac runs
   start vla env PYTHONUNBUFFERED=1 bash "$ROOT/scripts/vla_policy.sh" \
@@ -155,9 +164,9 @@ if [ "$POLICY_BACKEND" = "vla" ] || [ "$EFFECTIVE_PLACE_BACKEND" = "vla" ]; then
   factrio_log 완료 SmolVLA "모델 추론기 준비 완료 | 모델=$(basename "$VLA_CHECKPOINT")"
 fi
 if [ "$POLICY_BACKEND" = "gpt_action" ] || [ "$EFFECTIVE_PLACE_BACKEND" = "gpt_action" ]; then
-  # gpt_action (or VLM_BACKEND=gemini -> gemini_action_node): arm + gripper on, bins handled by mission_node
+  # gemini_action_node (VLM_BACKEND=gpt -> gpt_action_node): arm + gripper on, bins handled by mission_node
   mkdir -p "$ROOT/logs/gpt_action_sim"
-  if [ "${VLM_BACKEND:-gpt}" = "gemini" ]; then
+  if [ "$VLM_BACKEND" = "gemini" ]; then
     start gpt bash -c "set -a; source '$ROOT/.env'; set +a; exec ros2 run factrio_policy gemini_action_node --ros-args \
       --params-file '$ROOT/ros2_ws/src/factrio_policy/config/gemini_action.yaml' -p use_sim_time:=true -p dry_run:=false \
       -p enable_arm:=true -p enable_gripper:=true -p use_nav2_for_bins:=false -p allow_reverse:=false -p bin_tag_parking:=false \

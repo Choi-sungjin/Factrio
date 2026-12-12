@@ -36,7 +36,7 @@ constexpr const char * kHost = "api.openai.com";
 constexpr const char * kPath = "/v1/responses";
 constexpr auto kMaxAge = std::chrono::minutes(55);  // server closes connections at 60 min
 // A connection idle this long is renewed before the next request: an idle socket dropped on the way (NAT,
-// server) swallowed the request and nothing ever came back (Isaac 2026-12-05/06: hung after 3-4 min idle).
+// server) swallowed the request and nothing ever came back (hung after 3-4 min idle).
 constexpr auto kMaxIdle = std::chrono::seconds(60);
 // No first event within this -> the connection is treated as dead (normally < 1 s)
 constexpr double kFirstEventS = 10.0;

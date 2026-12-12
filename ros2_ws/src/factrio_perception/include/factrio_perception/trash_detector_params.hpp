@@ -51,6 +51,11 @@ inline DetectorParams declare_detector_params(rclcpp::Node & n)
   p.far_min_blob_pts = n.declare_parameter("detector.far_min_blob_pts", p.far_min_blob_pts);
   p.upright_min_height_m = n.declare_parameter("detector.upright_min_height_m", p.upright_min_height_m);
   p.max_trash_height_m = n.declare_parameter("detector.max_trash_height_m", p.max_trash_height_m);
+  p.depth_scale = n.declare_parameter("detector.depth_scale", p.depth_scale);
+  p.cam_joint1_offset_rad = n.declare_parameter("detector.cam_joint1_offset_deg", 0.0) * M_PI / 180.0;
+  const auto ja = n.declare_parameter<std::vector<double>>(
+    "detector.joint1_axis_xy", {p.joint1_axis_xy[0], p.joint1_axis_xy[1]});
+  if (ja.size() == 2) {p.joint1_axis_xy = {ja[0], ja[1]};}
   const auto ex = n.declare_parameter<std::vector<double>>("detector.exclude_circles", std::vector<double>{});
   for (size_t k = 0; k + 2 < ex.size(); k += 3) {p.exclude_circles.push_back({ex[k], ex[k + 1], ex[k + 2]});}
   p.reject_unknown = n.declare_parameter("detector.reject_unknown", p.reject_unknown);

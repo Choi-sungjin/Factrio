@@ -8,7 +8,7 @@ gpt_action_node:
     pi_bin_tag_topic: /pi_cam/bin_tag_pose # AprilTag 36h11 (30=can, 31=pet, 32=paper) 3D pose in base_link
     use_pi_cam_for_bins: true              # Switch to Front Pi Camera + standby high carry when placing into bins
     use_nav2_for_bins: false               # true: coarse Nav2 pre-dock to the fixed bin_*_xyyaw below (old Isaac-world
-                                           # numbers; bins are placed at random since 12/04, mission_node finds them)
+                                           # numbers; bins are placed at random, mission_node finds them)
     bin_tag_standoff_m: 0.330              # 330 mm from inner back-wall tag -> puts 196mm bin center right at x=0.235 m!
     bin_can_xyyaw: [0.488, 0.562, 1.5708]   # Pre-configured map viewpoint in front of BinCan (tag 30)
     bin_pet_xyyaw: [0.002, 0.562, 1.5708]   # Pre-configured map viewpoint in front of BinPet (tag 31)
@@ -28,7 +28,7 @@ gpt_action_node:
     enable_arm: false
     enable_gripper: false
 
-    # Latest Project 3 URDF camera & C++ cuRobo Smooth-Arc RAG settings (2026-12-03 `1d92075`)
+    # Latest Project 3 URDF camera & C++ cuRobo Smooth-Arc RAG settings (`1d92075`)
     wrist_camera_mode: true       # true: live Eye-in-Hand Wrist D435 TF from /joint_states (false: legacy front mount)
     use_rag_db: true              # true: C++ SQLite cuRobo RAG retrieval + prompt injection
     rag_db_path: ""               # empty -> auto-discovers learning/rag_db/store/curobo_smooth_arc_rag.sqlite
@@ -85,7 +85,7 @@ gpt_action_node:
                       0.0169, -0.9173, 0.5952, 0.9403,  # look (calibrated wrist-D435 view)
                       0.0,    -1.95,   1.45,   0.55]    # standby
     arm_move_time_s: 1.5
-    gripper_open: 0.0192          # measured max open (2026-12-02 `alimit`)
+    gripper_open: 0.0192          # measured max open (`alimit`)
     gripper_close: -0.0084
     gripper_move_time_s: 0.70
 

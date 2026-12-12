@@ -1,0 +1,6 @@
+# Isaac: the sim wrist camera has exact depth and joints -> no correction (real: camera_calib_real.yaml)
+/**:
+  ros__parameters:
+    detector:
+      depth_scale: 1.0
+      cam_joint1_offset_deg: 0.0

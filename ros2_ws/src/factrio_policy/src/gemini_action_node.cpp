@@ -160,7 +160,7 @@ public:
     pick_mode_ = declare_parameter<std::string>("pick_mode", "curobo_rag_arc");
     use_hw_sag_comp_ = declare_parameter<bool>("use_hw_sag_comp", true);
     holding_threshold_m_ = declare_parameter<double>("holding_threshold_m", -0.0063);
-    // upright carton jaw-span gate (measured cross-section vs the fixed jaw direction): off since 2026-12-11 -- the
+    // upright carton jaw-span gate (measured cross-section vs the fixed jaw direction): off -- the
     // jaws square a standing carton up anyway, and the gate only blocked real grasps (115859: 64 vs 63 mm from a
     // clamped 54x42 guess, then 6x pick_unmeasured with the carton against a wall). The measurement is still logged.
     upright_carton_orient_gate_ = declare_parameter<bool>("upright_carton_orient_gate", false);
@@ -199,30 +199,30 @@ public:
     // lying objects: the jaws (no wrist roll) close across joint1 -> object. Wider than grip_max_width()
     // across that direction -> "pick_bad_orientation" (the mission re-approaches along the long axis).
     // finger gap = grip_gap_zero_m + 2 * joint: measured 69 mm between the fingertip inner faces at joint 0.0192
-    // (ruler, 2026-12-04) -> 0.069 - 2 * 0.0192 = 0.0306 (URDF says 0.042 / 80 mm: does not match the real
+    // (ruler) -> 0.069 - 2 * 0.0192 = 0.0306 (URDF says 0.042 / 80 mm: does not match the real
     // gripper). The fingers have to come down past the object with ~3 mm each side (Turtle Ninja target_clear)
     // -> 6 mm clearance
     grip_gap_zero_m_ = declare_parameter<double>("grip_gap_zero_m", 0.0306);
     grip_clear_m_ = declare_parameter<double>("grip_clear_m", 0.006);
     lying_min_grasp_pitch_deg_ = declare_parameter<double>("lying_min_grasp_pitch_deg", 35.0);   // 0 = off
     // every pick arc (approach, grasp, lift) stays this far inside the joint limits: the nearest record ran within
-    // 6 deg of one (real 20261209-103502 grid_arc_0066, 20261208-170709 grid_arc_0541 9 deg) and the real arm
+    // 6 deg of one (grid_arc_0066, grid_arc_0541 9 deg) and the real arm
     // overshoots its command by a few degrees under sag / tracking lag. Closer -> next record, none -> rejected.
     pick_min_joint_margin_deg_ = declare_parameter<double>("pick_min_joint_margin_deg", 10.0);
     lying_sag_scale_ = declare_parameter<double>("lying_sag_scale", 0.4);   // x sag lift for lying items (1 = full)
     lying_grasp_footprint_mid_ = declare_parameter<bool>("lying_grasp_footprint_mid", true);   // lying: grasp footprint middle
-    // lying item pointing at a nearby wall: grasp its free end this far off the wall (wall_grasp.hpp, 2026-12-10)
-    // off by default: the RAG wall arcs already grasp items pointing at a wall (Isaac 12-10 wall_arc_0010)
+    // lying item pointing at a nearby wall: grasp its free end this far off the wall (wall_grasp.hpp)
+    // off by default: the RAG wall arcs already grasp items pointing at a wall (wall_arc_0010)
     near_wall_free_end_ = declare_parameter<bool>("near_wall_free_end", false);
     // depth measurement drops points on a fitted wall face (an item touching a wall grew into it)
     wall_face_exclude_ = declare_parameter<bool>("wall_face_exclude", true);
     wall_free_end_min_dist_m_ = declare_parameter<double>("wall_free_end_min_dist_m", 0.065);
     // lying item running off the top of the wrist image (far end unseen: height / axis / centre are partial): answer
-    // pick_cut_off instead of grasping when the request allows a re-approach (real 20261210-084716: a fallen can at
+    // pick_cut_off instead of grasping when the request allows a re-approach (a fallen can at
     // v 0.08..0.12 -> 10 deg arcs with fk_err 47 mm closed on air twice, then jaw span rejects twice)
     cut_off_reapproach_ = declare_parameter<bool>("cut_off_reapproach", true);
     // lying item: while the mission can still re-approach, a missing >= lying_min_grasp_pitch_deg arc means "move the
-    // base" (pick_out_of_reach), not a shallower fallback arc (GPT review 2026-12-10 of real 20261210-084716)
+    // base" (pick_out_of_reach), not a shallower fallback arc
     lying_reapproach_before_low_pitch_ = declare_parameter<bool>("lying_reapproach_before_low_pitch", true);
     joint1_x_m_ = declare_parameter<double>("joint1_x_m", -0.080);   // arm yaw axis in base_link (curobo_rag_db)
     // pick arrival = the RAG arc plan succeeds from the current base pose (arm first); false = the reach-ring estimate
@@ -259,7 +259,7 @@ public:
     gripper_move_time_s_ = declare_parameter<double>("gripper_move_time_s", 0.70);
     // pick close: the trajectory end (full squeeze target) is reached after this, then wait_gripper_settled() ends the
     // wait as soon as the fingers stop. The 0.70 s open/close time + 0.12 s + settle took 0.98 s on the real robot
-    // while the fingers had stopped on the item long before (20261209-115209: settled 0.16 s into the settle wait).
+    // while the fingers had stopped on the item long before (settled 0.16 s into the settle wait).
     gripper_close_time_s_ = declare_parameter<double>("gripper_close_time_s", 0.35);
 
     save_dir_ = declare_parameter<std::string>("save_dir", "");
@@ -656,7 +656,7 @@ private:
     //   3) Precision parking (`bin_tag_standoff_m_ = 0.330 m`) using `/pi_cam/bin_tag_pose` (`solvePnP` 30/31/32),
     //   4) Graceful 20Hz Sport `do_place(true)` -> empty-gripper Wrist-D435 Step 5 placement verification!
     // A bin place comes only with an item in the gripper: never the wrist D435 carry loop below (the item fills its
-    // view, 2026-12-08) -> always the Pi pipeline; it places from the nominal pose when no tag is seen.
+    // view) -> always the Pi pipeline; it places from the nominal pose when no tag is seen.
     if (use_pi_cam_for_bins_ && is_bin_place_cmd(instruction)) {
       result = run_bin_place_with_pi_cam(run_id, instruction);
       const double total_cycle_s = secs_since(t0);
@@ -1030,7 +1030,7 @@ private:
           return "arrived";
         }
         // Under `mission_pick` (invoked by mission_node after costmap-safe approach), NEVER execute costmap-blind
-        // `approach()` / `/cmd_vel` into adjacent walls or trash (real 20261210-162400 target_2: side-reach goto_target
+        // `approach()` / `/cmd_vel` into adjacent walls or trash (target_2: side-reach goto_target
         // spun chassis +85 -> +162 deg into NW wall & carton). Return `pick_out_of_reach` + measured 3D `pick_object_`
         // so `mission_node` repositions safely with full costmap/wall/trash checks!
         if (run_mission_pick_) {
@@ -1694,9 +1694,9 @@ private:
     auto height_above_floor = [&](const std::array<double, 3> & pb) {
         return pb[2] - local_floor_z;
       };
-    // an item touching a wall grew into it (Isaac 12-10: a lying carton measured 9..165 mm tall -> "upright"):
+    // an item touching a wall grew into it (a lying carton measured 9..165 mm tall -> "upright"):
     // drop points on the wall face (wall line from wall-height points, wall_grasp.hpp)
-    // window 0.35 m: on the first look the target pixel can land on the wall itself (Isaac 12-10, 0.369 m estimate
+    // window 0.35 m: on the first look the target pixel can land on the wall itself (0.369 m estimate
     // -> base crept to r_j1 0.225 m)
     const WallLine meas_wall = wall_face_exclude_ ? fit_wall_near(m.base_x_m, m.base_y_m, q_arm, 0.35) : WallLine{};
     int wall_px = 0;
@@ -1844,7 +1844,7 @@ private:
     {
       // top face (within 15 mm of the highest point): for a standing item its centre is the item's axis (carton top,
       // PET cap). The all-points centroid sits between the front face and the top, and the old +34 mm front-skin
-      // shift then reached past the centre and tipped a standing carton over (Isaac 2026-12-08)
+      // shift then reached past the centre and tipped a standing carton over
       double sx = 0.0, sy = 0.0;
       int nt = 0;
       std::vector<std::array<double, 2>> top_xy_b;
@@ -1981,7 +1981,7 @@ private:
   // capture a FRESH unobstructed Wrist-D435 RGB-D frame and measure 3D placement inside the bin cavity!
   // Step 5 placement check by a fresh wrist image of the bin after release + retract: GPT decides whether the
   // released item lies inside the bin. The depth count below is logged only: the bin's own walls and floor give
-  // >10k points in the cavity box, so it passed with nothing released (Isaac run_1796443963: the bottle had
+  // >10k points in the cavity box, so it passed with nothing released (the bottle had
   // slipped out before, still "CONFIRMED 10885 pts"). Frame + raw answer saved as <time>_place.{jpg,json}.
   bool verify_bin_placement_empty_wrist(const std::string & instruction)
   {
@@ -2672,11 +2672,11 @@ private:
       const std::string near_id = plan.selected_record_id;
       const double near_m = CuRoboRagDb::planJointMarginRad(plan);
       plan = rag_db_->planWithJointMargin(
-        {ax, ay, gz}, use_hw_sag_comp_, q_start, used_min_pitch, sag_k, min_margin, 20, wall_side,
+        {ax, ay, gz}, use_hw_sag_comp_, q_start, used_min_pitch, sag_k, min_margin, 80, wall_side,
         holding_threshold_m_);
       if (!plan.success && wall_side.empty() && fallback_pitch < used_min_pitch && low_pitch_ok) {
         plan = rag_db_->planWithJointMargin(
-          {ax, ay, gz}, use_hw_sag_comp_, q_start, fallback_pitch, sag_k, min_margin, 20, wall_side,
+          {ax, ay, gz}, use_hw_sag_comp_, q_start, fallback_pitch, sag_k, min_margin, 80, wall_side,
           holding_threshold_m_);
       }
       if (log_details) {
@@ -2738,7 +2738,7 @@ private:
     const bool is_upright_carton = gp.is_upright_carton;
     if (is_upright_carton) {
       // Standing rectangular carton (~54..58 x 42..46 mm): diagonal approach (theta ~ 45 deg) projects up to ~73.5 mm
-      // across the parallel jaws (> 63 mm max opening), grazing/wedging a corner (real run 20261209-203137).
+      // across the parallel jaws (> 63 mm max opening), grazing/wedging a corner.
       const auto & src_odom = obj_top_pts_odom_.size() >= 25 ? obj_top_pts_odom_ : obj_pts_odom_;
       std::vector<std::array<double, 2>> top_xy_b;
       top_xy_b.reserve(src_odom.size());
@@ -4026,7 +4026,7 @@ private:
 
   // Unified pick close + bounded Wi-Fi retry + packet-gap-safe multi-sample settle:
   // 1) Never counts a /joint_states Wi-Fi gap (> 0.12 s in sensor OR receive time) as "fingers stopped"
-  //    (real 20261209-203137 carton: 0.20 s packet gap at 14.4 mm triggered lift while fingers were still closing).
+  //    (carton: 0.20 s packet gap at 14.4 mm triggered lift while fingers were still closing).
   // 2) Requires actual closing displacement (>= 0.8 mm from pre-close reading), so a lost close command when already
   //    partially closed never passes as CONTACT_CANDIDATE.
   // 3) Re-publishes close up to 2x if fresh /joint_states keeps arriving near open without closing progress.

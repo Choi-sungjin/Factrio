@@ -1,0 +1,11 @@
+# Wrist D435 vs map calibration for the floor-trash detector, real robot (Isaac: camera_calib_sim.yaml).
+# Not applied: a fit on same-instant LiDAR walls gave depth x1.029 and a -2.73 deg
+# turn about joint1 (wall points 21.8 / 29.1 -> 7.3 / 7.0 mm median), but it pushed the can standing against the
+# divider (x 0.93 face) into the wall cells (centre 0.921 -> 0.945). Camera or LiDAR bias unknown: needs a
+# tape-measured reference before setting these.
+/**:
+  ros__parameters:
+    detector:
+      depth_scale: 1.0
+      cam_joint1_offset_deg: 0.0
+      joint1_axis_xy: [-0.080, 0.0] # joint1 axis in base_footprint (URDF)

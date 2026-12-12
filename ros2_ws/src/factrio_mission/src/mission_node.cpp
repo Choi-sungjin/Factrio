@@ -12,6 +12,8 @@
 //   4. Whenever 0 trash remains (`HOLD` / all waypoints clear / 5 items done / retries exhausted),
 //      ALWAYS stows the arm to `home` and navigates back to `start_xyyaw` (`RETURN_HOME`).
 
+#include "factrio_mission/recovery_geometry.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -148,7 +150,7 @@ public:
     depart_open_clearance_m_ = declare_parameter<double>("depart_open_clearance_m", 0.38);
     depart_open_min_deg_ = declare_parameter<double>("depart_open_min_deg", 115.0);
     // depart turn needed but the turning circle is blocked: back out along the driven trail up to this far, then
-    // re-check the circle (Isaac run 24: legs sent unturned from such spots timed out after 60 s)
+    // re-check the circle (legs sent unturned from such spots timed out after 60 s)
     depart_free_m_ = declare_parameter<double>("depart_free_m", 0.20);
     // Nav2 leg cancelled when the base moved < nav_stall_xy_m and turned < nav_stall_yaw_rad for nav_stall_s
     // (run 24: 9 legs sat still until the 60 s timeout); <= 0: off
@@ -195,7 +197,7 @@ public:
     search_capture_timeout_s_ = declare_parameter<double>("search_capture_timeout_s", 5.0);
     // false = search only: scan all viewpoints, log the targets, fold the arm and stop (no pick, no drive home)
     pick_enabled_ = declare_parameter<bool>("pick_enabled", true);
-    // 2026-12-09: default false so stall recovery never calls ClearEntireCostmap and wipes dynamic LiDAR partitions
+    // default false so stall recovery never calls ClearEntireCostmap and wipes dynamic LiDAR partitions
     // currently hidden inside the rear 56 deg (144..200 deg) arm-tower blind zone.
     clear_costmaps_before_nav_ = declare_parameter<bool>("clear_costmaps_before_nav", false);
     clear_costmaps_always_ = declare_parameter<bool>("clear_costmaps_always", false);
@@ -213,7 +215,7 @@ public:
       throw std::invalid_argument("verify_postures must hold 4 joint values per posture");
     }
     pick_min_obs_ = declare_parameter<int>("pick_min_obs", 1);
-    // Scan while driving (2026-12-08): on every Nav2 leg with empty hands the arm folds high into drive_scan_q234
+    // Scan while driving: on every Nav2 leg with empty hands the arm folds high into drive_scan_q234
     // (URDF: every arm part stays >= 23 mm inside the Nav2 footprint for any joint1 and above the LiDAR; the wrist
     // camera sees floor 0.13-1.1 m out), joint1 sweeps +-drive_scan_j1_max and the search captures every
     // drive_scan_period_s (labels mv<n>). A target seen only by these captures is visited after drive_scan_min_obs.
@@ -227,13 +229,13 @@ public:
     // onto the target's 3D map position during depart turns, Nav2 driving, and final ApproachPoint glide.
     target_gaze_enabled_ = declare_parameter<bool>("target_gaze_enabled", true);
     target_gaze_j1_speed_ = std::clamp(declare_parameter<double>("target_gaze_j1_speed", 1.75), 0.4, 2.15);
-    // step-and-hold (2026-12-09, real arm shook while streaming a new goal every 75 ms from the jittery map pose):
+    // step-and-hold (real arm shook while streaming a new goal every 75 ms from the jittery map pose):
     // the arm holds still (servos keep their last goal) until the gaze target is more than hold_j1 / hold_pitch away,
     // then one smooth move to the gaze pose of that moment, and hold again. With turn_hold > 0 no new move starts
     // while the base turns faster than that. The camera FoV (69 x 42 deg) keeps the target in view.
     target_gaze_hold_j1_rad_ = std::max(0.0, declare_parameter<double>("target_gaze_hold_j1_rad", 0.12));
     target_gaze_hold_pitch_rad_ = std::max(0.0, declare_parameter<double>("target_gaze_hold_pitch_rad", 0.08));
-    // off by default: frozen during every turn the target left the image (real 20261209-092907)
+    // off by default: frozen during every turn the target left the image
     target_gaze_turn_hold_rad_s_ = declare_parameter<double>("target_gaze_turn_hold_rad_s", 0.0);   // <= 0: off
     target_gaze_xy_tau_s_ = std::max(0.0, declare_parameter<double>("target_gaze_xy_tau_s", 0.30));
     // URDF arm_positions.xacro real-tested PA34/tb3jje hardware range unlocks joint1 to [-pi, +pi] (j2 [-2.0985, +1.5064],
@@ -241,7 +243,7 @@ public:
     target_gaze_j1_max_rad_ = std::clamp(declare_parameter<double>("target_gaze_j1_max_rad", 3.05), 0.3, M_PI);
     // before a target leg: turn in place to face the target when it is > face_target_min_deg off (swept footprint
     // checked), so the gaze starts in front instead of swinging joint1 to the rear and back. <= 0: off
-    // off by default (real 20261209-092907): it added a turn before depart_align's turn toward the plan (side-reach
+    // off by default: it added a turn before depart_align's turn toward the plan (side-reach
     // goals end at another heading anyway); the gaze already points the camera at the next target from the start
     face_target_min_deg_ = declare_parameter<double>("face_target_min_deg", 0.0);
     // arm yaw axis in base_footprint and gpt_action's cuRobo RAG grasp rings around it (r from the joint1 axis, any
@@ -278,7 +280,7 @@ public:
     axis_approach_min_len_m_ = declare_parameter<double>("axis_approach_min_len_m", 0.085);   // shorter = round
     axis_approach_offsets_deg_ = declare_parameter<std::vector<double>>(
       "axis_approach_offsets_deg", {0.0, 15.0, -15.0});   // around each axis end
-    // 15 -> 1 (2026-12-08): the per-target budget bounds re-approaches too; one was enough in the Isaac runs
+    // 15 -> 1: the per-target budget bounds re-approaches too; one was enough in the Isaac runs
     pick_reposition_max_ = declare_parameter<int>("pick_reposition_max", 1);
     // ---- exploration after the fixed scans (factrio_mission/viewpoint_planner_node): while fewer open targets
     // than still needed are known, drive to the next viewpoint over unseen floor and scan the frames it returns.
@@ -291,8 +293,8 @@ public:
     blocked_retry_s_ = declare_parameter<double>("blocked_retry_s", 20.0);
     blocked_radius_m_ = declare_parameter<double>("blocked_radius_m", 0.20);   // viewpoints near it are skipped too
     blocked_max_waits_ = declare_parameter<int>("blocked_max_waits", 2);   // idle waits when only blocked work is left
-    // 2 -> 1 (2026-12-08): the second visit repeated every approach angle and escape of the first (Isaac
-    // 20261207-183018: target #0, 440 s, ~40 Nav2 goals, then skipped anyway)
+    // 2 -> 1: the second visit repeated every approach angle and escape of the first (one target took 440 s,
+    // ~40 Nav2 goals and was skipped anyway)
     target_block_max_ = declare_parameter<int>("target_block_max", 3);   // one Nav2 failure must not discard an item
     // failed viewpoints stay excluded within this radius for the rest of the explore() call (blocked_until alone
     // expired during the failed leg itself: x1..x6 all within 10 cm in the run above)
@@ -309,7 +311,7 @@ public:
     // above every goal after 1061 s failed (target, 6 viewpoints, home) from a few cm around the same spot.
     stuck_fail_max_ = declare_parameter<int>("stuck_fail_max", 3);
     stuck_radius_m_ = declare_parameter<double>("stuck_radius_m", 0.15);
-    // recovery ladder before STUCK (2026-12-08, "never stop half-way"): stuck_levels_max rungs per episode, each =
+    // recovery ladder before STUCK ("never stop half-way"): stuck_levels_max rungs per episode, each =
     // wait stuck_wait_s (dynamic obstacle leaves) + escape move / Nav2 Spin 90 deg; any arrived goal resets it
     stuck_levels_max_ = std::max(1, static_cast<int>(declare_parameter<int>("stuck_levels_max", 3)));
     // ---- retry pass: see start_retry_pass()
@@ -321,7 +323,7 @@ public:
     stuck_wait_s_ = declare_parameter<double>("stuck_wait_s", 8.0);
     // ---- duplicate suspects: an open candidate whose footprint overlaps a target just picked (centres closer than
     // max(dup_min_m, half the longer footprint), <= dup_max_m; the registry merge gate) may be the same item split in
-    // two (Isaac 20261207-183018: #0 43 mm from the picked PET #2, 440 s of failed legs). Never dropped unseen: it
+    // two (#0 43 mm from the picked PET #2, 440 s of failed legs). Never dropped unseen: it
     // goes last, with dup_nav_goals_max Nav2 goals / 1 approach angle, and the look re-check decides gone / there.
     dup_min_m_ = declare_parameter<double>("dup_min_m", 0.11);
     dup_max_m_ = declare_parameter<double>("dup_max_m", 0.16);
@@ -339,13 +341,13 @@ public:
     // base_footprint rectangle {x_min, x_max, y_min, y_max}, m: nav2_params.yaml footprint
     footprint_ = declare_parameter<std::vector<double>>("footprint_xxyy", {-0.200, 0.085, -0.155, 0.155});
     if (footprint_.size() != 4) {throw std::invalid_argument("footprint_xxyy must hold 4 values");}
-    // ---- limited reverse recovery (2026-12-04): Nav2 stays forward-only (vx_min 0, no BackUp). When a leg fails
+    // ---- limited reverse recovery: Nav2 stays forward-only (vx_min 0, no BackUp). When a leg fails
     // (rear corner caught while turning next to trash / a divider), back straight up at most nav_reverse_m, only
     // if the band swept behind the footprint (+ margin) is free on /map, holds no known trash disc and no current
     // /scan point; the band is re-checked on /scan every cycle while moving. Then the same goal is sent again.
     nav_reverse_recovery_ = declare_parameter<bool>("nav_reverse_recovery", true);
     nav_reverse_m_ = std::clamp(declare_parameter<double>("nav_reverse_m", 0.08), 0.0, 0.10);   // hard cap 10 cm
-    nav_reverse_speed_mps_ = std::clamp(declare_parameter<double>("nav_reverse_speed_mps", 0.08), 0.01, 0.10);   // 0.05 -> 0.08 (2026-12-11)
+    nav_reverse_speed_mps_ = std::clamp(declare_parameter<double>("nav_reverse_speed_mps", 0.08), 0.01, 0.10);   // 0.05 -> 0.08
     nav_reverse_margin_m_ = declare_parameter<double>("nav_reverse_margin_m", 0.03);
     nav_reverse_max_per_leg_ = declare_parameter<int>("nav_reverse_max_per_leg", 1);
     // back out along the approach line after each look / pick (0 = off); same rear checks as the recovery
@@ -373,17 +375,22 @@ public:
     rear_vlm_timeout_s_ = declare_parameter<double>("rear_vlm_timeout_s", 8.0);
     rear_vlm_stop_margin_m_ = std::clamp(declare_parameter<double>("rear_vlm_stop_margin_m", 0.03), 0.02, 0.20);
     // bin leg failed while holding: extra Nav2 tries, then set the item down here (back in the registry) and go
-    // on with the next one; after bin_fail_max_items such items the run returns home (Isaac run 22: one failed
-    // bin leg ended the run and the return home opened the gripper mid-floor)
+    // on with the next one; after bin_fail_max_items such items the run returns home (a single failed
+    // bin leg used to end the run and the return home opened the gripper mid-floor)
     bin_nav_retries_ = std::clamp(static_cast<int>(declare_parameter<int>("bin_nav_retries", 1)), 0, 3);
     // bin box 196 (deep) x 246 (along the wall) mm, centre 96.5 mm in front of the tag (inner back wall)
     bin_center_from_tag_m_ = declare_parameter<double>("bin_center_from_tag_m", 0.0965);
+    // place_backend vla: base_link this far from the bin centre before the SmolVLA place leg -- the synthetic
+    // bin_approach_and_place episodes dock at 0.228..0.242 m (learning/synth/generate_curobo_dataset.py). Placed
+    // from the Nav2 stop (0.35 m from the centre), the model lowered the item 0.23 m ahead =
+    // in front of the bin lip and 22 commands were blocked (joint2 step) -> TIMEOUT. 0 = no dock move
+    vla_bin_dock_m_ = declare_parameter<double>("vla_bin_dock_m", 0.235);
     bin_box_length_m_ = declare_parameter<double>("bin_box_length_m", 0.246);
     bin_box_depth_m_ = declare_parameter<double>("bin_box_depth_m", 0.196);
-    // placement check (2026-12-08): the item's 3D point from gpt_action's fresh wrist frame, in the map, must lie in the
+    // placement check: the item's 3D point from gpt_action's fresh wrist frame, in the map, must lie in the
     // desired bin's box (+ place_inside_margin_m for the few-cm tag pose error); error_mm = item -> bin centre. No 3D point = unverified even when the image check says "in the bin".
     place_inside_margin_m_ = declare_parameter<double>("place_inside_margin_m", 0.02);
-    // 2 -> 4 (2026-12-08): each failure now also forgets that bin's pose (read again next time)
+    // 2 -> 4: each failure now also forgets that bin's pose (read again next time)
     bin_reread_skip_near_m_ = declare_parameter<double>("bin_reread_skip_near_m", 0.60);
     trust_gripper_on_transparent_ = declare_parameter<bool>("trust_gripper_on_transparent", true);
     transparent_hold_min_m_ = declare_parameter<double>("transparent_hold_min_m", 0.0010);
@@ -401,11 +408,13 @@ public:
     grasp_check_wait_s_ = declare_parameter<double>("grasp_check_wait_s", 5.0);
     // gripper Present Current (real OpenCR, /joint_states effort, A) that a squeezed item keeps; below it a gripper
     // inside the holding band counts as empty. 0 = only logged (threshold not measured yet)
-    // real 2026-12-10 (tools/gripper_current_test.py): empty close <= 0.011 A; paper -3.6 mm, can 2.8 mm, PET 6.6 mm
+    // (measured with tools/gripper_current_test.py): empty close <= 0.011 A; paper -3.6 mm, can 2.8 mm, PET 6.6 mm
     // all 0.213-0.215 A (goal current 80 x
     // 2.69 mA saturates whenever an item stops the fingers short of the close target)
     grasp_current_min_a_ = declare_parameter<double>("grasp_current_min_a", 0.10);
     grasp_current_window_s_ = declare_parameter<double>("grasp_current_window_s", 0.3);
+    // with a grasp current: held = current >= grasp_current_min_a and the jaws this far short of gripper_close_m
+    grasp_current_close_margin_m_ = declare_parameter<double>("grasp_current_close_margin_m", 0.0005);
     // Isaac-only wrist depth grasp check (see depth_grasp_check): used when there is no gripper current and no
     // gpt_action image check
     depth_grasp_check_ = declare_parameter<bool>("depth_grasp_check", true);
@@ -423,12 +432,12 @@ public:
     // sim_wall_cap_factor x the wait + 5 s of wall time.
     sim_wall_cap_factor_ = std::max(1.0, declare_parameter<double>("sim_wall_cap_factor", 10.0));
     // /clock rate (ROS / wall time) measured at the start: below min_clock_rate the run is refused (0 = off). Isaac
-    // on battery ran at 0.12x (run_1796399664 discarded); the measured rate goes into the START event.
+    // on battery ran at 0.12x; the measured rate goes into the START event.
     min_clock_rate_ = declare_parameter<double>("min_clock_rate", 0.5);
     clock_wait_s_ = declare_parameter<double>("clock_wait_s", 30.0);   // re-measure that long before refusing
     nav_server_wait_s_ = declare_parameter<double>("nav_server_wait_s", 60.0);
     // OpenCR battery (/battery_broadcaster/values = [voltage, percentage]). Below ~11.6 V the arm servos can drop out
-    // under load (real run 20261208-223806). START is refused below battery_min_start_v (11.7 V); during a run the 4 s
+    // under load. START is refused below battery_min_start_v (11.7 V); during a run the 4 s
     // median under battery_stop_v (11.6 V) stops the run (0 = off).
     battery_min_start_v_ = declare_parameter<double>("battery_min_start_v", 11.7);
     battery_warn_v_ = declare_parameter<double>("battery_warn_v", 11.7);
@@ -447,7 +456,7 @@ public:
     gpt_pick_timeout_s_ = declare_parameter<double>("gpt_pick_timeout_s", 120.0);
     // send the gpt_action pick ({"hold": true}) when the first look re-check posture is reached, so GPT answers while
     // the depth re-check runs; {"go"} releases it once that posture found the target, otherwise it is cancelled
-    // (real run 20261209-115209: re-check 1.6 s + 2.2 s arm re-send + 0.6 s sensor start, then GPT 4.2 s, in series)
+    // (re-check 1.6 s + 2.2 s arm re-send + 0.6 s sensor start, then GPT 4.2 s, in series)
     gpt_prefetch_pick_ = declare_parameter<bool>("gpt_prefetch_pick", true);
     // return_to_start_safely ends facing the way it came in (see there); false = the start yaw as before
     home_free_yaw_ = declare_parameter<bool>("home_free_yaw", true);
@@ -456,24 +465,25 @@ public:
     // frame stamp) and averaged. Delivery drives to bin_nav_standoff_m in front of the tag (along its normal);
     // an unseen bin is looked for by turning in place, then at the search viewpoints and the start pose.
     // 0.45: the goal in front of the south slot stays clear of the divider at x ~0.97 m
-    bin_nav_standoff_m_ = declare_parameter<double>("bin_nav_standoff_m", 0.45);
+    // 0.45 -> 0.40: Nav2 stop 400 mm from the tag
+    bin_nav_standoff_m_ = declare_parameter<double>("bin_nav_standoff_m", 0.40);
     // where to read the tags first: the bins normally stand in the 3 east-wall slots (trash_search.yaml
     // exclude_circles, which tag in which slot drawn per run, a few cm off). South slot seen obliquely
     // (the divider blocks a square view), then the middle and north slot head-on.
     // one per bin slot, 0.45 m in front of the slot's tag facing it (= the delivery stop): from (1.15, 0.10, -31 deg)
-    // the south bin's own side wall hid its inner back-wall tag (Isaac runs 17/18: tag 30 never read there)
+    // the south bin's own side wall hid its inner back-wall tag (tag 30 never read there)
     // x 1.15: the 253 mm turning circle stays clear of the bin discs (bin_layer, front ~1.46 m) so the robot can
-    // turn there to face the tags; at 1.22-1.27 it arrived facing north and could not turn (Isaac run 23). The can
+    // turn there to face the tags; at 1.22-1.27 it arrived facing north and could not turn. The can
     // bin is read from north of its pocket (1.20, 0.10, -31 deg, tag 0.57 m): inside the pocket the rear sat on the
     // divider stub, and at (1.09-1.15, 0.0) the turning circle reached the stub, so forward-only plans looped 3 m
-    // (2026-12-07) no look pose for the south slot: from (1.20, 0.10, -31 deg) its bin's north side wall hides the
-    // tag's north edge (Isaac runs 23/26: tag 30 never read there, only head-on at the delivery stop). The south
+    // no look pose for the south slot: from (1.20, 0.10, -31 deg) its bin's north side wall hides the
+    // tag's north edge (tag 30 never read there, only head-on at the delivery stop). The south
     // bin is the slot left over by the other two (bin_slots_xyyaw) and confirmed by its tag at the delivery stop.
-    // + the south slot read from just north of its bay (GPT review 2026-12-07: 0.56 m, 20 deg off the tag normal)
+    // + the south slot read from just north of its bay (0.56 m, 20 deg off the tag normal)
     bin_look_flat_ = declare_parameter<std::vector<double>>("bin_look_xyyaw", {
       1.15, 0.32, 0.0, 1.15, 0.81, 0.0, 1.15, 0.02, -0.35});
     const auto look_slots = declare_parameter<std::vector<int64_t>>("bin_look_slots", {1, 2, 0});   // slot per look
-    // bin tags read with the wrist D435 (2026-12-07): 33 cm high, 30 deg down in the home pose, depth gives the range.
+    // bin tags read with the wrist D435: 33 cm high, 30 deg down in the home pose, depth gives the range.
     // The front Pi camera at 7 cm saw the inner tags past the bins' 16 cm side walls only head-on and blew out the
     // white bins. "pi" = the old front-camera reading.
     bin_tag_camera_ = declare_parameter<std::string>("bin_tag_camera", "wrist");
@@ -490,13 +500,17 @@ public:
     // not read from there: this far straight in front of the slot's tag (open floor, the base can turn)
     bin_survey_front_m_ = declare_parameter<double>("bin_survey_front_m", 0.80);
     bin_look_slots_.assign(look_slots.begin(), look_slots.end());
-    // a look leg Nav2 ended within this of the look pose still reads the tags there (Isaac run 26: stalled 61 mm
+    // a look leg Nav2 ended within this of the look pose still reads the tags there (stalled 61 mm
     // off bin_look_1 under the 50 mm precise checker); a wrong heading is fixed by one checked Spin first
     bin_look_accept_m_ = declare_parameter<double>("bin_look_accept_m", 0.09);
-    // tags read from > 0.65 m landed 15+ cm off (Isaac runs 10-23: 0.68-1.8 m) and skewed the averaged bin pose
+    // tags read from > 0.65 m landed 15+ cm off (0.68-1.8 m) and skewed the averaged bin pose
     bin_max_tag_range_m_ = declare_parameter<double>("bin_max_tag_range_m", 0.65);
     pi_cam_yaw_bias_rad_ = declare_parameter<double>("pi_cam_yaw_bias_deg", 0.0) * M_PI / 180.0;
     bin_tag_max_wall_res_m_ = declare_parameter<double>("bin_tag_max_wall_residual_m", 0.020);
+    // far reads only pick a slot (ray within bin_far_slot_dy_m 0.15 m of it), so the 20 mm close-read gate is too strict:
+    // at bin_far_look the Pi camera saw tag 31 in 14 of 18 frames (1.40 m, +20 deg -> slot 1,
+    // 23 mm off) but the LiDAR-to-map residual was 21-28 mm (north wall) -> every read dropped, all 3 bins unseen
+    bin_far_max_wall_res_m_ = declare_parameter<double>("bin_far_max_wall_residual_m", 0.05);
     bin_skip_radius_m_ = declare_parameter<double>("bin_skip_radius_m", 0.25);   // depth candidate = the bin itself
     bin_skip_margin_m_ = declare_parameter<double>("bin_skip_margin_m", 0.055);   // around a read bin's box (bin_at)
     // the 3 slots' tag poses (map x, y, inward yaw), same order as bin_look_xyyaw (= exclude_circles centres moved
@@ -505,16 +519,16 @@ public:
     bin_slots_flat_ = declare_parameter<std::vector<double>>("bin_slots_xyyaw", {
       1.675, -0.174, 0.0, 1.692, 0.312, 0.0, 1.709, 0.799, 0.0});
     bin_slots_nominal_flat_ = bin_slots_flat_;
-    // which slot a read tag stands in: the bins move a few cm per run (real run_1796611327: tag 30 115 mm off its
+    // which slot a read tag stands in: the bins move a few cm per run (tag 30 115 mm off its
     // slot); below half the 0.487 m slot spacing
     bin_slot_match_m_ = declare_parameter<double>("bin_slot_match_m", 0.18);
     // far tag reads (> bin_max_tag_range_m) only say which slot a tag stands in: the ray from the robot through the
-    // tag hits the slot's tag plane within bin_far_slot_dy_m (Isaac probe 2026-12-07: PnP 13-17 cm off at 1.0-1.9 m,
+    // tag hits the slot's tag plane within bin_far_slot_dy_m (PnP 13-17 cm off at 1.0-1.9 m,
     // ray y within 4.7 cm). From bin_far_look_xyyaw (0.30, 0.10, +4 deg) tags 30 and 31 were read together, 32
     // (north, seen obliquely) from nowhere west -> it is the slot left over. Placing still needs the tag read near.
     // ---- bin pocket: a slot whose bay is open on one side only (the south slot: divider to the west, wall to the
-    // south). Nav2 refuses to turn in it (costmap discretisation + padding eat the margin), the robot fits (real test
-    // 2026-12-07: divider face -> bin lip 52.5 cm, three 90 deg turns, centre drift < 0.3 mm; the footprint sweeps
+    // south). Nav2 refuses to turn in it (costmap discretisation + padding eat the margin), the robot fits (measured:
+    // divider face -> bin lip 52.5 cm, three 90 deg turns, centre drift < 0.3 mm; the footprint sweeps
     // 0.253 m behind + 0.177 m ahead = 0.43 m). The mission drives in itself: Nav2 to an entry pose outside the bay
     // facing in, gap measured by LiDAR, straight in to the turn point + turn to the tag (approach_point), place, back
     // to the turn point, turn out.
@@ -530,16 +544,26 @@ public:
     // Nav2 goal this far (+ up to 25 cm more) before the pocket entry on its axis; the rest straight with the
     // approach controller. <= 0: Nav2 to the entry itself (old way)
     pocket_stage_m_ = declare_parameter<double>("bin_pocket_stage_m", 0.20);
+    pocket_candidate_planning_ = declare_parameter<bool>("bin_pocket_candidate_planning", false);
+    // south bay (slot 0) fixed stops instead of the tag-derived diagonal mouth dock: Nav2 to the stage facing south on
+    // open floor, straight south down the bay to the dock beside the bin (no turn), arm joint1 ~ +90 deg to the bin the
+    // LiDAR U-box measures there. The tag-derived dock moved ~10 cm between runs with the same bin
+    // and left r_j1 345..394 mm. Map walls + 246 x 196 bin, bin +-3 cm: 35 mm clear at x 1.28;
+    // x 1.26 (2 cm west, more room to the bin front, r_j1 ~0.34 m to the observed bin centre)
+    pocket_fixed_ = declare_parameter<bool>("bin_pocket_fixed_dock", true);
+    pocket_fixed_stage_ = declare_parameter<std::vector<double>>("bin_pocket_fixed_stage_xyyaw", {1.26, 0.05, -90.0});
+    pocket_fixed_dock_ = declare_parameter<std::vector<double>>("bin_pocket_fixed_dock_xyyaw", {1.26, -0.27, -90.0});
+    pocket_fixed_clear_m_ = declare_parameter<double>("bin_pocket_fixed_clear_m", 0.018);
     // legs shorter than this go straight with the approach controller instead of Nav2 (<= 0: always Nav2)
-    short_leg_direct_m_ = declare_parameter<double>("short_leg_direct_m", 0.50);  // 0.25 -> 0.50 (2026-12-09): real 20261209-200819 0.27 m leg + 60 deg turn took MPPI 52 s
+    short_leg_direct_m_ = declare_parameter<double>("short_leg_direct_m", 0.25);  // near-object precision only; general legs use Nav2 curves
     // after the search: ask target_pose_gpt for every candidate's posture / long axis, wait at most this long
-    // (<= 0: do not ask; the stops are planned from the depth footprint). Off by default (2026-12-09): the search-time
-    // GPT axis picked side-reach stops the robot then stalled on (Isaac 20261209-174634: target_0 side yaw +36 deg,
+    // (<= 0: do not ask; the stops are planned from the depth footprint). Off by default: the search-time
+    // GPT axis picked side-reach stops the robot then stalled on (target_0 side yaw +36 deg,
     // Nav2 stalled twice next to the start) and the look re-measured anyway; the look's gpt_action measurement stays.
     target_pose_wait_s_ = declare_parameter<double>("target_pose_wait_s", 0.0);
     // side reach (joint1 +-90 / +-66 deg beside the item) costs this much more than nose-on [m-equivalent]: nose-on
     // stops in the open 22 cm in front of the item; side reach stops 27 cm beside it, often between the item and a
-    // wall (Isaac 20261209-152859: standing paper pack, side reach timed out, nose-on picked it)
+    // wall (standing paper pack, side reach timed out, nose-on picked it)
     side_reach_penalty_m_ = declare_parameter<double>("side_reach_penalty_m", 1.0);
     // stop rank: + stop_room_weight * (stop_room_max_m - free room around the body at the Nav2 stop)
     // 0.25 (was 0.20): at 0.20 the NW-corner stops 90 / 96 / 105 deg all hit the cap and tied; the turn terms took 96 deg
@@ -548,11 +572,14 @@ public:
     stop_room_weight_ = declare_parameter<double>("stop_room_weight", 4.0);
     bin_route_radius_m_ = declare_parameter<double>("bin_route_radius_m", 0.30);   // only trash right in the bin docking apron
     bin_direct_max_m_ = declare_parameter<double>("bin_direct_max_m", 1.0);   // approach controller straight to a bin stop
-    // bin-route trash goes first only when its plan is at most this much longer than the shortest one (real
-    // run_1796738109: 0.60 m / 0.45 m skipped #0 542 mm ahead for #1 1022 mm away, leaving #0 in the central corridor)
+    // bin-route trash goes first only when its plan is at most this much longer than the shortest one
+    // (0.60 m / 0.45 m skipped #0 542 mm ahead for #1 1022 mm away, leaving #0 in the central corridor)
     bin_route_detour_max_m_ = declare_parameter<double>("bin_route_detour_max_m", 0.12);
     // empty-handed survey of unread bins right after the search (false: the bin is read when an item goes there)
-    bin_survey_at_start_ = declare_parameter<bool>("bin_survey_at_start", true);
+    bin_survey_at_start_ = declare_parameter<bool>("bin_survey_at_start", false);
+    // empty-handed lookup before a pick: false = only the bin_look_xyyaw poses (an unread bin is then read with the
+    // Pi camera at the slot/delivery stops while carrying); true = also drive up to every unread slot's stop first
+    prepick_bin_slot_stops_ = declare_parameter<bool>("prepick_bin_slot_stops", false);
     // carrying and the way to the bin is shut by other trash: set the item aside, clear the blocker first
     bin_block_line_m_ = declare_parameter<double>("bin_block_line_m", 0.45);
     bin_block_swap_max_ = std::clamp(static_cast<int>(declare_parameter<int>("bin_block_swap_max", 2)), 0, 10);
@@ -563,6 +590,20 @@ public:
     side_align_min_rad_ = declare_parameter<double>("bin_side_align_min_deg", 8.0) * M_PI / 180.0;
     // side-arm mouth dock: LiDAR body clearance wanted there, and how far back along the dock yaw it may retreat
     side_dock_clear_m_ = declare_parameter<double>("bin_side_dock_clear_m", 0.025);
+    // joint1 -> drop distance the shallow pocket mouth dock is placed at. Not below 0.312: at 0.292 the dock footprint
+    // touches the bin's own 246 x 196 box from the same tag pose (0 mm, 12 mm at 0.312) and the costmap refused the
+    // final segment. The 337..365 mm reach seen at the dock comes from the tag pose error.
+    pocket_mouth_rj1_m_ = declare_parameter<double>("pocket_mouth_rj1_m", 0.312);
+    // pocket side-arm drop: target beyond 0.338 m by up to this much is released at 0.338 m on the same bearing
+    pocket_reach_tol_m_ = declare_parameter<double>("pocket_reach_tol_m", 0.025);
+    // re-docks (exit, re-enter on the refreshed LiDAR bin pose) when the measured drop target is out of reach
+    pocket_redock_max_ = static_cast<int>(declare_parameter<int>("pocket_redock_max", 2));
+    // Pi-camera tag reads wait up to this long for /pi_cam/bin_tag_pose to have a publisher before reading
+    pi_tag_connect_s_ = declare_parameter<double>("pi_tag_connect_s", 12.0);
+    // depth re-check "bare floor" is not trusted for VLM-confirmed items flatter than this (pick model decides)
+    verify_flat_max_h_m_ = declare_parameter<double>("verify_flat_max_h_m", 0.035);
+    // every mission in-place turn: refused when >= 2 LiDAR points lie in the footprint swept with this pad
+    turn_scan_pad_m_ = declare_parameter<double>("turn_scan_pad_m", 0.01);
     side_dock_retreat_max_m_ = declare_parameter<double>("bin_side_dock_retreat_max_m", 0.05);
     side_dock_away_max_m_ = declare_parameter<double>("bin_side_dock_away_max_m", 0.04);
     side_dock_min_clear_m_ = declare_parameter<double>("bin_side_dock_min_clear_m", 0.010);
@@ -584,10 +625,10 @@ public:
     corridor_wp_handoff_m_ = std::clamp(declare_parameter<double>("corridor_wp_handoff_m", 0.16), 0.08, 0.45);
     corridor_hubs_xy_ = declare_parameter<std::vector<double>>(
       "corridor_hubs_xy", {-0.08, 0.30, 0.55, 0.28, 1.05, 0.30, 0.98, 0.78});
-    // other slots: Nav2 straight to the stop; when it stalls within bin_finish_m (real run_1796620726: 9 bin legs, 0
+    // other slots: Nav2 straight to the stop; when it stalls within bin_finish_m (9 bin legs, 0
     // arrived, several stopped 4-22 cm short: trajectory validator resets, Controller patience exceeded) the robot's
     // approach controller finishes straight in + turns to the tag. bin_stage_m > 0: Nav2 only to that distance first
-    // (loopback sim 2026-12-07: 0.75 / 0.60 m stages reached 1/12 / 5/12, worse than the direct leg -> off)
+    // (0.75 / 0.60 m stages reached 1/12 / 5/12, worse than the direct leg -> off)
     bin_stage_m_ = declare_parameter<double>("bin_stage_m", 0.0);
     bin_finish_m_ = declare_parameter<double>("bin_finish_m", 0.35);
     bin_far_max_range_m_ = declare_parameter<double>("bin_far_max_range_m", 2.0);
@@ -595,7 +636,7 @@ public:
     bin_far_slot_dy_m_ = declare_parameter<double>("bin_far_slot_dy_m", 0.15);
     bin_far_min_frames_ = declare_parameter<int>("bin_far_min_frames", 3);
     // straight 0.40 m ahead of the start mark: the old (0.30, 0.10) leg was a short sideways S-curve MPPI could not
-    // finish on the real robot (run_1796611327); the middle slot's tag is read only from x >= 0.30 (Isaac tag probe)
+    // finish on the real robot; the middle slot's tag is read only from x >= 0.30
     bin_far_look_ = declare_parameter<std::vector<double>>("bin_far_look_xyyaw", {0.40, -0.04, 0.07});
     bin_far_look_skip_m_ = declare_parameter<double>("bin_far_look_skip_m", 0.12);
     bin_far_look_near_m_ = declare_parameter<double>("bin_far_look_near_m", 0.30);
@@ -603,7 +644,7 @@ public:
     // bins not seen at the start (no near or far read) are read on the way: during a Nav2 leg the free camera (wrist D435
     // empty-handed, front Pi camera while carrying) is on only while an unclaimed slot's tag is within
     // transit_tag_range_m, inside +-transit_tag_fov_deg of the heading and seen from within transit_tag_view_deg of
-    // its normal (off elsewhere: camera frames over Wi-Fi starved /odom and /scan, real run_1796620726)
+    // its normal (off elsewhere: camera frames over Wi-Fi starved /odom and /scan)
     transit_tag_read_ = declare_parameter<bool>("transit_tag_read", false);
     transit_tag_range_m_ = declare_parameter<double>("transit_tag_range_m", 1.0);
     transit_tag_fov_rad_ = declare_parameter<double>("transit_tag_fov_deg", 35.0) * M_PI / 180.0;
@@ -636,7 +677,7 @@ public:
     nav_client_ = rclcpp_action::create_client<NavigateToPose>(this, "/navigate_to_pose");
     spin_client_ = rclcpp_action::create_client<Spin>(this, "/spin");
     // bin look / staging goals use a precise goal checker (BT GoalCheckerSelector): with the general 0.12 m one a
-    // robot that drifted 8 cm toward the bins while turning still "arrived" (Isaac probe 2026-12-06)
+    // robot that drifted 8 cm toward the bins while turning still "arrived"
     goal_checker_pub_ = create_publisher<std_msgs::msg::String>(
       "/goal_checker_selector", rclcpp::QoS(1).transient_local().reliable());
     approach_client_ = rclcpp_action::create_client<ApproachPoint>(this, "/approach_point");
@@ -655,8 +696,11 @@ public:
         std::lock_guard<std::mutex> lock(targets_mutex_);
         latest_targets_ = msg;
       });
+    // /scan_cm (scan_range_filter_node, up with Nav2): /scan without returns < 0.12 m and inside the body box. The
+    // raw /scan hits the robot's own body 55 mm behind the LiDAR in 88% of frames, which
+    // zeroed every footprint clearance check (pocket reach trim refused on all 4 docks)
     scan_sub_ = create_subscription<sensor_msgs::msg::LaserScan>(
-      declare_parameter<std::string>("scan_topic", "/scan"), rclcpp::SensorDataQoS(),
+      declare_parameter<std::string>("scan_topic", "/scan_cm"), rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::LaserScan::ConstSharedPtr msg) {
         std::lock_guard<std::mutex> lock(scan_mutex_);
         scan_ = msg;
@@ -684,6 +728,7 @@ public:
       [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
         std::lock_guard<std::mutex> lock(map_mutex_);
         costmap_ = msg;
+        ++costmap_rx_;
       });
     map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       "/map", rclcpp::QoS(1).transient_local().reliable(),
@@ -881,7 +926,7 @@ public:
     hold_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {publish_hold();});
     trail_timer_ = create_wall_timer(100ms, [this]() {record_trail(); check_carry();});
     // registered bins -> costmaps (bin_layer, a second TrashMarkLayer): the LiDAR sees only their 16 cm side
-    // walls, not the 25 mm front lip, so plans ran between the side walls into the bin row (Isaac run 23)
+    // walls, not the 25 mm front lip, so plans ran between the side walls into the bin row
     bin_marks_pub_ = create_publisher<factrio_interfaces::msg::TrashTargets>(
       "/mission/bin_marks", rclcpp::QoS(1).transient_local().reliable());
     bin_marks_timer_ = create_wall_timer(1s, [this]() {publish_bin_marks();});
@@ -1033,38 +1078,12 @@ private:
     ev.error_mm = error_mm;
     event_pub_->publish(ev);
 
-    // Keep the complete original detail in /mission/events for review; terminal output is a short Korean summary.
+    // mission.log keeps the raw "[Run id | mode] STATE: detail" line (tools/run_recalc.py, sim/launch/scenario_suite.sh
+    // parse it); the per-item Korean brief and summary.md come from tools/mission_digest.py over this log.
     const char * col = event_colour(state, detail);
-    std::string state_ko = "진행";
-    std::string summary = "미션 단계 진행 중";
-    if (state == "START") {state_ko = "시작"; summary = "전체 미션을 시작합니다";}
-    else if (state == "SUCCESS") {state_ko = "완료"; summary = "미션 목표를 모두 처리했습니다";}
-    else if (state == "FAIL") {state_ko = "실패"; summary = "작업 실패 | 상세 원인은 이벤트 기록에 있습니다";}
-    else if (state == "HOLD_STOP") {state_ko = "대기"; summary = "안전 대기 또는 중단 | 상세 원인은 이벤트 기록에 있습니다";}
-    else if (state == "WARN") {state_ko = "주의"; summary = "확인이 필요한 상황 | 상세 원인은 이벤트 기록에 있습니다";}
-    else if (state == "NAV") {
-      state_ko = "이동";
-      summary = detail.find("failed") != std::string::npos || detail.find("unreachable") != std::string::npos ?
-        "목표 위치에 도달하지 못했습니다" : "목표 위치로 이동하거나 접근 중입니다";
-    } else if (state == "SEARCH") {
-      state_ko = "탐색";
-      summary = detail.find("not found") != std::string::npos ? "이번 탐색에서 대상을 찾지 못했습니다" :
-        detail.find("found") != std::string::npos ? "탐색 중 대상을 확인했습니다" : "대상 위치를 탐색 중입니다";
-    } else if (state == "LOC3D") {state_ko = "위치 확인"; summary = "태그와 물품 위치를 확인했습니다";}
-    else if (state == "PICK") {
-      state_ko = "조작";
-      summary = detail.find("placed") != std::string::npos ? "수거함 배치를 진행했습니다" :
-        detail.find("picked") != std::string::npos ? "물품 집기를 진행했습니다" : "집기 또는 배치 작업을 진행했습니다";
-    } else if (state == "VERIFY") {state_ko = "결과 확인"; summary = "새 관측으로 작업 결과를 확인했습니다";}
-    else if (state == "VLA_ACT") {state_ko = "모델 명령"; summary = "모델 명령을 전달하고 결과를 확인했습니다";}
-    for (const auto & item : std::array<std::pair<const char *, const char *>, 3>{
-      std::pair{"can", "캔"}, std::pair{"pet", "페트병"}, std::pair{"paper", "종이팩"}})
-    {
-      if (detail.find(item.first) != std::string::npos) {summary += " | 물품=" + std::string(item.second); break;}
-    }
     RCLCPP_INFO(
-      get_logger(), "[미션] 회차=%s | [%s] %s%s%s",
-      current_run_id_.c_str(), state_ko.c_str(), col, summary.c_str(), *col ? "\033[0m" : "");
+      get_logger(), "[Run %s | %s] %s%s: %s%s", current_run_id_.c_str(), run_mode_.c_str(), col, state.c_str(),
+      detail.c_str(), *col ? "\033[0m" : "");
   }
 
   static const char * event_colour(const std::string & state, const std::string & detail)
@@ -1114,12 +1133,12 @@ private:
     }
     // Wait for any in-flight JTC spline to settle first: sending a new rest-to-rest quintic spline while the arm is
     // mid-swing (e.g. -378 deg/s near the goal) forces the polynomial to overshoot by 85 deg at >600 deg/s
-    // (real bag real_1207_1417 t=1796620770: back-to-back stow_arm_home whipped joint1 -720 deg/s, joint4 -624 deg/s).
+    // (back-to-back stow_arm_home whipped joint1 -720 deg/s, joint4 -624 deg/s).
     wait_arm_still(1.8, 0.12, 0.004);
     const double arm_diff = max_abs_diff(arm_q(), q);
     // "already there" uses move_arm_wait's reach tolerance: on the real arm gravity sag keeps the measured joints
     // 0.025-0.045 rad off the command, so a 0.025 test re-sent the same pose as a 1.8 s trajectory before every
-    // pick (real run 20261209-115209: 2.2 s between the look re-check and the gpt_action request)
+    // pick (2.2 s between the look re-check and the gpt_action request)
     const double at_tol = get_parameter("use_sim_time").as_bool() ? 0.025 : 0.045;
     bool grip_already = false;
     {
@@ -1204,7 +1223,7 @@ private:
   // VLA start postures from the v6 synth data (learning/synth/generate_curobo_dataset.py place start poses): bin place
   // starts tucked over the chassis (j2 -1.96..-1.68, j3 1.26..1.48, j4 0.42..0.68, middle here), floor set-down from
   // the post-lift look-carry template. From kCarryPose the model jumped joint2 by 0.6-1.9 rad per step and the
-  // adapter refused every step (Isaac 20261209-175132).
+  // adapter refused every step.
   static constexpr std::array<double, 4> kVlaBinPlaceStart{0.0, -1.82, 1.37, 0.55};
   static constexpr std::array<double, 4> kVlaFloorPlaceStart{0.0, -0.76, 0.60, 0.72};
 
@@ -1332,7 +1351,10 @@ private:
         std::chrono::steady_clock::now() - gripper_rx_steady_).count();
       s.fresh = (s.age_s <= 1.2);
       if (s.has_current && grasp_current_min_a_ > 0.0) {
-        s.effective_threshold_m = gripper_close_m_ + 0.0015;
+        // the current tells empty from held (empty close: <= 0.011 A at -6.9..-8.6 mm); the position only has to
+        // stop short of the close target. +1.5 mm dropped a flattened item held at -7.3 mm / 0.213 A (judged
+        // empty, the retry opened the jaws)
+        s.effective_threshold_m = gripper_close_m_ + grasp_current_close_margin_m_;
         s.in_holding_band = s.fresh && !s.current_low && s.pos_m > s.effective_threshold_m && s.pos_m < upper_m;
       } else {
         s.effective_threshold_m = holding_threshold_m_;
@@ -2385,7 +2407,7 @@ private:
   // Max of global median & worst directional wall-sector median distance (m) from live `/scan` arena-wall points
   // (excluding the dynamic East bin apron) to static `/map`. Returns -1.0 when `/scan` or `/map` is unavailable so
   // missing wall evidence never masquerades as 0 mm perfect alignment; sector medians catch single-axis carpet slip
-  // (e.g. 57 mm South-wall error in run 20261211-092530 t=8856 even when East/West rays are 11 mm aligned).
+  // (e.g. 57 mm South-wall error even when East/West rays are 11 mm aligned).
   double scan_map_wall_residual_m()
   {
     if (dry_run_) {return 0.0;}
@@ -2535,7 +2557,7 @@ private:
     const double ryaw = yaw_of(t.transform.rotation), c = std::cos(ryaw), s = std::sin(ryaw);
     if (far) {
       // Reject far-read ray accumulation when wall alignment is unavailable or misaligned
-      if (!wall_aligned) {return;}
+      if (wall_res < 0.0 || wall_res > bin_far_max_wall_res_m_) {return;}
       std::vector<double> slots_snap;
       {
         std::lock_guard<std::mutex> slk(slot_mutex_);
@@ -2785,7 +2807,7 @@ private:
     cv::Mat bgr = cv::imdecode(buf, cv::IMREAD_COLOR);
     if (bgr.empty() || f.camera_info.k[0] < 1.0) {return 0;}
     // no base -> camera TF packed in the frame (relay lookup failed): the identity in its place put the arm's camera at
-    // the base origin looking up, and that read set bin 31 91 mm off its slot (real 2026-12-08 v1_00: gripper hit the bin)
+    // the base origin looking up, and that read set bin 31 91 mm off its slot (v1_00: gripper hit the bin)
     if (f.base_to_camera.child_frame_id.empty()) {return 0;}
     cv::Mat depth;
     if (!f.depth.data.empty()) {
@@ -2860,24 +2882,21 @@ private:
   void read_bin_tags(double s, double pan = std::nan(""))
   {
     stop_base();
-    // holding an item: never the wrist D435 (the item fills its view: Isaac S05 2026-12-08, 3 reads x 0 sightings
+    // holding an item: never the wrist D435 (the item fills its view: 3 reads x 0 sightings
     // while carrying the PET) -> the front Pi camera with the arm tucked high, like the transit reads
     // carrying_ (picked .. place / set-down), not is_physically_holding(): an open gripper also reads as "holding"
     if (carrying_) {
       move_arm_and_gripper(kCarryPose, gripper_close_m_, 1.5);
-      const int m0 = pi_tag_msgs_.load();
-      set_pi_tags(true);
-      sleep_abortable(s);
-      set_pi_tags(false);
-      emit_event("LOC3D", "holding an item: Pi-camera tag read " + std::to_string(s).substr(0, 3) + " s (no wrist), " +
-        std::to_string(pi_tag_msgs_.load() - m0) + " tag messages | bins: " + bins_text());
+      pi_tag_read(s, "holding an item (no wrist)");
       return;
     }
     if (bin_tag_camera_ != "wrist") {
-      set_pi_tags(true);
-      sleep_abortable(s);
-      set_pi_tags(false);
-      return;
+      // Pi first; nothing new registered (tag too small / blurred at the low front camera)
+      // -> the wrist D435 reads it here as in the wrist mode (empty-handed only, see carrying_ above)
+      const std::string before = bins_text();
+      pi_tag_read(s, "bin tag read");
+      if (abort_ || bins_text() != before) {return;}
+      emit_event("LOC3D", "bin tag read: Pi camera registered nothing -> wrist D435 read");
     }
     if (bin_view_q_.size() == 4) {
       const double j1 = std::isnan(pan) ? bin_view_q_[0] : std::clamp(pan, -1.75, 1.75);
@@ -3084,7 +3103,7 @@ private:
 
   // depth search candidate on a known bin (the bin is 16 cm tall: inside the trash height band)
   // a depth candidate that is the bin itself: inside a bin whose tag was read up close (its 246 x 196 mm box +
-  // bin_skip_margin_m, so trash just in front of it stays a candidate, scenario S18), else within bin_skip_radius_m of
+  // bin_skip_margin_m, so trash just in front of it stays a candidate), else within bin_skip_radius_m of
   // a far-read / inferred bin (pose too rough for a box)
   int bin_at(double x, double y)
   {
@@ -3196,14 +3215,32 @@ private:
     emit_event("LOC3D", "bin survey: " + bins_text());
   }
 
-  std::optional<BinPose> find_bin(int tid)
+  // slot_stops: also drive to each unread slot's delivery stop (bin_nav_standoff_m in front of it) to read the tag
+  // head-on; looks: the bin_look_xyyaw poses first (false when they were already tried in this lookup)
+  std::optional<BinPose> find_bin(int tid, bool slot_stops = true, bool looks_first = true)
   {
-    if (auto b = usable_bin(tid)) {return b;}
-    if (bin_survey_complete_) {
+    const auto cached = usable_bin(tid);
+    const auto action = factrio_mission::bin_lookup_action(cached.has_value(), carrying_, !prepick_bin_slot_stops_);
+    if (action == factrio_mission::BinLookupAction::USE_CACHED) {return cached;}
+    if (action == factrio_mission::BinLookupAction::SEARCH_CARRIED) {
+      // the empty-handed pre-pick lookup read only from the look poses: read the rest with the front Pi camera from
+      // the slot stops, which are the delivery stops anyway (no extra trip in front of the bins with empty hands)
       emit_event("LOC3D", "bin tag " + std::to_string(tid) +
-        " has no pose from the one-time survey; refusing a second tag search | bins: " + bins_text());
+        " unread while carrying -> Pi-camera read at the slot stops (delivery stops) | bins: " + bins_text());
+      looks_first = false;
+      slot_stops = true;
+    }
+    if (action == factrio_mission::BinLookupAction::HOLD_CARRIED) {
+      // A missing destination is a failed precondition, not permission to place on the floor.
+      stop_base();
+      abort_ = true;
+      publish_hold();
+      emit_event("HOLD_STOP", "bin tag " + std::to_string(tid) +
+        " has no usable pose while carrying -> holding item; no floor release | bins: " + bins_text());
       return std::nullopt;
     }
+    emit_event("LOC3D", "bin tag " + std::to_string(tid) +
+      " has no usable pose -> search while empty-handed (a previous/deferred survey does not block lookup)");
     struct PiOff {MissionNode * n; ~PiOff() {n->set_pi_tags(false);}} pi_off{this};
     // relay start on the first subscriber: discovery + sensor + first frames at 3 Hz
     auto read_tags = [this](double s) {read_bin_tags(s);};
@@ -3219,7 +3256,7 @@ private:
     std::sort(order.begin(), order.end(), [&looks, rx, ry](int a, int b) {
         return std::hypot(looks[a][0] - rx, looks[a][1] - ry) < std::hypot(looks[b][0] - rx, looks[b][1] - ry);
       });
-    for (size_t j = 0; j < order.size() && !abort_; ++j) {
+    for (size_t j = 0; looks_first && j < order.size() && !abort_; ++j) {
       const int k = static_cast<size_t>(order[j]) < bin_look_slots_.size() ?
         static_cast<int>(bin_look_slots_[order[j]]) : order[j];
       const auto & look = looks[order[j]];
@@ -3238,9 +3275,16 @@ private:
         return b;
       }
     }
+    if (!slot_stops) {
+      // the look poses missed tags 30/32 and the robot drove 5 mm up to the paper bin and
+      // backed out 48 cm (111 s before the first pick) only to infer the can bin by elimination
+      emit_event("LOC3D", "bin tag " + std::to_string(tid) + " not read from the look poses; slot stops skipped "
+        "(prepick_bin_slot_stops false) | bins: " + bins_text());
+      return std::nullopt;
+    }
     // the look poses did not show it: read head-on from the delivery stop (bin_nav_standoff_m in front of the slot's
     // tag, facing it) of each slot no read tag claims, nearest first, before driving away to turn-in-place sites. Seen
-    // obliquely a bin's side wall hides its inner tag (real run_1796611327: the PET bin was never read from the look
+    // obliquely a bin's side wall hides its inner tag (the PET bin was never read from the look
     // pose; the south slot has no look pose at all). The slot positions only locate the bays: the bins move a few
     // cm between runs, the delivery itself uses the tag read here.
     map_pose(rx, ry, ryaw);
@@ -3261,6 +3305,12 @@ private:
       });
     for (int k : stop_order) {
       if (abort_) {break;}
+      // two other bins read on the way: this one is the slot left over, no need to enter its bay just to look
+      if (auto b = usable_bin(tid)) {
+        emit_event("LOC3D", "bin tag " + std::to_string(tid) + (b->n > 0 ? " found" : " = the slot left over") +
+          " | bins: " + bins_text());
+        return b;
+      }
       bool taken = false;
       for (int other : {tag_can_, tag_pet_, tag_paper_}) {
         taken = taken || (other != tid && slot_known(other) == k);
@@ -3591,6 +3641,35 @@ private:
         latest_frame_ = msg;
         latest_frame_seq_++;
       });
+  }
+
+  // Pi-camera tag read for s seconds that first waits (<= pi_tag_connect_s) until /pi_cam/bin_tag_pose has a matched
+  // publisher: the relay streams only once our subscription reaches it, and right after a robot bringup that took
+  // longer than the whole 3 s read (no tag read, the lookup drove to bin_look_0 by the divider
+  // and hit it). Returns the tag messages received.
+  int pi_tag_read(double s, const std::string & where)
+  {
+    set_pi_tags(true);
+    const auto t_conn = ros_timer();
+    size_t pubs = 0;
+    while (!abort_ && !t_conn.expired(pi_tag_connect_s_)) {
+      {
+        std::lock_guard<std::mutex> lock(pi_sub_mutex_);
+        pubs = pi_tag_sub_ ? pi_tag_sub_->get_publisher_count() : 0;
+      }
+      if (pubs > 0) {break;}
+      std::this_thread::sleep_for(100ms);
+    }
+    const double waited = t_conn.elapsed();
+    const int m0 = pi_tag_msgs_.load();
+    if (pubs > 0) {sleep_abortable(s);}
+    set_pi_tags(false);
+    const int msgs = pi_tag_msgs_.load() - m0;
+    char buf[200];
+    std::snprintf(buf, sizeof(buf), "%s: Pi-camera tag read %s (waited %.1f s for the publisher), %.1f s, %d tag messages",
+      where.c_str(), pubs > 0 ? "connected" : "NOT connected", waited, pubs > 0 ? s : 0.0, msgs);
+    emit_event("LOC3D", std::string(buf) + " | bins: " + bins_text());
+    return msgs;
   }
 
   void set_pi_tags(bool on)
@@ -3985,8 +4064,8 @@ private:
   // true when the footprint rectangle at (x, y, yaw), grown by goal_wall_margin_m, covers a lethal cell of the
   // global costmap (walls + LiDAR obstacles + trash discs; /map walls when no costmap has arrived). Nav2's
   // ValidatePath checks the full footprint at every path pose (max_cost 254): a goal whose side touches a lethal
-  // cell makes every plan invalid at its last pose -> replanned every second, MPPI soft resets (Isaac
-  // run_1796388466: V2 moved next to a LiDAR obstacle that /map does not have).
+  // cell makes every plan invalid at its last pose -> replanned every second, MPPI soft resets
+  // (V2 moved next to a LiDAR obstacle that /map does not have).
   bool footprint_wall_hit(double x, double y, double yaw)
   {
     std::lock_guard<std::mutex> lock(map_mutex_);
@@ -4040,7 +4119,7 @@ private:
 
   // true when the in-place rotation circle (circumscribed radius + goal_wall_margin_m) at (x, y) covers a lethal
   // global-costmap cell (wall / LiDAR obstacle). A forward-only robot that stops where it cannot turn has no way
-  // out (Isaac run_1796390720: target_1 approach point next to a LiDAR obstacle -> "no valid path" from there).
+  // out (target_1 approach point next to a LiDAR obstacle -> "no valid path" from there).
   // distance from (x, y) to the nearest lethal global-costmap cell (walls, LiDAR obstacles, trash), capped at
   // `limit`; `limit` without a costmap
   double lethal_clearance(double x, double y, double limit)
@@ -4099,7 +4178,7 @@ private:
 
   // the footprint itself swept from yaw0 through yaw0 + dyaw (every 3 deg) stays off lethal cells. The circle check
   // (rotation_lethal_hit) is the whole 360 deg sweep of the farthest corner; the real turns are <= 180 deg and the
-  // robot turned in places that circle called blocked (south bay, real 2026-12-07)
+  // robot turned in places that circle called blocked (south bay)
   bool sweep_clear(double x, double y, double yaw0, double dyaw, double pad)
   {
     const int n = std::max(1, static_cast<int>(std::ceil(std::abs(dyaw) / (3.0 * M_PI / 180.0))));
@@ -4154,7 +4233,7 @@ private:
   // circle also clears the walls (can turn in place there), then one whose footprint only does.
   // `exclude_id`: the target being approached (its disc is off the costmap while approaching); `face`: re-aim a
   // moved goal at this point. Bin delivery goals (`bin_tag_*`) are fixed parking poses inside the walled bin bays: there
-  // the in-place-turn requirement is skipped (Isaac run 19: it moved the can-bin stop 175 mm out of its bay),
+  // the in-place-turn requirement is skipped (it moved the can-bin stop 175 mm out of its bay),
   // only the footprint and trash checks apply.
   std::optional<std::vector<double>> clear_goal(
     const std::vector<double> & xyyaw, const std::string & label, int exclude_id,
@@ -4186,15 +4265,15 @@ private:
     const double rot_wall = circ_radius_m_ + goal_wall_margin_m_;
     const double min_face = pick_nav_standoff_m_ - 0.10;
     // Tag-reading poses keep their view of the tag: moved back along their heading up to goal_shift_max_m, forward up
-    // to 8 cm, sideways at most 6 cm (169 mm sideways hid the PET bin's inner tag behind its side wall, real
-    // run_1796611327; back-only found no pose next to trash, real run_1796620726). The pocket entry moves only along
+    // to 8 cm, sideways at most 6 cm (169 mm sideways hid the PET bin's inner tag behind its side wall;
+    // back-only found no pose next to trash). The pocket entry moves only along
     // its axis (sideways it would leave the straight line into the bay). Other goals: any direction.
     const bool view_goal = label.rfind("bin_look_", 0) == 0 || label.rfind("bin_slot_", 0) == 0 ||
       label.rfind("bin_stage_", 0) == 0 || label.rfind("bin_front_", 0) == 0 ||
       label == "bin_far_look";
     const bool pocket_goal = label.rfind("pocket_entry_", 0) == 0;
     // a pick goal on a lying item's axis: moved sideways the straight approach leaves the axis and the jaws no longer
-    // span the item (Isaac 2026-12-08: re-approach goal moved 75 mm sideways -> arrived 16 deg off, rejected again).
+    // span the item (re-approach goal moved 75 mm sideways -> arrived 16 deg off, rejected again).
     // Only back along the approach line, sideways at most 3 cm.
     const bool pick_axis_goal = axis_approach_now_ && face != nullptr;
     const bool axis_goal = pocket_goal || pick_axis_goal;
@@ -4396,7 +4475,7 @@ private:
   }
 
   // 10 Hz while carrying a picked item to the bin: the gripper closing fully means the item slipped out on the
-  // way (Isaac run_1796535726: bottle held after the retrace, gone at the bin). Remember where it happened.
+  // way (bottle held after the retrace, gone at the bin). Remember where it happened.
   void check_carry()
   {
     if (!carrying_ || dropped_) {return;}
@@ -4513,11 +4592,12 @@ private:
     // P2: front floor place puts the item at ~+0.205..0.230 m in base_footprint (120 mm ahead of the +0.085 m front
     // bumper), and TrashMarkLayer marks a ~130 mm lethal disc around a 179 mm lying bottle. Therefore we MUST ensure
     // BOTH the front placement spot (+0.23 m) AND the post-place step-back band (-0.20 m behind) are clear BEFORE
-    // placing (Isaac S05 / 20261208-120724: placing with a bin 22 cm behind blocked step-back -> "Start occupied").
+    // placing (placing with a bin 22 cm behind blocked step-back -> "Start occupied").
     auto other_trash_clear = [this, &t](double px, double py, double min_d) {
         for (const auto & o : registry()) {
           if (o.id == t.id || o.status == "picked" || o.status == "gone") {continue;}
-          if (std::hypot(o.position.x - px, o.position.y - py) < min_d) {return false;}
+          if (std::hypot(o.position.x - px, o.position.y - py) < min_d ||
+            reserves_pick_access(o, px, py, 0.5 * std::max<double>(t.length_m, t.width_m) + 0.035)) {return false;}
         }
         return true;
       };
@@ -4562,7 +4642,7 @@ private:
       // (while still holding it, no TrashMarkLayer disc exists yet so Nav2 plans freely!). Candidates: the open arena
       // floor on a 0.20 m grid, not within set_down_keep_clear_m of the start pose, the search viewpoints or the bin
       // look poses (an item parked there blocks the way home / the next scan), nearest first, up to
-      // set_down_stage_max legs (2026-12-08: was a fixed 2-leg grid that included the start area and V2).
+      // set_down_stage_max legs (was a fixed 2-leg grid that included the start area and V2).
       struct StageCand {double x, y, yaw, dist;};
       std::vector<std::array<double, 2>> keep_clear{{start_pose_.size() >= 2 ? start_pose_[0] : 0.0,
         start_pose_.size() >= 2 ? start_pose_[1] : 0.0}};
@@ -4615,7 +4695,7 @@ private:
     }
     if (!live_spot_ready(hx, hy, hyaw) && !abort_) {
       // still no clear spot ahead: beside the robot with the arm only, when that item's disc stays clear of the
-      // footprint (no "Start occupied" from our own item, Isaac 20261208-120724) and of walls / bins / other trash
+      // footprint (no "Start occupied" from our own item) and of walls / bins / other trash
       const double r = std::max(0.5 * std::max(t.length_m, t.width_m), goal_trash_min_radius_m_) + goal_trash_padding_m_ +
         0.02;
       // gpt_action only: the VLA's set-down data places ahead, it takes no joint1 target
@@ -5168,7 +5248,7 @@ private:
           if (px > rear_x - 0.005) {continue;}   // ignore own chassis inside rear bumper
           const double behind_m = rear_x - px;
           // Ignore elevated open gripper jaws at q_rear while keeping floor obstacles (z <= 82 mm).
-          // Band follows the camera y: real 20261211-113519 saw the right jaw at y -95..-115 mm (camera y -20 mm,
+          // Band follows the camera y: the right jaw showed at y -95..-115 mm (camera y -20 mm,
           // z 87..103 mm, 17..26 mm behind) just outside a fixed |y| < 95 mm and refused every pocket exit.
           if (behind_m < 0.145 && pz > 0.082 && std::abs(py - tr.y) < 0.115) {continue;}
           ++scene_pts;
@@ -5404,7 +5484,7 @@ private:
   int trail_retrace(const std::string & label) {return trail_retrace(label, trail_escape_m_, "trail escape");}
 
   // until_turnable: stop once at least bin_exit_min_m is backed and the turning circle is clear of lethal cells
-  // (bin exit: always 0.43-0.49 m back before, Isaac 20261208-153938; in a slot between two bins it still goes on
+  // (bin exit: always 0.43-0.49 m back before; in a slot between two bins it still goes on
   // until the bay mouth)
   int trail_retrace(const std::string & label, double max_m, const std::string & what, bool until_turnable = false)
   {
@@ -5494,9 +5574,9 @@ private:
   // After the approach controller drove in from the Nav2 stop, back out along the same line (the floor it just
   // crossed) by the distance it moved, capped at approach_retrace_max_m. It ends 22 cm from the target otherwise:
   // inside the 26 cm turning circle, and a forward-only robot cannot leave if the target stays (failed / skipped)
-  // (Isaac run_1796390720: 13 "no valid path" plans in a row after a failed pick).
+  // (13 "no valid path" plans in a row after a failed pick).
   // minimal (after a successful pick: the item is in the gripper, its disc is off the costmap): only as far back as the
-  // turning circle needs to be clear of lethal cells, 0 when it is clear here (real 2026-12-08: 222 / 184 mm backed
+  // turning circle needs to be clear of lethal cells, 0 when it is clear here (222 / 184 mm backed
   // after both picks, ~5 s each; reviewed with GPT). Failed / skipped targets stay on the floor: the full retrace.
   void retrace_approach(const std::string & label, bool minimal = false)
   {
@@ -5652,6 +5732,7 @@ private:
             turn_rad > 0 ? footprint_[3] + 0.08 : footprint_[3]};
           if (scan_points_in(side_b) != 0) {continue;}
         }
+        if (std::abs(turn_rad) > 0.05 && turn_scan_hits(turn_rad, turn_scan_pad_m_) >= 2) {continue;}   // corner sweep
         if (std::abs(turn_rad) > 0.05 && !turn_in_place(turn_rad)) {return false;}
         const int n_way = scan_points_in(c.dir < 0 ? rear_band(d) : front_band(d));
         if (n_way != 0) {
@@ -5720,8 +5801,8 @@ private:
       raw.push_back(w_center);
       raw.push_back(w_west);
     }
-    // No hubs for crossings near the South central partition (removed 2026-12-09): "min(y) < 0.26" sent every pick
-    // stop south of y 0.26 north to W_center and back down (Isaac 20261209-123923 / -141156 / -145714: S route,
+    // No hubs for crossings near the South central partition (removed): "min(y) < 0.26" sent every pick
+    // stop south of y 0.26 north to W_center and back down (S route,
     // stalls at both hubs). The lattice keeps the partition tip with the full footprint (leg bank: 512/512 legs ok).
 
     double prev_x = rx, prev_y = ry;
@@ -5792,10 +5873,10 @@ private:
       }
     }
 
-    // short leg: no Nav2. MPPI could not turn in place onto a goal 12 cm ahead and stalled (Isaac 20261209-163431,
-    // target_0 side reach from the start pose); the approach controller turns to the point, drives straight and turns
+    // short leg: no Nav2. MPPI could not turn in place onto a goal 12 cm ahead and stalled
+    // (target_0 side reach from the start pose); the approach controller turns to the point, drives straight and turns
     // to the goal yaw. clear_goal already checked the goal pose; the drive is short.
-    if (short_leg_direct_m_ > 0.0 && map_pose(rx0, ry0, ryaw0) &&
+    if (!handoff && short_leg_direct_m_ > 0.0 && map_pose(rx0, ry0, ryaw0) &&
       std::hypot((*checked)[0] - rx0, (*checked)[1] - ry0) <= short_leg_direct_m_ &&
       straight_path_clear(rx0, ry0, (*checked)[0], (*checked)[1], 0.0) &&
       short_leg_turns_clear(rx0, ry0, ryaw0, *checked))
@@ -5825,7 +5906,7 @@ private:
         freed = escape_start_occupied(label);
       }
       // back out along the driven trail; no trail -> straight backup; neither possible (something right behind,
-      // e.g. a bin; or only turned in place) -> nudge forward when the front is free (Isaac run 18: stuck with a
+      // e.g. a bin; or only turned in place) -> nudge forward when the front is free (it got stuck with a
       // bin 24 cm behind and nothing within 50 cm in front, every escape refused)
       if (!freed && !abort_) {
         const int esc = trail_retrace(label);   // 1 moved, 0 refused / no motion, -1 no trail
@@ -6059,7 +6140,7 @@ private:
     target_gaze_paused_ = false;
     target_gaze_run_ = true;
     target_gaze_thread_ = std::thread([this, tx, ty, tz, sim_clock]() {
-        // Hybrid Velocity-Feedforward + Deadband Hold Gaze Tracker (2026-12-10):
+        // Hybrid Velocity-Feedforward + Deadband Hold Gaze Tracker:
         //   1) Filters robot translation `(rx, ry)` in the FIXED `map` frame (`tau_map = 0.06 s`) instead of filtering
         //      `(bx, by)` in the rotating `base_footprint` frame (which added 300 ms yaw phase lag during turns!).
         //   2) Reads live gyro-fused `/odom` `wz` (`angular.z`) and `vx` (`linear.x`). While the chassis is turning
@@ -6302,7 +6383,7 @@ private:
       return false;
     }
     // a long lying item: the jaws close across the joint1 -> item line, so its long axis must lie along that line
-    // (Isaac 2026-12-08: PET 62 deg off at joint1 +125 deg -> jaw span 133 mm > 63 mm, pick_bad_orientation)
+    // (PET 62 deg off at joint1 +125 deg -> jaw span 133 mm > 63 mm, pick_bad_orientation)
     if (!upright && t.length_m > 1.5 * std::max(t.width_m, 1e-3) && std::isfinite(t.yaw_rad)) {
       double x = 0, y = 0, yaw = 0;
       if (!map_pose(x, y, yaw)) {return false;}
@@ -6545,6 +6626,13 @@ private:
         const std::string emsg = wrapped.result ? wrapped.result->error_msg : std::string();
         emit_event("FAIL", "Nav2 aborted/canceled at " + label + " (error " + std::to_string(last_nav_error_code_) +
           (emsg.empty() ? "" : ": " + emsg) + ")");
+        if (factrio_mission::localization_error(last_nav_error_code_)) {
+          stop_base();
+          abort_ = true;
+          publish_hold();
+          emit_event("HOLD_STOP", label + ": localization/TF failure -> hold; no escape, release or target blocking");
+          return false;
+        }
         return precise && yaw_only_spin(xyyaw, label);
       }
     }
@@ -6578,7 +6666,7 @@ private:
   }
 
   // Before a target leg (gaze not started yet): turn in place toward the target when it is > face_target_min_deg off,
-  // so the wrist camera starts on it from the front (2026-12-09: after a bin drop the next target was often behind
+  // so the wrist camera starts on it from the front (after a bin drop the next target was often behind
   // and the gaze swung joint1 to the rear, then back during the depart turn). Swept footprint checked, else skipped.
   void face_target(const geometry_msgs::msg::Point & p, const std::string & label)
   {
@@ -6603,8 +6691,8 @@ private:
   }
 
   // Before a Nav2 leg: face the start of the global plan when it points > depart_align_min_deg away. MPPI blends
-  // a needed turn into a forward arc; next to the bins that arc ran into them and wedged the robot (Isaac
-  // probes 2026-12-07: 2/4 legs then stuck without, 11/11 with this turn + bins drawn as boxes).
+  // a needed turn into a forward arc; next to the bins that arc ran into them and wedged the robot
+  // (probes: 2/4 legs then stuck without, 11/11 with this turn + bins drawn as boxes).
   void depart_align(const std::vector<double> & xyyaw, const std::string & label)
   {
     if (depart_align_min_deg_ <= 0.0 || xyyaw.size() < 3) {return;}
@@ -6665,7 +6753,7 @@ private:
       emit_event("NAV", buf);
       if (still) {
         // nothing behind to back into (e.g. just driven out of a bin bay): look for turning room ahead
-        // (Isaac 20261208-160013: 509 mm aisle in front of a bin, 506 mm turning circle, Nav2 stalled 2x)
+        // (509 mm aisle in front of a bin, 506 mm turning circle, Nav2 stalled 2x)
         const double alt2 = err - std::copysign(2.0 * M_PI, err);
         const bool room = creep_forward_until(label, depart_creep_max_m_, "depart creep", [&]() {
             double cx = 0, cy = 0, cyaw = 0;
@@ -6724,7 +6812,7 @@ private:
     const double dxy2 = std::hypot(xyyaw[0] - x2, xyyaw[1] - y2);
     const double dyaw2 = std::remainder(xyyaw[2] - yaw2, 2.0 * M_PI);
     // the pose decides, not the Spin result: a Spin that stopped early ("Collision Ahead") can still leave the robot
-    // within tolerance (real run_1796620726: 44 mm / -4 deg at bin_slot_1 thrown away as "not arrived")
+    // within tolerance (44 mm / -4 deg at bin_slot_1 thrown away as "not arrived")
     const bool done = dxy2 <= precise_xy_tol_m_ + 0.01 && std::abs(dyaw2) <= precise_yaw_tol_rad_;
     std::snprintf(buf, sizeof(buf), "%s: yaw-only spin %+.0f deg (%s): now %.0f mm / %.0f deg off -> %s", label.c_str(),
       dyaw * 180.0 / M_PI, ok ? "spin ok" : "spin failed", dxy2 * 1000, dyaw2 * 180.0 / M_PI,
@@ -6734,7 +6822,7 @@ private:
   }
 
   // place_backend vla: bin leg failed while holding -> the trained floor set-down prompt (gpt_action is not running
-  // in a VLA run: the gpt request ended "unavailable" and the item stayed in the gripper, Isaac 20261209-171244).
+  // in a VLA run: the gpt request ended "unavailable" and the item stayed in the gripper).
   // Same "placed ..." prefix as gpt_action's result so the callers read it alike.
   std::string vla_set_down(const std::string & label)
   {
@@ -6798,7 +6886,7 @@ private:
     stow_arm_home(false);
     // home_free_yaw: arrive facing the way the robot comes in (straight line from here), not the start yaw. The run
     // is over (the next one starts from a reset with a new run id), and turning ~180 deg onto the start yaw with the
-    // west wall right behind the start stalled MPPI 10-25 cm short (Isaac 20261209-121929/-123923/-152859/-183516)
+    // west wall right behind the start stalled MPPI 10-25 cm short
     std::vector<double> home = start_pose_;
     double rx = 0.0, ry = 0.0, ryaw = 0.0;
     if (home_free_yaw_ && map_pose(rx, ry, ryaw) && std::hypot(home[0] - rx, home[1] - ry) > 0.10) {
@@ -6964,8 +7052,12 @@ private:
 
   PickOutcome attempt_pick(
     const std::string & vla_prompt, int item_no, const std::string & where, std::string & latched_class,
-    const std::array<double, 4> & obs_q = kLookPose, bool allow_reposition = false)
+    const std::array<double, 4> & obs_q_in = kLookPose, bool allow_reposition = false,
+    const std::function<bool(std::array<double, 4> &)> & before_retry = nullptr)
   {
+    // before_retry: called after the retry recovery (gripper open, look pose); may move the base and set the look
+    // posture, false = stop retrying from here
+    std::array<double, 4> obs_q = obs_q_in;
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       latest_detected_class_.clear();
@@ -7054,6 +7146,9 @@ private:
           }
           return PickOutcome::ABORT;
         }
+        if (before_retry && !before_retry(obs_q)) {
+          return abort_ ? PickOutcome::ABORT : PickOutcome::FAILED;
+        }
       }
     }
     return abort_ ? PickOutcome::ABORT : PickOutcome::FAILED;
@@ -7073,6 +7168,9 @@ private:
     bool multi_angle_chosen = false;
     double chosen_j1_deg = 0.0;
 
+    // not for vla: the diagonal dock (37 deg, 345 mm from the bin centre) is sized for the
+    // cuRobo place reach; SmolVLA lowered the paper pack ~0.25 m ahead = outside the front wall. vla docks head-on
+    // (vla_bin_dock_m) in deliver_item instead
     if (carrying_ && place_backend_ == "gpt_action") {
       // Multi-angle bin docking (square 0 deg, diagonal +-20..35 deg, steep/parallel +-68..90 deg, or incoming travel angle):
       // places joint1 within [0.304, 0.322] m of the bin centre while keeping the chassis >= 32 mm clear of all 3 bin boxes!
@@ -7232,8 +7330,7 @@ private:
     }
     // the approach controller can take it from here: within bin_direct_max_m, the turn toward the stop, the straight
     // line and the final turn to the tag all clear by the swept footprint (the robot turns where the 360 deg circle
-    // check said no; Nav2 stalled between the middle and north bins trying to arrive facing east, real 14:18 /
-    // Isaac 2026-12-07)
+    // check said no; Nav2 stalled between the middle and north bins trying to arrive facing east)
     auto straight_ok = [&](const char * when) {
         double x = 0, y = 0, yaw = 0;
         if (abort_ || dropped_ || !map_pose(x, y, yaw)) {return false;}
@@ -7808,6 +7905,183 @@ private:
   // Into the bay of the tag (tx, ty, tyaw) and turned to face it at bin_pocket_turn_dist_m. Coordinates along the tag
   // normal: u (toward the tag), v (to the open side). Stores verified odom turn pose in pocket_ctx_ so exit always
   // returns to the exact LiDAR-verified turn point rather than recomputing from updated PnP tag coordinates.
+  // Re-publish the bin marks now and wait for two fresh global costmaps (<= 3.5 s): a bin pose just refined by the
+  // LiDAR U-box is otherwise checked against the box still drawn at the tag pose (the bin moved
+  // 45 / 35 mm, "final pocket segment ... blocked on costmap", item set down on the floor)
+  void wait_costmap_refresh(const std::string & why)
+  {
+    publish_bin_marks();
+    const uint64_t c0 = costmap_rx_.load();
+    const auto timer = ros_timer();
+    while (!abort_ && costmap_rx_.load() < c0 + 2 && !timer.expired(3.5)) {std::this_thread::sleep_for(50ms);}
+    emit_event("NAV", why + ": waited for the costmap to redraw the bin (" +
+      std::to_string(costmap_rx_.load() - c0) + " new costmaps)");
+  }
+
+  // Distance from a point to the footprint swept straight ahead by fwd (>= 0) with a lateral shift lat, in the frame of
+  // the start pose; 0 inside.
+  double swept_footprint_dist(double px, double py, double fwd, double lat) const
+  {
+    const double x0 = footprint_[0], x1 = footprint_[1] + std::max(0.0, fwd);
+    const double y0 = footprint_[2] + std::min(0.0, lat), y1 = footprint_[3] + std::max(0.0, lat);
+    return std::hypot(std::max({x0 - px, 0.0, px - x1}), std::max({y0 - py, 0.0, py - y1}));
+  }
+
+  // Static /map walls only (no costmap layers): clearance of the footprint swept from (x, y, yaw) by fwd / lat
+  double map_swept_clearance(double x, double y, double yaw, double fwd, double lat, double limit = 0.10)
+  {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    if (!map_) {return -1.0;}
+    const auto & info = map_->info;
+    const double res = info.resolution, c = std::cos(yaw), s = std::sin(yaw);
+    const int w = static_cast<int>(info.width), h = static_cast<int>(info.height);
+    const double reach = std::max(std::abs(footprint_[0]), footprint_[1] + std::abs(fwd)) +
+      std::max(std::abs(footprint_[2]), std::abs(footprint_[3])) + std::abs(lat) + limit;
+    const int i0 = static_cast<int>((x - reach - info.origin.position.x) / res);
+    const int i1 = static_cast<int>((x + reach - info.origin.position.x) / res);
+    const int j0 = static_cast<int>((y - reach - info.origin.position.y) / res);
+    const int j1 = static_cast<int>((y + reach - info.origin.position.y) / res);
+    double best = limit;
+    for (int j = std::max(0, j0); j <= std::min(h - 1, j1); ++j) {
+      for (int i = std::max(0, i0); i <= std::min(w - 1, i1); ++i) {
+        if (map_->data[static_cast<size_t>(j) * w + i] < 65) {continue;}
+        const double mx = info.origin.position.x + (i + 0.5) * res - x;
+        const double my = info.origin.position.y + (j + 0.5) * res - y;
+        const double d = swept_footprint_dist(c * mx + s * my, -s * mx + c * my, fwd, lat) - 0.5 * res;
+        best = std::min(best, std::max(0.0, d));
+      }
+    }
+    return best;
+  }
+
+  // South bay with fixed stops (bin_pocket_fixed_dock): Nav2 only to the stage on open floor north of the bay, facing
+  // south; then straight south down the bay to the dock beside the bin with the approach controller, no turn in the
+  // bay. The arm reaches sideways (joint1 ~ +90 deg) to the bin the LiDAR U-box measures at the dock. No costmap
+  // inside the bay: bin_layer draws the bin at the tag pose, 4..6 cm off, and refused the final segment.
+  // The drive is checked against the live LiDAR (/scan_cm), the static map walls and the
+  // registered trash (below the LiDAR) instead. Exit: pocket_exit backs straight out to the stage.
+  bool pocket_enter_fixed(const std::string & label, int slot_idx)
+  {
+    const auto & st = pocket_fixed_stage_;
+    const auto & dk = pocket_fixed_dock_;
+    const double st_yaw = st[2] * M_PI / 180.0, dk_yaw = dk[2] * M_PI / 180.0;
+    char buf[300];
+    std::snprintf(buf, sizeof(buf), "%s: fixed south dock: Nav2 to the stage (%.0f, %.0f) mm %.0f deg, then straight "
+      "to the dock (%.0f, %.0f) mm, no turn in the bay", label.c_str(), st[0] * 1000, st[1] * 1000, st[2],
+      dk[0] * 1000, dk[1] * 1000);
+    emit_event("NAV", buf);
+    const std::string stage_label = "pocket_fixed_stage_" + label;
+    double rx = 0, ry = 0, ryaw = 0;
+    auto near_stage = [&]() {
+        return map_pose(rx, ry, ryaw) && std::hypot(rx - st[0], ry - st[1]) <= 0.08;
+      };
+    if (!near_stage() && !run_nav_leg({st[0], st[1], st_yaw}, stage_label) && !near_stage()) {
+      emit_event("FAIL", label + ": fixed south dock: Nav2 did not reach the stage");
+      return false;
+    }
+    if (abort_ || dropped_ || !map_pose(rx, ry, ryaw)) {return false;}
+    // the bay is entered straight: off the stage line sideways -> straight to the stage first (open floor)
+    const double c0 = std::cos(dk_yaw), s0 = std::sin(dk_yaw);
+    double lat_off = -s0 * (rx - dk[0]) + c0 * (ry - dk[1]);
+    if (std::abs(lat_off) > 0.03) {
+      approach_straight_map({st[0], st[1], st_yaw}, stage_label + "_fix");
+      if (abort_ || dropped_ || !map_pose(rx, ry, ryaw)) {return false;}
+      lat_off = -s0 * (rx - dk[0]) + c0 * (ry - dk[1]);
+    }
+    const double turn = std::remainder(dk_yaw - ryaw, 2.0 * M_PI);
+    if (std::abs(turn) > 0.05) {
+      if (!checked_turn(turn)) {
+        emit_event("FAIL", label + ": fixed south dock: turn onto the bay heading at the stage blocked");
+        return false;
+      }
+      if (!map_pose(rx, ry, ryaw)) {return false;}
+      lat_off = -s0 * (rx - dk[0]) + c0 * (ry - dk[1]);
+    }
+    // the drive in the current base frame: forward distance and lateral shift to the dock
+    const double c = std::cos(ryaw), s = std::sin(ryaw);
+    const double fwd = c * (dk[0] - rx) + s * (dk[1] - ry);
+    const double lat = -s * (dk[0] - rx) + c * (dk[1] - ry);
+    if (fwd < 0.0 || fwd > 0.60 || std::abs(lat) > 0.05) {
+      std::snprintf(buf, sizeof(buf), "%s: fixed south dock: start pose off the bay line (fwd %.0f mm, lateral %+.0f mm) "
+        "-> not entering", label.c_str(), fwd * 1000, lat * 1000);
+      emit_event("FAIL", buf);
+      return false;
+    }
+    sleep_ros(0.3);   // a fresh scan from the stopped pose
+    const auto pts = scan_points_base();
+    double scan_cl = 1e9;
+    for (const auto & q : pts) {
+      if (q[0] >= footprint_[0] && q[0] <= footprint_[1] && q[1] >= footprint_[2] && q[1] <= footprint_[3]) {continue;}
+      scan_cl = std::min(scan_cl, swept_footprint_dist(q[0], q[1], fwd, lat));
+    }
+    const double wall_cl = map_swept_clearance(rx, ry, ryaw, fwd, lat);
+    double trash_cl = 1e9;
+    int trash_id = -1;
+    for (const auto & o : registry()) {
+      if (o.status == "picked" || o.status == "gone") {continue;}
+      const double mx = o.position.x - rx, my = o.position.y - ry;
+      const double d = swept_footprint_dist(c * mx + s * my, -s * mx + c * my, fwd, lat) -
+        0.5 * std::max<double>(o.length_m, o.width_m);
+      if (d < trash_cl) {trash_cl = d; trash_id = o.id;}
+    }
+    const bool scan_ok = pts.size() >= 20 && scan_cl >= pocket_fixed_clear_m_;
+    const bool wall_ok = wall_cl >= pocket_fixed_clear_m_;
+    const bool trash_ok = trash_cl >= 0.02;
+    std::snprintf(buf, sizeof(buf), "%s: fixed south dock drive %.0f mm (lateral %+.0f): LiDAR clearance %.0f mm (%zu pts), "
+      "map walls %.0f mm, trash %.0f mm%s (>= %.0f / %.0f / 20 mm) -> %s", label.c_str(), fwd * 1000, lat * 1000,
+      std::min(scan_cl, 9.999) * 1000, pts.size(), wall_cl * 1000, std::min(trash_cl, 9.999) * 1000,
+      trash_id >= 0 ? (" #" + std::to_string(trash_id)).c_str() : "", pocket_fixed_clear_m_ * 1000,
+      pocket_fixed_clear_m_ * 1000, scan_ok && wall_ok && trash_ok ? "entering" : "not entering");
+    emit_event("NAV", buf);
+    if (!scan_ok || !wall_ok || !trash_ok) {
+      pocket_geometry_refused_ = true;
+      return false;
+    }
+    double ox, oy, yaw_off, entry_ox, entry_oy, entry_oyaw;
+    if (!map_to_odom(dk[0], dk[1], ox, oy, yaw_off) || !odom_pose(entry_ox, entry_oy, entry_oyaw)) {return false;}
+    // ENTERING before the motion: a partial entry backs out along the same line
+    pocket_ctx_ = PocketContext{};
+    pocket_ctx_.state = PocketState::ENTERING;
+    pocket_ctx_.slot = slot_idx;
+    pocket_ctx_.side_place = true;
+    pocket_ctx_.fixed = true;
+    pocket_ctx_.entry_ox = entry_ox;
+    pocket_ctx_.entry_oy = entry_oy;
+    pocket_ctx_.turn_ox = ox;
+    pocket_ctx_.turn_oy = oy;
+    pocket_ctx_.yaw_in_odom = entry_oyaw;
+    pocket_ctx_.yaw_place_odom = dk_yaw + yaw_off;
+    ApproachPoint::Goal goal;
+    goal.target.header.frame_id = "odom";
+    goal.target.header.stamp = now();
+    goal.target.point.x = ox;
+    goal.target.point.y = oy;
+    goal.standoff_m = 0.0;
+    goal.camera_offset_m = 0.0;
+    goal.reverse_max_m = 0.0;
+    goal.align_final_yaw = false;   // no turn in the bay
+    goal.final_yaw = dk_yaw + yaw_off;
+    std::string outcome;
+    const bool ok = call_approach(goal, label + "_fixed_in", outcome);
+    stop_base();
+    double cur_ox = 0, cur_oy = 0, cur_oyaw = 0;
+    const bool have_odom = odom_pose(cur_ox, cur_oy, cur_oyaw);
+    const double pos_err = have_odom ? std::hypot(cur_ox - ox, cur_oy - oy) : 1e9;
+    const double yaw_err = have_odom ? std::remainder(cur_oyaw - (dk_yaw + yaw_off), 2.0 * M_PI) : 1e9;
+    std::snprintf(buf, sizeof(buf), "%s: fixed south dock reached (%s, %s): %.0f mm from the dock, heading %+.0f deg off",
+      label.c_str(), ok ? "ok" : "not ok", outcome.c_str(), pos_err * 1000, yaw_err * 180.0 / M_PI);
+    emit_event("NAV", buf);
+    if (!ok || abort_ || pos_err > 0.04 || std::abs(yaw_err) > 0.15) {
+      pocket_exit(0.0, 0.0, 0.0, label + "_fixed_abort_recover");
+      return false;
+    }
+    pocket_ctx_.turn_ox = cur_ox;
+    pocket_ctx_.turn_oy = cur_oy;
+    pocket_ctx_.yaw_place_odom = cur_oyaw;
+    pocket_ctx_.state = PocketState::AT_TURN;
+    return true;
+  }
+
   bool pocket_enter(double tx, double ty, double tyaw, const std::string & label, int slot_idx = 0)
   {
     if (pocket_ctx_.state != PocketState::OUTSIDE) {
@@ -7816,10 +8090,15 @@ private:
       return pocket_ctx_.state == PocketState::AT_TURN;
     }
     // the VLA too: its bin-place data has no bay and 35% diagonal starts (25-58 deg off head-on, joint1 0.25-0.34 m
-    // from the drop), which is this dock (50 deg, 0.312 m); the head-on bay turn timed out twice (Isaac 20261209-171244,
-    // -172118: 503 mm gap for a 506 mm turn circle)
+    // from the drop), which is this dock (50 deg, 0.312 m); the head-on bay turn timed out twice
+    // (503 mm gap for a 506 mm turn circle)
     const bool side_place = (place_backend_ == "gpt_action" || place_backend_ == "vla") &&
       (!carrying_ || !bin_confirm_inferred_);
+    if (side_place && pocket_fixed_ && slot_idx == 0 && pocket_fixed_stage_.size() >= 3 &&
+      pocket_fixed_dock_.size() >= 3)
+    {
+      return pocket_enter_fixed(label, slot_idx);
+    }
     const double side = pocket_open_side_ >= 0 ? 1.0 : -1.0;
     double c = std::cos(tyaw), s = std::sin(tyaw);
     double lx = -s * side, ly = c * side;   // unit vector toward the open side
@@ -7828,8 +8107,11 @@ private:
     // Shallow diagonal mouth dock (-50 deg SE at the pocket mouth, y ~ -30 mm, 26 cm OUTSIDE the deep bay!):
     // reaches diagonally (joint1 ~ +15 deg, r_j1 ~ 0.312 m) over the open NW corner of the pocket bin without ever
     // driving deep between the divider and the bin!
+    // The experimental candidate search changes these offsets together and keeps them across tag updates.
+    double dock_angle = 0.88;
+    double ray_angle = 0.62;
     double yaw_in_map = side_place ?
-      std::remainder(tyaw - side * 0.88, 2.0 * M_PI) :
+      std::remainder(tyaw - side * dock_angle, 2.0 * M_PI) :
       std::remainder(tyaw - side * (M_PI / 2.0), 2.0 * M_PI);
     double ux = 0.0, uy = 0.0, ex = 0.0, ey = 0.0;
     auto recompute_pocket_dock = [&](bool update_entry) {
@@ -7840,17 +8122,16 @@ private:
         cx_bin = tx - bin_center_from_tag_m_ * c;
         cy_bin = ty - bin_center_from_tag_m_ * s;
         yaw_in_map = side_place ?
-          std::remainder(tyaw - side * 0.88, 2.0 * M_PI) :
+          std::remainder(tyaw - side * dock_angle, 2.0 * M_PI) :
           std::remainder(tyaw - side * (M_PI / 2.0), 2.0 * M_PI);
         ux = tx - pocket_turn_dist_m_ * c;
         uy = ty - pocket_turn_dist_m_ * s;
         if (side_place) {
           const double drop_x = cx_bin - 0.022 * c + 0.024 * lx;
           const double drop_y = cy_bin - 0.022 * s + 0.024 * ly;
-          const double ray_mouth = tyaw - side * 0.62;
-          constexpr double kMouthRj1 = 0.312;
-          const double jx_m = drop_x - kMouthRj1 * std::cos(ray_mouth);
-          const double jy_m = drop_y - kMouthRj1 * std::sin(ray_mouth);
+          const double ray_mouth = tyaw - side * ray_angle;
+          const double jx_m = drop_x - pocket_mouth_rj1_m_ * std::cos(ray_mouth);
+          const double jy_m = drop_y - pocket_mouth_rj1_m_ * std::sin(ray_mouth);
           ux = jx_m - arm_joint1_x_m_ * std::cos(yaw_in_map);
           uy = jy_m - arm_joint1_x_m_ * std::sin(yaw_in_map);
           if (update_entry) {
@@ -7863,6 +8144,49 @@ private:
         }
       };
     recompute_pocket_dock(true);
+    if (side_place && pocket_candidate_planning_) {
+      // Costmap checks alone cannot establish arm / bin-wall clearance. This opt-in mode is for offline/simulation
+      // evaluation; the actual placement still has to pass the normal local U-box and reach checks.
+      bool have_costmap = false;
+      {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        have_costmap = static_cast<bool>(costmap_);
+      }
+      if (!have_costmap || dry_run_) {
+        emit_event("FAIL", label + ": candidate planning requires a live costmap and Nav2 planner");
+        return false;
+      }
+      bool found = false;
+      double best_len = std::numeric_limits<double>::infinity();
+      double best_angle = dock_angle;
+      for (const double angle : {0.68, 0.88, 1.08}) {
+        dock_angle = angle;
+        ray_angle = angle - 0.26;
+        recompute_pocket_dock(true);
+        const double stage = std::max(0.0, pocket_stage_m_);
+        const double px = ex - stage * std::cos(yaw_in_map);
+        const double py = ey - stage * std::sin(yaw_in_map);
+        const bool clear = !footprint_lethal_hit(px, py, yaw_in_map, 0.02) &&
+          !footprint_lethal_hit(ux, uy, yaw_in_map, 0.02) &&
+          straight_path_clear(px, py, ex, ey, 0.02) && straight_path_clear(ex, ey, ux, uy, 0.01);
+        const auto length = clear ? plan_length_m(px, py, yaw_in_map) : std::nullopt;
+        char cbuf[240];
+        std::snprintf(cbuf, sizeof(cbuf),
+          "%s: experimental dock candidate angle %.0f deg at (%.0f, %.0f) mm: %s",
+          label.c_str(), angle * 180.0 / M_PI, ux * 1000, uy * 1000,
+          !clear ? "footprint/approach blocked" : !length ? "no Nav2 plan" : "plan found (arm clearance unverified)");
+        emit_event("NAV", cbuf);
+        if (length && *length < best_len) {found = true; best_len = *length; best_angle = angle;}
+      }
+      if (!found) {
+        emit_event("FAIL", label + ": no experimental dock candidate passed the costmap and Nav2 checks");
+        return false;
+      }
+      dock_angle = best_angle;
+      ray_angle = best_angle - 0.26;
+      recompute_pocket_dock(true);
+      emit_event("NAV", label + ": experimental dock candidate selected; arm/bin-wall clearance remains unverified");
+    }
     // Keep Front Pi Camera AprilTag reader active throughout pocket entry (even if `read_bin` already has earlier
     // transit reads!) so fresh stationary close-range sightings replace any pre-convergence samples.
     const bool pre_pi = carrying_ && last_deliver_tag_ > 0;
@@ -7877,7 +8201,7 @@ private:
     const std::vector<double> entry{ex, ey, entry_yaw};
     const std::string entry_label = "pocket_entry_" + label;   // not bin_slot_*: outside the bay it must turn
     // Forward-arcing MPPI turning 90 deg around the divider often finishes 10-35 cm past `entry`, already aligned on
-    // the straight corridor toward `(ux, uy)` (Isaac seed 7: stopped at (1216, -61) mm facing -90 deg, 113 mm above
+    // the straight corridor toward `(ux, uy)` (stopped at (1216, -61) mm facing -90 deg, 113 mm above
     // the turn point, unable to reverse 312 mm back north). Accept any stationary pose on that entry corridor!
     auto on_entry_corridor = [&]() {
         double rx = 0, ry = 0, ryaw = 0;
@@ -7899,7 +8223,7 @@ private:
         }
         return aligned;
       };
-    // Nav2 did not arrive at the entry facing in (Isaac 2026-12-07: aborted twice from the pick spot): go in from where
+    // Nav2 did not arrive at the entry facing in (aborted twice from the pick spot): go in from where
     // it stopped when that is close, the turn toward the turn point is clear and the straight line is footprint-clear
     auto direct_in = [&]() {
         double rx = 0, ry = 0, ryaw = 0;
@@ -7915,13 +8239,13 @@ private:
         emit_event("NAV", dbuf);
         return line_ok;
       };
-    // the corridor check runs before run_nav_leg's escape back-out: real 2026-12-08 stalled on the corridor at
+    // the corridor check runs before run_nav_leg's escape back-out: the robot stalled on the corridor at
     // (1244, 477) mm, backed 222 mm out and drove back in
     const auto on_entry = [&]() {return near_look(entry, entry_label) || on_entry_corridor();};
     // Nav2 only to open floor on the entry axis behind the entry, then straight in with the approach controller: the
-    // bay mouth leaves ~8 cm a side, RPP stopped there on "collision ahead" (Isaac 20261209-143512 / -144324: 2x
-    // Controller patience, item set down) and MPPI arced into the divider. In run 20261209-121929 the same straight
-    // finish worked as the fallback.
+    // bay mouth leaves ~8 cm a side, RPP stopped there on "collision ahead" (2x
+    // Controller patience, item set down) and MPPI arced into the divider. The same straight finish worked as
+    // the fallback.
     bool at_entry = false;
     if (pocket_stage_m_ > 0.0) {
       const double ax = ux - ex, ay = uy - ey, al = std::max(1e-3, std::hypot(ax, ay));
@@ -7930,7 +8254,7 @@ private:
         const double px = ex - k * ax / al, py = ey - k * ay / al;
         // the stage is a Nav2 goal facing the bay already (the lattice plans the turn where the body fits): only the
         // body there and the straight line in must be clear. The 360 deg rotation circle refused every stage beside
-        // the bins (Isaac 20261209-145714: no stage, old Nav2-to-entry way, failed)
+        // the bins (no stage, old Nav2-to-entry way, failed)
         if (footprint_lethal_hit(px, py, dyaw, 0.02) || !straight_path_clear(px, py, ex, ey, 0.02)) {continue;}
         char sbuf[200];
         std::snprintf(sbuf, sizeof(sbuf), "%s: Nav2 to the entry stage (%.0f, %.0f) mm %.0f deg, %.0f mm before the "
@@ -7943,7 +8267,7 @@ private:
         if (std::abs(turn) > 0.12 && !checked_turn(turn)) {break;}
         approach_straight_map({ex, ey, dyaw}, entry_label + "_straight");
         // corridor first: `entry` faces the way the robot came from the pick spot, not into the bay, and near_look
-        // spun 104 deg off the corridor and back again (Isaac 20261209-172118)
+        // spun 104 deg off the corridor and back again
         at_entry = on_entry_corridor() || near_look({ex, ey, dyaw}, entry_label);
         break;
       }
@@ -7958,6 +8282,11 @@ private:
     refine_bin_slots_from_scan();
     if (carrying_ && last_deliver_tag_ > 0) {
       const auto entry_fix = localize_bin_ubox_in_base(last_deliver_tag_, slot_idx, tx, ty, tyaw);
+      if (!entry_fix.valid) {
+        // why the dock is still computed from the tag pose (the in-bay check then finds the bin 2..6 cm off)
+        emit_event("LOC3D", label + ": entry U-box not usable (" + entry_fix.raw.value("status", std::string("?")) +
+          ") -> mouth dock from the tag pose | dock_fix=" + entry_fix.raw.dump());
+      }
       if (entry_fix.valid) {
         const double old_tx = tx, old_ty = ty;
         set_bin_dock_ubox_pose(last_deliver_tag_, entry_fix.back_mx, entry_fix.back_my, entry_fix.myaw);
@@ -7973,6 +8302,7 @@ private:
             << ") -> mouth dock (" << std::lround(ux * 1000) << ", " << std::lround(uy * 1000)
             << ") mm | dock_fix=" << entry_fix.raw.dump();
         emit_event("LOC3D", oss.str());
+        wait_costmap_refresh(label + ": entry U-box");
       } else if (const auto fresh_bin = known_bin(last_deliver_tag_);
         fresh_bin && (slot_idx < 0 || slot_of(fresh_bin->x, fresh_bin->y) == slot_idx) &&
         (std::hypot(fresh_bin->x - tx, fresh_bin->y - ty) > 0.012 ||
@@ -8021,8 +8351,8 @@ private:
     }
     // Side-arm mouth dock: LiDAR clearance of the body at the dock, for the planned yaw and for the heading the straight
     // drive in will actually end with (bearing from here). The dock is computed from the tag, and a far tag read 30 mm
-    // off put the front-left corner on the bin's corner: stuck 8 mm short, approach timeout, place cancelled (Isaac
-    // 20261209-191143, dock (1354, -38) vs (1354, -8) in runs -175725 / -182227). Offline on that scan: 0 mm at the
+    // off put the front-left corner on the bin's corner: stuck 8 mm short, approach timeout, place cancelled
+    // (dock (1354, -38) vs (1354, -8)). Offline on that scan: 0 mm at the
     // dock, 21 mm after 40 mm back alone, >= 25 mm with ~30 mm back + ~30 mm away from the bin. So search back (along
     // -dock yaw) x away (to the open side) in 5 mm steps for the smallest shift with bin_side_dock_clear_m.
     const auto scan_pts = scan_points_map();
@@ -8157,7 +8487,14 @@ private:
         std::remainder(std::atan2(uy - ry_entry, ux - rx_entry) - ryaw_entry, 2.0 * M_PI) : 0.0;
       const bool seg_turn_ok = std::abs(seg_bear) <= 0.44 ||
         sweep_clear(rx_entry, ry_entry, ryaw_entry, seg_bear, sweep_pad_m_);
-      if (!seg_turn_ok || !straight_path_clear(rx_entry, ry_entry, ux, uy, 0.01)) {
+      bool seg_ok = seg_turn_ok && straight_path_clear(rx_entry, ry_entry, ux, uy, 0.01);
+      if (!seg_ok && !abort_) {
+        // the bin box may still be drawn at the old pose (marks 1 Hz -> costmap update 1 Hz -> publish 1 Hz)
+        wait_costmap_refresh(label + ": final segment recheck");
+        seg_ok = (std::abs(seg_bear) <= 0.44 || sweep_clear(rx_entry, ry_entry, ryaw_entry, seg_bear, sweep_pad_m_)) &&
+          straight_path_clear(rx_entry, ry_entry, ux, uy, 0.01);
+      }
+      if (!seg_ok) {
         pocket_geometry_refused_ = true;
         emit_event("FAIL", label + ": final pocket segment to updated dock blocked on costmap/turn sweep -> not entering");
         return false;
@@ -8193,7 +8530,7 @@ private:
     goal.reverse_max_m = 0.0;
     // side-arm bay: drive straight in and stop, no turn inside the bay (the arm reaches sideways from where the
     // chassis stands; gpt_action plans the place from the measured pose). The in-bay turn timed out 22 deg short and
-    // the item was set down on the floor (Isaac 20261209-152146)
+    // the item was set down on the floor
     goal.align_final_yaw = !side_place;
     goal.final_yaw = target_yaw_map + yaw_off;
     std::string outcome;
@@ -8212,7 +8549,7 @@ private:
       label.c_str(), side_place ? " [0-turn side-arm]" : "", ok ? "ok" : "not ok", outcome.c_str(),
       turn_err_m * 1000, yaw_err_rad * 180.0 / M_PI);
     emit_event("NAV", buf);
-    // side-arm: the straight drive in keeps whatever heading Nav2 left at the entry (Isaac 20261209-173008: -27 deg
+    // side-arm: the straight drive in keeps whatever heading Nav2 left at the entry (-27 deg
     // off, placement refused). The mouth dock is outside the deep bay: turn onto the dock yaw when the swept
     // footprint is clear, otherwise keep the heading and let the tolerance below decide.
     if (side_place && ok && !abort_ && (have_odom || have_map_end) && std::abs(yaw_err_rad) > side_align_min_rad_) {
@@ -8282,10 +8619,20 @@ private:
       trail_paused_ = true;
       struct Resume {MissionNode * n; ~Resume() {n->trail_paused_ = false;}} resume{this};
       const double out_dist = std::max(0.10, std::hypot(pocket_ctx_.entry_ox - ox, pocket_ctx_.entry_oy - oy));
+      // depth into the bay along the inbound line (entry -> dock), m: <= pocket_out_depth_m = back past the bay mouth.
+      // The stage turning circle was lethal, so the back-out ran on to its +0.25 m cap and ended
+      // 272 mm BEHIND the entry; "rem to entry" > 0.12 then failed it, and each retry backed further away (rem 817 mm)
+      // until a wall stopped it -> HOLD_STOP with the can already verified in the bin.
+      const double in_c = std::cos(pocket_ctx_.yaw_in_odom), in_s = std::sin(pocket_ctx_.yaw_in_odom);
+      auto bay_depth = [&](double px, double py) {
+          return in_c * (px - pocket_ctx_.entry_ox) + in_s * (py - pocket_ctx_.entry_oy);
+        };
+      constexpr double pocket_out_depth_m = 0.03;
+      const bool already_out = bay_depth(ox, oy) <= pocket_out_depth_m;
       double cur_ox = ox, cur_oy = oy, cur_oyaw = oyaw;
       double moved = 0.0;
-      std::string rev_stop = "done";
-      {
+      std::string rev_stop = already_out ? "already past the bay mouth" : "done";
+      if (!already_out) {
         RearLookGuard pocket_rear_guard;
         double allowed_out_m = 0.0;
         if (!check_rear_depth_clearance(label, "pocket exit", out_dist, allowed_out_m, pocket_rear_guard)) {
@@ -8366,7 +8713,8 @@ private:
       const double rem_end = std::hypot(pocket_ctx_.entry_ox - cur_ox, pocket_ctx_.entry_oy - cur_oy);
       double mx = 0, my = 0, myaw = 0;
       const bool turn_clear = dry_run_ || (map_pose(mx, my, myaw) && !rotation_lethal_hit(mx, my));
-      if (!abort_ && (turn_clear || rem_end <= 0.12)) {
+      const bool past_mouth = bay_depth(cur_ox, cur_oy) <= pocket_out_depth_m;
+      if (!abort_ && (turn_clear || rem_end <= 0.12 || past_mouth)) {
         {
           std::lock_guard<std::mutex> lock(trail_mutex_);
           trail_.clear();
@@ -8389,10 +8737,11 @@ private:
             }
           }
         }
-        char sbuf[250];
+        char sbuf[300];
         std::snprintf(sbuf, sizeof(sbuf),
           "%s: 0-turn side-arm pocket exit: backed straight out %.0f mm (rem %.0f mm, %s, turning circle %s%s)",
-          label.c_str(), moved * 1000, rem_end * 1000, rev_stop.c_str(), turn_clear ? "clear" : "near entry",
+          label.c_str(), moved * 1000, rem_end * 1000, rev_stop.c_str(),
+          turn_clear ? "clear" : (rem_end <= 0.12 ? "near entry" : "blocked, past the bay mouth"),
           faced_arena ? ", turned to open arena" : "");
         emit_event("NAV", sbuf, moved * 1000.0);
         return true;
@@ -8483,7 +8832,7 @@ private:
         tw.header.frame_id = "base_link";
         tw.twist.linear.x = -nav_reverse_speed_mps_;
         // yaw_err = target - current: +k steers toward the target (was -k: 3 deg at the stop grew to 17 deg over the
-        // 9 cm back-out, real 2026-12-08 bin 31, and the heading check then held the robot in the bay)
+        // 9 cm back-out, bin 31, and the heading check then held the robot in the bay)
         tw.twist.angular.z = std::clamp(0.8 * yaw_err, -0.08, 0.08);
         cmd_vel_pub_->publish(tw);
         std::this_thread::sleep_for(50ms);
@@ -8510,7 +8859,7 @@ private:
 
     pocket_ctx_.state = PocketState::EXITING;
     // Inside the pocket, turn strictly to yaw_parallel (+90 deg, parallel to the bin wall): turning past +96 deg in
-    // place swings the -200 mm rear corner into the bin's front corner (Isaac 2026-12-08: jammed at +97 deg).
+    // place swings the -200 mm rear corner into the bin's front corner (jammed at +97 deg).
     // Once 26 cm clear of the pocket mouth, the drive-out below steers +13 deg West away from the neighbouring bins!
     const double yaw_out = yaw_parallel;
     const double dyaw_out = std::remainder(yaw_out - oyaw, 2.0 * M_PI);
@@ -8525,7 +8874,7 @@ private:
       // Two-stage closed-loop drive-out:
       //   1) 0..26 cm: hold yaw_parallel (+90 deg) until the -200 mm rear chassis clears the pocket bin & divider.
       //   2) 26..58 cm: steer +13 deg outward (West, away from middle/north bins) into the open arena so the robot
-      //      never drifts onto bin 30/32 costmap cells ("Start occupied", real run 2026-12-08).
+      //      never drifts onto bin 30/32 costmap cells ("Start occupied").
       if (pocket_exit_drive_m_ > 0.01) {
         const double out_dist = std::max(pocket_exit_drive_m_, 0.58);
         const double yaw_clear = std::remainder(yaw_parallel + side * 0.23, 2.0 * M_PI);
@@ -8569,7 +8918,7 @@ private:
           });
       }
       // the trail runs back into the bay: a later "depart free" / trail escape retraced it 335 mm back in and every
-      // Nav2 goal failed from there (Isaac 2026-12-07 run 9)
+      // Nav2 goal failed from there
       {
         std::lock_guard<std::mutex> lock(trail_mutex_);
         trail_.clear();
@@ -8580,9 +8929,37 @@ private:
   }
 
   // closed-loop turn on odometry (slow, no costmap check: only used where the turn was measured to fit)
+  // LiDAR points (/scan_cm, body removed) the footprint + pad would sweep through on an in-place turn by dyaw. The
+  // costmap sweep alone missed it when the robot already stood on lethal cells: the start-occupied
+  // escape turned +35 deg with the divider 15 mm off the rear-right corner and the corner hit it (scan min 0 mm).
+  int turn_scan_hits(double dyaw, double pad)
+  {
+    const auto pts = scan_points_base();
+    const double x0 = footprint_[0] - pad, x1 = footprint_[1] + pad, y0 = footprint_[2] - pad, y1 = footprint_[3] + pad;
+    const int n = std::max(1, static_cast<int>(std::ceil(std::abs(dyaw) / (2.0 * M_PI / 180.0))));
+    int hits = 0;
+    for (const auto & q : pts) {
+      // already inside the standing footprint: noise / own body, not something the turn moves into
+      if (q[0] >= footprint_[0] && q[0] <= footprint_[1] && q[1] >= footprint_[2] && q[1] <= footprint_[3]) {continue;}
+      for (int k = 1; k <= n; ++k) {
+        const double a = -dyaw * k / n, c = std::cos(a), s = std::sin(a);   // point in the turned body frame
+        const double xb = c * q[0] - s * q[1], yb = s * q[0] + c * q[1];
+        if (xb >= x0 && xb <= x1 && yb >= y0 && yb <= y1) {++hits; break;}
+      }
+    }
+    return hits;
+  }
+
   bool turn_in_place(double dyaw, double tol_rad = 0.05)
   {
     if (dry_run_) {return true;}
+    if (const int hits = turn_scan_hits(dyaw, turn_scan_pad_m_); hits >= 2) {
+      char buf[160];
+      std::snprintf(buf, sizeof(buf), "turn %+.0f deg refused: %d LiDAR points inside the swept footprint (+%.0f mm)",
+        dyaw * 180.0 / M_PI, hits, turn_scan_pad_m_ * 1000);
+      emit_event("NAV", buf);
+      return false;
+    }
     double x, y, yaw0;
     if (!odom_pose(x, y, yaw0)) {return false;}
     const auto timer = ros_timer();
@@ -8591,7 +8968,7 @@ private:
       double yaw;
       if (!odom_pose(x, y, yaw)) {break;}
       // accumulated, not wrapped: a turn past 180 deg (the "other way round" of a blocked turn) wrapped to the
-      // opposite sign and spun on until the timeout (real 20261209-092907: +189 deg asked, 436 deg turned in 20 s)
+      // opposite sign and spun on until the timeout (+189 deg asked, 436 deg turned in 20 s)
       turned += std::remainder(yaw - yaw_prev, 2.0 * M_PI);
       yaw_prev = yaw;
       const double rem = dyaw - turned;
@@ -8676,6 +9053,14 @@ private:
           near_trash = std::min(near_trash, std::hypot(o.position.x - sx, o.position.y - sy));
         }
         if (near_trash < 0.25) {continue;}
+        bool reserved = false;
+        for (const auto & o : registry()) {
+          if (o.id != t.id && o.status != "picked" && o.status != "gone" &&
+            reserves_pick_access(o, sx, sy, 0.5 * std::max<double>(t.length_m, t.width_m) + 0.035)) {
+            reserved = true; break;
+          }
+        }
+        if (reserved) {continue;}
         const double score = bp ? std::hypot((*bp)[0] - sx, (*bp)[1] - sy) : 0.5;
         if (score > best_score + 1e-3) {best_score = score; best_yaw = j1;}
       }
@@ -8695,7 +9080,7 @@ private:
   // After a place, arm free: fewer than two bins placed (read up close or far read) -> read the unread non-pocket
   // slots head-on from bin_survey_front_m with the wrist camera until two are placed (the third is the slot left
   // over). From the delivery stop (0.33 m) a neighbour's inner tag is ~75 deg off its normal, hidden by the bin's side
-  // wall; empty-handed at the start the floor was still shut by trash (real run_1796637474).
+  // wall; empty-handed at the start the floor was still shut by trash.
   struct BinBaseline
   {
     bool valid{false};
@@ -9070,7 +9455,7 @@ private:
 
   // Placed but the image says "not in the bin": look where the place check saw the item (still standing at the bin)
   // and register it again as a pick candidate, so the pick loop picks it up instead of exploring elsewhere
-  // (real 20261211-115859: PET standing 7 cm in front of bin 31; the explore viewpoints never looked there).
+  // (PET standing 7 cm in front of bin 31; the explore viewpoints never looked there).
   void recheck_floor_after_place(const std::string & tag_label)
   {
     const auto & pc = gpt_place_check_;
@@ -9178,14 +9563,14 @@ private:
     return out;
   }
 
-  bool deliver_item(const std::string & latched_class, const std::string & vla_prompt)
+  bool deliver_item(const std::string & latched_class, const std::string & vla_prompt, int dock_retry = 0)
   {
     pocket_geometry_refused_ = false;
     deliver_reached_bin_slot_ = false;
     if (!enable_drop_leg_) {return true;}
     // high carry: the front Pi camera sees the bins. The pick loop already folded it (during the image grasp check);
     // under the item's weight the joints sit > 0.025 rad off the command, so stow_arm_home would send the same pose
-    // again (Isaac 20261209-183516: 2.2 s)
+    // again (2.2 s)
     if (max_abs_diff(arm_q(), kCarryPose) > 0.06) {stow_arm_home(true);}
     refine_bin_slots_from_scan();
     std::string gpt_wc;
@@ -9273,7 +9658,9 @@ private:
     deliver_reached_bin_slot_ = stop_arrived;
     // A one-time survey may infer the final slot from the other two tags. Never confirm it with a second tag read.
     std::optional<std::array<double, 2>> bin_place_xy;
-    if (bin_tag_camera_ == "wrist" && place_backend_ == "gpt_action") {
+    // whichever camera read the tag: with bin_tag_camera "pi" this whole check (LiDAR U-box, reach, trim) was skipped and
+    // the can was released from a far-read pose 65 mm off, outside the bin
+    if (place_backend_ == "gpt_action") {
       // Use local LiDAR geometry at the dock, but do not read the AprilTag again after the one-time survey.
       stop_base();
       refine_bin_slots_from_scan();
@@ -9329,25 +9716,54 @@ private:
       bool base_moved_after_fix = false;
       // If shallow pocket mouth dock landed slightly short of the newly localized U-box centre (e.g. r_j1 = 340..415 mm),
       // creep strictly straight forward <= 85 mm along current dock heading when LiDAR footprint clearance stays >= 18 mm.
-      if (pocket && pocket_ctx_.side_place && dock_fix.valid && map_pose(rx0, ry0, ryaw0)) {
+      // (not on the fixed south dock: it faces along the bay, a forward creep does not shorten the sideways reach)
+      if (pocket && pocket_ctx_.side_place && !pocket_ctx_.fixed && dock_fix.valid && map_pose(rx0, ry0, ryaw0)) {
         const double bx_try = dock_fix.bx_center - 0.018 * dock_fix.u_hat_x;
         const double by_try = dock_fix.by_center - 0.018 * dock_fix.u_hat_y;
         const double r_j1_try = std::hypot(bx_try - arm_joint1_x_m_, by_try);
         if (r_j1_try > 0.334 && r_j1_try <= 0.425 && bx_try > 0.16 && std::abs(by_try) < 0.28) {
-          const double disc = 0.312 * 0.312 - by_try * by_try;
+          const double disc = 0.330 * 0.330 - by_try * by_try;
           if (disc > 0.01) {
             const double trim_m = std::clamp((bx_try - arm_joint1_x_m_) - std::sqrt(disc), 0.015, 0.085);
             const auto pts_trim = scan_points_base();
             double min_cl = 1e9;
             for (const auto & q : pts_trim) {
-              const double xb = q[0] - trim_m, yb = q[1];
-              const double ddx = std::max({footprint_[0] - xb, 0.0, xb - footprint_[1]});
-              const double ddy = std::max({footprint_[2] - yb, 0.0, yb - footprint_[3]});
+              // raw /scan hits the robot's own body ~55 mm behind the LiDAR (base_link (-0.09, 0)): a point inside the
+              // standing footprint is not an obstacle (it would already be touching). Counting it made the clearance
+              // exactly 0 on all 4 docks, while the bin lip ahead left 24..35 mm for the trim
+              if (q[0] >= footprint_[0] && q[0] <= footprint_[1] && q[1] >= footprint_[2] && q[1] <= footprint_[3]) {
+                continue;
+              }
+              // Distance to the entire translated footprint sweep, including the departure pose.
+              const double ddx = std::max({footprint_[0] - q[0], 0.0, q[0] - (footprint_[1] + trim_m)});
+              const double ddy = std::max({footprint_[2] - q[1], 0.0, q[1] - footprint_[3]});
               min_cl = std::min(min_cl, std::hypot(ddx, ddy));
             }
+            // the bin's own box from the LiDAR U-box just locked (its 25 mm front lip is below the LiDAR), not the
+            // costmap: bin_layer still draws the box at the tag pose 4..6 cm off, which refused the trim with 28 mm of
+            // real LiDAR clearance. Swept footprint vs the 196 x U-box-width box, base_link.
+            const double bux = dock_fix.u_hat_x, buy = dock_fix.u_hat_y;
+            const double bhd = 0.5 * bin_box_depth_m_, bhw = 0.5 * std::max(0.20, dock_fix.width_m);
+            auto box_dist = [&](double qx, double qy) {
+                const double du = (qx - dock_fix.bx_center) * bux + (qy - dock_fix.by_center) * buy;
+                const double dv = -(qx - dock_fix.bx_center) * buy + (qy - dock_fix.by_center) * bux;
+                return std::hypot(std::max(std::abs(du) - bhd, 0.0), std::max(std::abs(dv) - bhw, 0.0));
+              };
+            double box_cl = 1e9;
+            const double sx0 = footprint_[0], sx1 = footprint_[1] + trim_m, sy0 = footprint_[2], sy1 = footprint_[3];
+            for (int i = 0; i <= 40; ++i) {
+              const double f = i / 40.0, xs = sx0 + f * (sx1 - sx0), ys = sy0 + f * (sy1 - sy0);
+              box_cl = std::min({box_cl, box_dist(xs, sy0), box_dist(xs, sy1), box_dist(sx0, ys), box_dist(sx1, ys)});
+            }
+            for (double cu : {-bhd, bhd}) {   // a box corner inside the swept footprint
+              for (double cv : {-bhw, bhw}) {
+                const double kx = dock_fix.bx_center + cu * bux - cv * buy, ky = dock_fix.by_center + cu * buy + cv * bux;
+                if (kx >= sx0 && kx <= sx1 && ky >= sy0 && ky <= sy1) {box_cl = 0.0;}
+              }
+            }
+            min_cl = std::min(min_cl, box_cl);
             double tox = 0.0, toy = 0.0, tyoff = 0.0;
             if (!pts_trim.empty() && min_cl >= 0.018 &&
-              straight_path_clear(rx0, ry0, rx0 + trim_m * std::cos(ryaw0), ry0 + trim_m * std::sin(ryaw0), 0.005) &&
               map_to_odom(rx0 + trim_m * std::cos(ryaw0), ry0 + trim_m * std::sin(ryaw0), tox, toy, tyoff))
             {
               // Invalidate pre-motion base_link fix BEFORE moving, and preserve `pocket_ctx_.turn_ox/turn_oy` untouched!
@@ -9372,6 +9788,12 @@ private:
                 tag_label.c_str(), trim_m * 1000, r_j1_try * 1000, min_cl * 1000, tok ? "ok" : tout.c_str());
               emit_event("NAV", tbuf);
               if (abort_ || dropped_) {return false;}
+            } else {
+              char rbuf2[220];
+              std::snprintf(rbuf2, sizeof(rbuf2), "%s: pocket reach trim +%.0f mm refused (scan points=%zu, swept "
+                "clearance %.0f mm incl. U-box bin box %.0f mm; >= 18 mm and TF required)", tag_label.c_str(),
+                trim_m * 1000, pts_trim.size(), min_cl * 1000, box_cl * 1000);
+              emit_event("NAV", rbuf2);
             }
           }
         }
@@ -9400,7 +9822,7 @@ private:
             tag_label.c_str(), ryaw0 * 180.0 / M_PI, yaw_j1_0 * 180.0 / M_PI, r_j1_0 * 1000);
           emit_event("LOC3D", sbuf);
         } else if (!pocket && bx0 > 0.20 && r_j1_0 > 0.332 && r_j1_0 <= 0.620 && std::abs(by0) <= 0.26) {
-          // 0.470 / 0.20 / 0.16 -> 0.620 / 0.26 / 0.30 (2026-12-09, real 20261209-203137): just outside the old window
+          // 0.470 / 0.20 / 0.16 -> 0.620 / 0.26 / 0.30: just outside the old window
           // the full park below turned ~55 deg in place, drove 22 cm diagonally and turned back right in front of the
           // can bin, and a wheel hit it. Straight creep keeps the heading; joint1 takes the lateral offset.
           // Slightly short of reach (~34-46 cm from joint1) with a lateral offset (e.g. close-read shifted bin y by 6-9 cm):
@@ -9409,7 +9831,7 @@ private:
           if (disc > 0.01) {
             straight_fwd_m = std::clamp((bx0 - arm_joint1_x_m_) - std::sqrt(disc), 0.02, 0.30);
             // shortest creep that still leaves the bin centre inside the place clamp (r_j1 <= 0.338 m): tried when
-            // the full creep's drive line touches the bin (real 20261211-115859: skipped, PET dropped 3 cm short)
+            // the full creep's drive line touches the bin (skipped, PET dropped 3 cm short)
             const double disc_far = 0.335 * 0.335 - by0 * by0;
             straight_fwd_min_m = disc_far > 0.0 ?
               std::clamp((bx0 - arm_joint1_x_m_) - std::sqrt(disc_far), 0.02, straight_fwd_m) : straight_fwd_m;
@@ -9534,6 +9956,36 @@ private:
         const double rx_j1 = bx_center - arm_joint1_x_m_, ry_j1 = by_center;
         const double r_j1 = std::hypot(rx_j1, ry_j1);
         const double yaw_j1 = std::atan2(ry_j1, rx_j1);
+        // A pocket drop must reach the observed target itself. Silently clamping the radius can move the
+        // release point onto the bin wall (388 -> 338 mm). Keep holding so the
+        // delivery failure path can safely recover instead of opening at an unverified point.
+        // up to pocket_reach_tol_m past 0.338 the release is clamped to 0.338 on the same bearing: <= 25 mm short of the
+        // U-box centre keeps a 66 mm can inside the 196 x 246 mm box (357 mm refused; the 388 ->
+        // 338 mm wall hit was 50 mm short)
+        if (pocket && pocket_ctx_.side_place &&
+          (r_j1 < 0.260 || r_j1 > 0.338 + pocket_reach_tol_m_ || std::abs(yaw_j1) > 2.10))
+        {
+          char rbuf[240];
+          std::snprintf(rbuf, sizeof(rbuf),
+            "%s: observed pocket place target outside arm range (r_j1=%.0f mm, yaw=%+.0f deg) -> "
+            "no release; reposition or recover", tag_label.c_str(), r_j1 * 1000.0, yaw_j1 * 180.0 / M_PI);
+          emit_event("FAIL", rbuf);
+          // the bin pose itself was measured (U-box) and stays: only the reach failed, do not forget the bin
+          pocket_geometry_refused_ = true;
+          // the fixed south dock re-enters to the same stop: no re-dock there
+          if (!pocket_ctx_.fixed && dock_retry < pocket_redock_max_ && dock_fix.valid && !abort_ && !dropped_) {
+            emit_event("NAV", tag_label + ": measured target out of reach -> re-dock " + std::to_string(dock_retry + 1) +
+              "/" + std::to_string(pocket_redock_max_) + " using refreshed bin pose; keep holding");
+            stow_arm_home(true);
+            if (pocket_exit_retry(0.0, 0.0, 0.0, tag_label + "_reach_retry")) {
+              return deliver_item(latched_class, vla_prompt, dock_retry + 1);
+            }
+            abort_ = true;
+            publish_hold();
+            emit_event("HOLD_STOP", tag_label + ": re-dock exit failed -> hold carried item");
+          }
+          return false;
+        }
         if ((pocket && pocket_ctx_.side_place) || std::abs(yaw_j1) > 0.08) {
           if (r_j1 >= 0.22 && r_j1 <= 0.42 && std::abs(yaw_j1) <= 2.10) {
             const double r_clamped = std::clamp(r_j1, 0.260, 0.338);
@@ -9560,7 +10012,7 @@ private:
           emit_event("LOC3D", pbuf);
         }
         // no place target and the bin's near wall is past gpt_action's default spot (232 mm): the item would land on
-        // the floor in front of the bin (real 20261211-115859, bin centre 361 mm ahead) -> refuse instead of dropping
+        // the floor in front of the bin (bin centre 361 mm ahead) -> refuse instead of dropping
         if (!bin_place_xy && bx_center - 0.098 > 0.245) {
           char rbuf[200];
           std::snprintf(rbuf, sizeof(rbuf), "%s: bin centre (%.0f, %+.0f) mm is out of arm reach and the park move was "
@@ -9580,9 +10032,16 @@ private:
       const std::string r = run_gpt_action(
         class_word_for_tag(desired_tag, tag_can_, tag_paper_) + " 수거함에 넣어", gpt_place_timeout_s_, unused, pocket);
       stop_base();
+      bool reobserve_after_exit = false;
       if (r == "placed_in_bin_verified" || r == "placed_in_bin_unverified") {
         place_verified_ = judge_place(desired_tag, r == "placed_in_bin_verified");
-        if (!place_verified_ && r == "placed_in_bin_unverified") {recheck_floor_after_place(tag_label);}
+        if (!place_verified_ && r == "placed_in_bin_unverified") {
+          const auto & pc = gpt_place_check_;
+          reobserve_after_exit = !pc.contains("item_base_m") || !pc["item_base_m"].is_array() ||
+            pc["item_base_m"].size() < 2 || !pc.contains("robot_map_xyyaw") ||
+            !pc["robot_map_xyyaw"].is_array() || pc["robot_map_xyyaw"].size() < 3;
+          recheck_floor_after_place(tag_label);
+        }
       } else {
         place_verified_ = false;
         emit_event("FAIL", "bin place " + std::to_string(desired_tag) + ": " + r);
@@ -9599,21 +10058,105 @@ private:
           emit_event("HOLD_STOP", "pocket exit failed after placement -> blocking Nav2 for safety");
           return false;
         }
+        if (reobserve_after_exit && !abort_) {
+          emit_event("SEARCH", tag_label + ": unverified item has no 3D point -> fresh observation after pocket exit");
+          search_capture(tag_label + "_unlocated_after_exit");
+        }
         return true;
       }
       // back out the way it came in: a bin slot between the divider and the next bin (~0.48 m) has no room to
-      // turn in place, and Nav2 could not back out of it on its own (Isaac pocket trials 2026-12-06)
+      // turn in place, and Nav2 could not back out of it on its own
       trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit", true);
+      if (reobserve_after_exit && !abort_ && !stuck_) {
+        emit_event("SEARCH", tag_label + ": unverified item has no 3D point -> fresh observation after bin exit");
+        search_capture(tag_label + "_unlocated_after_exit");
+      }
       return true;
     }
     if (place_backend_ == "vla") {
       // Trained SmolVLA `bin_approach_and_place` leg (uses Front Pi Camera V2 dynamically inside `vla_infer_worker.py`)
       if (pocket) {pocket_ctx_.state = PocketState::AT_PLACE;}
-      const auto pre_bl = capture_bin_pre_release_baseline(desired_tag);
       const std::string place_prompt =
         desired_tag == tag_can_ ? "place the can into the can recycling bin" :
         desired_tag == tag_paper_ ? "place the paper pack into the paper recycling bin" :
         "place the pet bottle into the pet recycling bin";
+      const double c_b = std::cos(bin->yaw), s_b = std::sin(bin->yaw);
+      const double cx = bin->x - bin_center_from_tag_m_ * c_b, cy = bin->y - bin_center_from_tag_m_ * s_b;
+      double mx = 0, my = 0, myaw = 0;
+      const bool have_pose = map_pose(mx, my, myaw);
+      const double off_deg = have_pose ? std::abs(std::remainder(myaw - bin->yaw, 2.0 * M_PI)) * 180.0 / M_PI : 0.0;
+      const double before = have_pose ? std::hypot(cx - mx, cy - my) : -1.0;
+      // straight-on stop still farther than the trained dock: glide in along the tag normal. A diagonal multi-angle
+      // dock (> 10 deg off the tag) is left as it is: no turn next to the bins
+      if (!pocket && vla_bin_dock_m_ > 0.0 && have_pose && off_deg <= 10.0 && before > vla_bin_dock_m_ + 0.03) {
+        const std::vector<double> dock{cx - vla_bin_dock_m_ * c_b, cy - vla_bin_dock_m_ * s_b, bin->yaw};
+        const bool ok = approach_straight_map(dock, tag_label + "_vla_dock");
+        const double after = map_pose(mx, my, myaw) ? std::hypot(cx - mx, cy - my) : -1.0;
+        char dbuf[220];
+        std::snprintf(dbuf, sizeof(dbuf), "%s: VLA place dock %s: %.0f -> %.0f mm from the bin centre (want %.0f, "
+          "heading %+.0f deg off the tag)", tag_label.c_str(), ok ? "ok" : "not reached", before * 1000, after * 1000,
+          vla_bin_dock_m_ * 1000, std::remainder(myaw - bin->yaw, 2.0 * M_PI) * 180.0 / M_PI);
+        emit_event("NAV", dbuf);
+      } else if (!pocket && have_pose) {
+        char dbuf[200];
+        std::snprintf(dbuf, sizeof(dbuf), "%s: VLA place from the dock as it stands: %.0f mm from the bin centre, "
+          "%.0f deg off the tag", tag_label.c_str(), before * 1000, off_deg);
+        emit_event("NAV", dbuf);
+      }
+      // south pocket (the bin beside the fixed dock): SmolVLA only places straight ahead -> straight along the bay until
+      // the bin centre is abeam, a 90 deg turn in place to face it, glide straight in to vla_bin_dock_m; after the
+      // release the same glide back and the turn back onto the inbound heading, then the usual straight pocket exit.
+      // Only these two turns in the bay (LiDAR-swept check in turn_in_place). A can was lowered
+      // 0.19 m straight ahead on the floor. 90 deg (not the bearing to the bin, +112..114 deg from the dock): the turn
+      // stays square to the bay walls
+      double pocket_turn = 0.0, pocket_glide = 0.0;
+      if (pocket && have_pose && vla_bin_dock_m_ > 0.0) {
+        const double c0 = std::cos(myaw), s0 = std::sin(myaw);
+        const double along = c0 * (cx - mx) + s0 * (cy - my), side = -s0 * (cx - mx) + c0 * (cy - my);
+        double shift = 0.0;
+        if (std::abs(along) > 0.01) {
+          double sx = 0, sy = 0, syaw = 0;
+          reverse_straight(tag_label, std::abs(along), "VLA pocket: bin centre abeam", along < 0.0 ? -1 : 1);
+          if (map_pose(sx, sy, syaw)) {shift = std::hypot(sx - mx, sy - my);}
+        }
+        const double dyaw = side >= 0.0 ? M_PI / 2.0 : -M_PI / 2.0;
+        double tx = 0, ty = 0, tyaw = 0;
+        map_pose(tx, ty, tyaw);
+        const bool turned = turn_in_place(dyaw);
+        double ax = 0, ay = 0, ayaw = 0;
+        map_pose(ax, ay, ayaw);
+        pocket_turn = turned ? dyaw : std::remainder(ayaw - tyaw, 2.0 * M_PI);
+        // straight ahead on the turned heading to vla_bin_dock_m short of the bin centre (no re-aim at the centre)
+        const double ca = std::cos(ayaw), sa = std::sin(ayaw);
+        const double d_al = ca * (cx - ax) + sa * (cy - ay), d_lat = -sa * (cx - ax) + ca * (cy - ay);
+        bool glided = false;
+        if (turned && d_al > vla_bin_dock_m_ + 0.03) {
+          const double g = d_al - vla_bin_dock_m_;
+          glided = approach_straight_map({ax + g * ca, ay + g * sa, ayaw}, tag_label + "_vla_pocket_dock");
+        }
+        double bx = 0, by = 0, byaw = 0;
+        map_pose(bx, by, byaw);
+        pocket_glide = std::hypot(bx - ax, by - ay);
+        char dbuf[300];
+        std::snprintf(dbuf, sizeof(dbuf), "%s: VLA pocket place: %s %.0f mm to the bin centre abeam, turn %+.0f deg %s, "
+          "glide %.0f mm (%s): %.0f -> %.0f mm from the bin centre, %+.0f mm sideways", tag_label.c_str(),
+          along < 0.0 ? "back" : "ahead", shift * 1000, dyaw * 180.0 / M_PI, turned ? "ok" : "REFUSED",
+          pocket_glide * 1000, glided ? "ok" : "none", before * 1000, std::hypot(cx - bx, cy - by) * 1000, d_lat * 1000);
+        emit_event("NAV", dbuf);
+      }
+      // undo the pocket turn + glide before the straight pocket exit (it backs out along the inbound heading)
+      auto pocket_unturn = [&]() {
+          if (!pocket || (std::abs(pocket_turn) < 0.02 && pocket_glide < 0.01)) {return true;}
+          if (pocket_glide >= 0.01) {reverse_straight(tag_label, pocket_glide, "VLA pocket glide back");}
+          double ox = 0, oy = 0, oyaw = 0;
+          const double back = odom_pose(ox, oy, oyaw) ?
+            std::remainder(pocket_ctx_.yaw_in_odom - oyaw, 2.0 * M_PI) : -pocket_turn;
+          const bool ok = std::abs(back) < 0.03 || turn_in_place(back);
+          emit_event("NAV", tag_label + ": VLA pocket place: turn back onto the bay heading " +
+            std::string(ok ? "ok" : "REFUSED"));
+          return ok;
+        };
+      const auto pre_bl = capture_bin_pre_release_baseline(desired_tag);
       carrying_ = false;
       set_rgbd(true);
       move_arm_and_gripper(kVlaBinPlaceStart, gripper_close_m_, 2.0);
@@ -9622,6 +10165,7 @@ private:
       if (vla_res != "DONE") {
         set_rgbd(false);
         emit_event("FAIL", "vla bin place " + std::to_string(desired_tag) + ": " + vla_res);
+        pocket_unturn();
         if (!pocket) {
           trail_retrace(tag_label, bin_exit_retrace_m_, "bin exit", true);
         }
@@ -9636,6 +10180,7 @@ private:
       set_rgbd(false);
       stow_arm_home(false);
       if (pocket) {
+        pocket_unturn();
         if (!pocket_exit_retry(bin->x, bin->y, bin->yaw, "bin_pocket_" + std::to_string(desired_tag))) {
           abort_ = true;
           publish_hold();
@@ -9869,12 +10414,129 @@ private:
         break;   // the spot was in view and nothing stands there
       }
     }
+    if (saw_floor && t.height_m < verify_flat_max_h_m_ && target_type_tags_.count(t.id)) {
+      // a flat item the VLM already confirmed as trash sits at the depth threshold (min_height 24 mm): a floor fit a few
+      // mm high hides it (30 mm carton, verify floor offset +8 mm, "gone" 3x, never picked) ->
+      // let the pick model judge from the image instead of dropping the target
+      char fbuf[200];
+      std::snprintf(fbuf, sizeof(fbuf), "target #%d: depth re-check sees bare floor but the item is flat (h %.0f mm < %.0f) "
+        "and VLM-confirmed -> pick from the look view anyway", t.id, t.height_m * 1000, verify_flat_max_h_m_ * 1000);
+      emit_event("VERIFY", fbuf);
+      return SpotCheck::UNSEEN;
+    }
     if (saw_floor) {
       emit_event("VERIFY", "target #" + std::to_string(t.id) + " gone: bare floor at its position");
       return SpotCheck::GONE;
     }
     emit_event("VERIFY", "target #" + std::to_string(t.id) + " not visible in any re-check posture; VLA from look");
     return SpotCheck::UNSEEN;
+  }
+
+  // VLA only: after the depth re-check, put the base where SmolVLA reaches (vla_want_standoff ahead, or the side
+  // ring for a turret pick). Before the first try and again before every retry (the try may have pushed the item).
+  // force (retries): trim even inside the wide grasp ring -- the policy only reaches its trained spot
+  void vla_trim_before_pick(const factrio_interfaces::msg::TrashTarget & cur, SpotCheck seen,
+    std::array<double, 4> & obs_q, const std::string & label, bool force = false)
+  {
+    // Identical to Gemini/gpt_action: once VERIFY (`seen == SpotCheck::FOUND`) confirms the target inside the
+    // `[0.218, 0.335] m` grasp ring from `obs_q`, go straight into `attempt_pick(..., obs_q)` without extra base moves!
+    if (pick_backend_ == "vla" && !skip_nav_) {
+      double rx = 0, ry = 0, ryaw = 0;
+      double r_cur = 0.0, j1_cur = 0.0;
+      const bool verified_in_ring = !force && (seen == SpotCheck::FOUND) &&
+        map_pose(rx, ry, ryaw) && target_from_joint1(cur.position, r_cur, j1_cur) &&
+        r_cur >= 0.218 && r_cur <= 0.335 &&
+        std::abs(std::remainder(j1_cur - obs_q[0], 2.0 * M_PI)) <= 0.24;
+      if (!verified_in_ring && map_pose(rx, ry, ryaw) && target_from_joint1(cur.position, r_cur, j1_cur)) {
+        const bool is_turret_approach =
+          (std::abs(obs_q[0] - kLookPose[0]) > 0.10) || (std::abs(j1_cur) > 0.14);
+        if (is_turret_approach) {
+          // Side-reach / turret pick (`|joint1| > ~8 deg`): NEVER turn the chassis perpendicular or reset joint1 to 0!
+          // Slide purely forward/back along `ryaw` only if `joint1` needs >= 18 mm along-track shift to match
+          // `cur`'s close-range axis, then re-aim `obs_q[0] = j1_fresh` directly at `cur.position`.
+          double desired_ray = ryaw + j1_cur;
+          if (const auto ax = target_axis(cur)) {
+            const double r_a = *ax, r_b = std::remainder(*ax + M_PI, 2.0 * M_PI);
+            desired_ray = (std::abs(std::remainder(r_a - desired_ray, 2.0 * M_PI)) <=
+              std::abs(std::remainder(r_b - desired_ray, 2.0 * M_PI))) ? r_a : r_b;
+          }
+          const double jx_want = cur.position.x - r_cur * std::cos(desired_ray);
+          const double jy_want = cur.position.y - r_cur * std::sin(desired_ray);
+          const double px_want = jx_want - arm_joint1_x_m_ * std::cos(ryaw);
+          const double py_want = jy_want - arm_joint1_x_m_ * std::sin(ryaw);
+          const double along = std::cos(ryaw) * (px_want - rx) + std::sin(ryaw) * (py_want - ry);
+          if (std::abs(along) > 0.018 && std::abs(along) <= 0.10) {
+            const double sx = rx + along * std::cos(ryaw), sy = ry + along * std::sin(ryaw);
+            double ox = 0, oy = 0, yoff = 0;
+            if (!footprint_wall_hit(sx, sy, ryaw) && map_to_odom(sx, sy, ox, oy, yoff)) {
+              ApproachPoint::Goal trim;
+              trim.target.header.frame_id = "odom";
+              trim.target.header.stamp = now();
+              trim.target.point.x = ox;
+              trim.target.point.y = oy;
+              trim.standoff_m = 0.0;
+              trim.camera_offset_m = 0.0;
+              trim.reverse_max_m = (along < 0.0 && rear_blocked(rx, ry, ryaw, 0.12).empty()) ? 0.12 : 0.0;
+              trim.align_final_yaw = true;
+              trim.final_yaw = ryaw + yoff;
+              std::string trim_out;
+              call_approach(trim, label + "_vla_side_trim", trim_out);
+            }
+          }
+          double r_f = r_cur, j1_f = j1_cur;
+          if (target_from_joint1(cur.position, r_f, j1_f)) {
+            obs_q = {std::clamp(j1_f, -2.95, 2.95), kLookPose[1], kLookPose[2], kLookPose[3]};
+            if (!dry_run_) {
+              move_arm_wait(obs_q);
+              wait_arm_still(3.0, 0.2, 0.002);
+            }
+          }
+        } else {
+          const double want_s = vla_want_standoff(cur);
+          const double dist = std::hypot(cur.position.x - rx, cur.position.y - ry);
+          const double bearing = std::remainder(std::atan2(cur.position.y - ry, cur.position.x - rx) - ryaw, 2.0 * M_PI);
+          if (std::abs(bearing) > 2.0 * M_PI / 180.0 || std::abs(dist - want_s) > 0.012) {
+            double ox = 0, oy = 0, yoff = 0;
+            if (map_to_odom(cur.position.x, cur.position.y, ox, oy, yoff)) {
+              ApproachPoint::Goal trim;
+              trim.target.header.frame_id = "odom";
+              trim.target.header.stamp = now();
+              trim.target.point.x = ox;
+              trim.target.point.y = oy;
+              trim.standoff_m = want_s;
+              trim.camera_offset_m = 0.0;
+              trim.reverse_max_m = rear_blocked(rx, ry, ryaw, 0.08).empty() ? 0.08 : 0.0;
+              trim.align_final_yaw = false;
+              std::string trim_out;
+              call_approach(trim, label + "_vla_trim", trim_out);
+              if (!dry_run_) {
+                move_arm_wait(kLookPose);
+                wait_arm_still(3.0, 0.2, 0.002);
+              }
+              obs_q = kLookPose;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // the target as the last verify_target capture measured it (close range)
+  void refresh_verified_target(factrio_interfaces::msg::TrashTarget & cur)
+  {
+    const int match_id = (last_verified_target_id_ >= 0) ? last_verified_target_id_ : cur.id;
+    for (const auto & rt : registry()) {
+      if (rt.id == match_id) {
+        cur.position = rt.position;
+        cur.height_m = rt.height_m;
+        cur.length_m = rt.length_m;
+        cur.width_m = rt.width_m;
+        cur.yaw_rad = rt.yaw_rad;
+        cur.n_obs = rt.n_obs;
+        cur.n_pts = rt.n_pts;
+        break;
+      }
+    }
   }
 
   struct GraspCheckVerdict
@@ -9972,7 +10634,7 @@ private:
   // held item always shows up in the right / upper part of the wrist image 55-200 mm away (the gripper body itself is
   // nearer, ~30-55 mm), while an empty gripper at the carry pose sees far background there. The ROI covers the side
   // too: a paper pack gripped lying sideways sat right of the gripper, below the first (upper-middle only) ROI, and was
-  // dropped as "empty" (Isaac 20261210-100640, truth z 0.34 m). Isaac bags 2026-12-09/10: held >= 0.37 of the ROI
+  // dropped as "empty" (truth z 0.34 m). Isaac bags: held >= 0.37 of the ROI
   // (1466 frames incl. that pack), empty at carry / look 0.03, frozen frame <= 0.08; empty at the low pick pose with
   // the missed item on the floor in view 0.21 -> checked at the carry pose only. Isaac sometimes re-sends an old
   // frozen wrist image (byte-identical, gripper empty) while an item is held, so: HELD as soon as one frame shows the
@@ -10054,7 +10716,7 @@ private:
   }
 
   // gpt_action_node is up: it publishes /gpt_action/result. Not the /gpt_action/instruction subscriber count: a bag
-  // recorder subscribes too (Isaac 20261210-095600: BAG=1 VLA run waited 5 s per pick for a gpt check never coming)
+  // recorder subscribes too (BAG=1 VLA run waited 5 s per pick for a gpt check never coming)
   bool gpt_action_running()
   {
     return count_publishers("/gpt_action/result") > 0;
@@ -10074,7 +10736,7 @@ private:
   // Scan postures at the current base pose (stop-and-shoot); false only on abort.
   bool run_search_scan(
     const std::string & vp_label, const std::vector<double> & postures_flat,
-    bool stop_on_confirmed_due = false)
+    bool stop_on_confirmed_due = false, bool stop_on_requirements = false)
   {
     const size_t n = postures_flat.size() / 4;
     emit_event("SEARCH", vp_label + ": scanning " + std::to_string(n) + " frames");
@@ -10107,6 +10769,11 @@ private:
       }
       sleep_ros(search_settle_s_);
       ok += search_capture(label) ? 1 : 0;
+      if (stop_on_requirements && k + 1 < n && initial_search_ready(has_vlm_cand_check)) {
+        emit_event("SEARCH", vp_label + ": confirmed requirements ready at " + label +
+          " -> remaining scan frames deferred to recovery");
+        break;
+      }
       if (stop_on_confirmed_due && k + 1 < n) {
         drain_candidate_checks(0.0);
         if (confirmed_due_targets(has_vlm_cand_check) >= 1) {
@@ -10151,7 +10818,7 @@ private:
   }
 
   // a newer target next to one given up on (skipped / failed): the drive scan keeps seeing the item left on the floor
-  // and its blob drifts into a new id (Isaac 2026-12-08: skipped carton #4 came back as #7 and #9, PET #1 as #5 and
+  // and its blob drifts into a new id (skipped carton #4 came back as #7 and #9, PET #1 as #5 and
   // #10, each visited again). Same item -> not due.
   bool near_given_up(const factrio_interfaces::msg::TrashTarget & t,
     const std::vector<factrio_interfaces::msg::TrashTarget> & reg) const
@@ -10176,7 +10843,7 @@ private:
   // next candidate: shortest Nav2 plan to its approach goal (select_by_path), else / without one the
   // straight line from the robot (map). Every candidate's plan and straight-line distance go to the events.
   // trash within bin_route_radius_m of a known bin's stop (or the pocket entry): it narrows the way to the bins, where
-  // Nav2 got stuck behind it (Isaac / loopback 2026-12-07: 0-1/9 legs past trash at (0.80, 0.37) into the bin row)
+  // Nav2 got stuck behind it (0-1/9 legs past trash at (0.80, 0.37) into the bin row)
   bool blocks_bin_route(double x, double y)
   {
     for (int tid : {tag_can_, tag_pet_, tag_paper_}) {
@@ -10538,6 +11205,18 @@ private:
         best = t;
       }
     }
+    // A deferred delivery item must not outrank a confirmed pickup blockage. Inspect the
+    // reserved approach only when the selected target has no executable approach plan.
+    if (planner && best) {
+      const auto entry = std::find_if(entries.begin(), entries.end(),
+        [&](const Entry & e) {return e.t->id == best->id;});
+      if (entry != entries.end() && !entry->plan) {
+        queue_pick_blocker(*best);
+        for (const auto & t : due) {
+          if (t.id == priority_target_id_) {return t;}
+        }
+      }
+    }
     if (due.size() > 1) {
       emit_event("SEARCH", "next target #" + std::to_string(best->id) + " (" +
         (planner ? "shortest plan" : "straight line") + "): " + log);
@@ -10675,7 +11354,7 @@ private:
   {
     const double tx = t.position.x, ty = t.position.y;
     // a target reached through the corridor hubs (NW bay from the east) is entered from the last hub: bearing, turns and
-    // distance from there. From the robot (bin 30 dock, Isaac 20261209-165624) the bearing pointed +153 deg and the
+    // distance from there. From the robot (bin 30 dock) the bearing pointed +153 deg and the
     // candidates parked diagonally at the North partition corner (Nav2 stalled 260 s); straight in from the hub is
     // what the leg bank plans (NW items: stop due south, yaw +90 deg, all legs ok).
     if (const auto wps = corridor_waypoints_for(rx, ry, tx, ty); !wps.empty()) {
@@ -10722,7 +11401,7 @@ private:
         const double py = jy - arm_joint1_x_m_ * s;
         // At `(px, py)` `t` is already unmarked ("approaching"): ignore `t`'s own circular disc, check all real walls/LiDAR,
         // PLUS require >= 55 mm extra front-bumper wall clearance so side-reach never parks nose-first < 4 cm from a wall
-        // where `bumper_guard` blocks the final glide (real 20261210-162400 target_2 facing North wall at +97 deg, 3.3 cm)!
+        // where `bumper_guard` blocks the final glide (target_2 facing North wall at +97 deg, 3.3 cm)!
         if (footprint_wall_hit_except(px, py, yaw, tx, ty, self_disc_r)) {return;}
         if (footprint_wall_hit_except(px + 0.055 * c, py + 0.055 * s, yaw, tx, ty, self_disc_r)) {return;}
         if (footprint_hit(discs, px, py, yaw) != nullptr) {return;}
@@ -10926,10 +11605,10 @@ private:
       const double post_turn = omni_turret ? std::abs(std::remainder(to_bins_dir - c.yaw, 2.0 * M_PI)) : 0.0;
       // room around the body at the Nav2 stop, the leg bank's stop rule (tools/leg_bank: the approach direction with
       // the most wall room; 512/512 legs ok). Without it the turn terms parked target #2 (-143, 1045) mm at +123 deg,
-      // 9 cm off the North partition corner (Nav2 stalled 260 s, Isaac 20261209-165624); +90 deg has 22 cm.
+      // 9 cm off the North partition corner (Nav2 stalled 260 s); +90 deg has 22 cm.
       // a stop the approach controller reaches straight (short leg, no Nav2) needs no room for Nav2: with the term the
-      // start pose's +18 deg side reach 0.2 m away lost to a +36 deg one behind a depart turn (Isaac 20261209-174634,
-      // Nav2 stalled twice beside the start)
+      // start pose's +18 deg side reach 0.2 m away lost to a +36 deg one behind a depart turn
+      // (Nav2 stalled twice beside the start)
       const bool short_leg = short_leg_direct_m_ > 0.0 &&
         std::hypot(c.nav_x - rx, c.nav_y - ry) <= short_leg_direct_m_;
       const double room = short_leg ? stop_room_max_m_ : stop_room(c.nav_x, c.nav_y, c.yaw);
@@ -11326,6 +12005,23 @@ private:
     return n;
   }
 
+  bool initial_search_ready(bool require_vlm_confirm)
+  {
+    drain_candidate_checks(0.0);
+    std::set<int> types;
+    int count = 0;
+    const auto reg = registry();
+    for (const auto & t : reg) {
+      if (t.n_obs < pick_min_obs_ || !target_due(t) || near_given_up(t, reg) ||
+        bin_at(t.position.x, t.position.y) >= 0 ||
+        (require_vlm_confirm && !vlm_confirmed_ids_.count(t.id))) {continue;}
+      ++count;
+      if (const auto it = target_type_tags_.find(t.id); it != target_type_tags_.end()) {types.insert(it->second);}
+    }
+    return requires_all_trash_types() ?
+      types.count(tag_can_) && types.count(tag_pet_) && types.count(tag_paper_) : count >= target_trash_count_;
+  }
+
   int confirmed_due_targets(bool require_vlm_confirm)
   {
     int n = 0;
@@ -11402,8 +12098,40 @@ private:
 
   // Approach to a target failed (Nav2 could not reach it): `blocked` for blocked_retry_s (it stays an obstacle
   // in the costmaps), `skipped` after target_block_max failures.
+  // Conservative reserved floor envelope for the two axial pickup approaches. This is a routing
+  // reservation, never evidence that an actual arm/base path is executable.
+  bool reserves_pick_access(const factrio_interfaces::msg::TrashTarget & t, double x, double y, double radius) const
+  {
+    return factrio_mission::in_pick_access(x - t.position.x, y - t.position.y, target_axis(t), radius);
+  }
+
+  void queue_pick_blocker(const factrio_interfaces::msg::TrashTarget & t)
+  {
+    double rx, ry, yaw;
+    if (abort_ || carrying_ || !map_pose(rx, ry, yaw)) {return;}
+    double best = 1e9;
+    int blocker = -1;
+    for (const auto & o : registry()) {
+      const int fails = deferred_fails_at(o.position.x, o.position.y);
+      if (o.id == t.id || !target_due(o) || o.n_obs < pick_min_obs_ || fails <= 0 || fails >= 2 ||
+        bin_at(o.position.x, o.position.y) >= 0 ||
+        (count_publishers("/gpt_action/candidate_check") > 0 && !vlm_confirmed_ids_.count(o.id))) {continue;}
+      const double radius = 0.5 * std::max<double>(o.length_m, o.width_m) + 0.035;
+      if (!reserves_pick_access(t, o.position.x, o.position.y, radius)) {continue;}
+      const double d = std::hypot(o.position.x - rx, o.position.y - ry);
+      if (d < best) {best = d; blocker = o.id;}
+    }
+    if (blocker >= 0) {
+      priority_target_id_ = blocker;
+      priority_reason_ = "set-down item occupies pickup access of #" + std::to_string(t.id) +
+        "; clear suspected blocker before retry (full motion checks still required)";
+      emit_event("SEARCH", "priority #" + std::to_string(blocker) + ": " + priority_reason_);
+    }
+  }
+
   void block_target(const factrio_interfaces::msg::TrashTarget & t)
   {
+    queue_pick_blocker(t);
     const int n = ++target_blocks_[t.id];
     if (n >= target_block_max_) {
       target_blocks_[t.id] = 0;
@@ -11442,7 +12170,7 @@ private:
     return !abort_;
   }
 
-  // Retry pass (2026-12-08, "finish the mission, bounded"): nothing left to try and still short of `need` items ->
+  // Retry pass ("finish the mission, bounded"): nothing left to try and still short of `need` items ->
   // up to retry_passes times, re-open every failed / skipped / blocked target that is not a bin (a picked, gone or
   // duplicate-gone one stays closed), with fresh blocked / budget counters, and give exploration retry_explore_viewpoints
   // / retry_explore_budget_s more (blocked viewpoints forgotten: a moved obstacle may have freed them). false = no pass
@@ -11598,9 +12326,41 @@ private:
       return false;
     }
     auto gh_future = approach_client_->async_send_goal(goal);
-    if (gh_future.wait_for(5s) != std::future_status::ready) {return false;}
+    if (gh_future.wait_for(5s) != std::future_status::ready) {
+      // the goal can still reach the controller late over Wi-Fi and drive on its own; the next goal is then
+      // rejected as busy (pocket_entry straight drive answered after 5 s, ran 5 s while the
+      // mission had moved on, the bay entry was rejected and the can went to the floor) -> cancel it
+      approach_client_->async_cancel_all_goals();
+      if (gh_future.wait_for(5s) == std::future_status::ready) {
+        if (auto late = gh_future.get()) {
+          auto res = approach_client_->async_get_result(late);
+          approach_client_->async_cancel_goal(late);
+          res.wait_for(3s);
+        }
+      }
+      approach_client_->async_cancel_all_goals();
+      stop_base();
+      outcome = "no goal response in 5 s (cancelled)";
+      emit_event("NAV", label + ": approach goal not acknowledged in 5 s -> cancelled (no late goal left running)");
+      return false;
+    }
     auto gh = gh_future.get();
-    if (!gh) {return false;}
+    if (!gh) {
+      // rejected = the controller is still busy with an earlier goal: cancel it and send once more
+      emit_event("NAV", label + ": approach goal rejected (controller busy) -> cancel the running goal, resend once");
+      approach_client_->async_cancel_all_goals();
+      sleep_abortable(0.6);
+      if (abort_) {outcome = "aborted"; return false;}
+      gh_future = approach_client_->async_send_goal(goal);
+      if (gh_future.wait_for(5s) != std::future_status::ready) {
+        approach_client_->async_cancel_all_goals();
+        stop_base();
+        outcome = "no goal response in 5 s (cancelled)";
+        return false;
+      }
+      gh = gh_future.get();
+      if (!gh) {return false;}
+    }
     auto res_future = approach_client_->async_get_result(gh);
     const auto timer = ros_timer();
     outcome = "timeout";
@@ -11640,7 +12400,7 @@ private:
   // keep_marked: the target stays in the costmaps during the Nav2 leg (the path goes round it instead of over
   // it) and is unmarked only for the final approach_point
   // in_reach_ok: false on a re-approach (the pick asked for another direction: the jaws could not span the item
-  // from here, Isaac 2026-12-08) -> always drive
+  // from here) -> always drive
   bool approach_target(const factrio_interfaces::msg::TrashTarget & t, const std::string & label,
     bool keep_marked = false, bool in_reach_ok = true)
   {
@@ -11872,7 +12632,7 @@ private:
   }
 
   // the item of target `id` got away again (missed grasp, after the lift, on the way, set down). It is never given
-  // up (2026-12-09: a lost item is found again and picked again): true = back to `candidate` now; false = it got away
+  // up (a lost item is found again and picked again): true = back to `candidate` now; false = it got away
   // target_pick_max times or more in a row, so it waits `blocked` for blocked_retry_s and the other items go first.
   // A re-found item far from its pick spot gets a new id (handle_drop); the run budget bounds the whole loop.
   bool lost_item_retry(int id, const std::string & label)
@@ -11958,7 +12718,6 @@ private:
       std::lock_guard<std::mutex> lock(bin_mutex_);
       bins_.clear();   // bins may have been moved since the last run
       locked_bin_tags_.clear();
-      bin_survey_complete_ = false;
       bin_ubox_poses_.clear();
       bin_forget_gen_.clear();
       far_votes_.clear();
@@ -11983,7 +12742,7 @@ private:
         drain_candidate_checks(4.5);
         const int n_open = open_targets();
         const auto seen_types = known_candidate_types();
-        if (requires_all_trash_types() ? seen_types.size() >= 3 : n_open >= target_trash_count_) {
+        if (initial_search_ready(count_publishers("/gpt_action/candidate_check") > 0)) {
           emit_event("SEARCH", vp_label + " skipped: requirement already represented (" +
             std::to_string(n_open) + " open candidates, " + std::to_string(seen_types.size()) +
             "/3 known classes)");
@@ -12006,7 +12765,7 @@ private:
         }
       }
       if (postures.size() < 4) {continue;}
-      if (!run_search_scan(vp_label, postures)) {break;}
+      if (!run_search_scan(vp_label, postures, false, skip_viewpoints_when_found_ && pick_enabled_)) {break;}
     }
     if (abort_) {return;}
     std::this_thread::sleep_for(300ms);   // last registry message
@@ -12022,19 +12781,18 @@ private:
       if (placed >= 2) {
         emit_event("LOC3D", "bins placed by the far reads, no survey | bins: " + bins_text());
       } else if (!bin_survey_at_start_) {
-        // trash can still shut the floor to the bins (real run_1796637474: 60 s of failed survey legs, nothing read):
+        // trash can still shut the floor to the bins (60 s of failed survey legs, nothing read):
         // an unread bin is read when an item goes there
         emit_event("LOC3D", "no bin survey now: unread bins are read on the way to place | bins: " + bins_text());
       } else {
         survey_bins();
       }
-      bin_survey_complete_ = true;
     } else if (bin_far_look_.size() >= 3 && pick_enabled_ && enable_drop_leg_) {
       // read the bin slots from afar once, before the first pick: no bin look legs later
       bool all = true;
       for (int tid : {tag_can_, tag_pet_, tag_paper_}) {all = all && known_bin(tid).has_value();}
       // already within bin_far_look_skip_m: no Nav2 leg, only a checked turn to its heading. A failed leg that ended
-      // within bin_far_look_near_m reads there (real run_1796611327: two stalled legs, the tags were never read)
+      // within bin_far_look_near_m reads there (two stalled legs, the tags were never read)
       auto near_far_look = [this](double radius) {
           double x = 0, y = 0, yaw = 0;
           if (!map_pose(x, y, yaw) || std::hypot(bin_far_look_[0] - x, bin_far_look_[1] - y) > radius) {
@@ -12049,7 +12807,7 @@ private:
           emit_event("NAV", buf);
           return true;
         };
-      // the leg failed or its goal was blocked (trash next to it, real run_1796620726): read from where the robot
+      // the leg failed or its goal was blocked (trash next to it): read from where the robot
       // stands, turned toward the middle slot when that turn is clear; tags up to bin_far_max_range_m count
       auto read_here = [this]() {
           double x = 0, y = 0, yaw = 0;
@@ -12069,13 +12827,10 @@ private:
       {
         // the low stow hides the front Pi camera: tuck high (gripper open) while reading
         move_arm_and_gripper(kCarryPose, gripper_open_m_, 1.5);
-        set_pi_tags(true);
-        sleep_abortable(3.0);
-        set_pi_tags(false);
+        pi_tag_read(3.0, "bin_far_look");
         stow_arm_home(false);
       }
     }
-    bin_survey_complete_ = true;
     emit_event("LOC3D", "bins after search: " + bins_text());
     // ---- 1b. not enough found by the fixed scans: explore unseen floor
     if (!explore(target_trash_count_, "after the fixed scans")) {return;}
@@ -12117,11 +12872,45 @@ private:
         break;
       }
       if (skip_if_bin(*t)) {continue;}
+      // Destination acquisition must precede grasp: the wrist camera cannot read tags while
+      // holding trash. Deferred surveying means targeted lookup here, never lookup suppression.
+      if (enable_drop_leg_) {
+        std::vector<int> required_bins;
+        const auto type = target_type_tags_.find(t->id);
+        if (type != target_type_tags_.end()) {required_bins.push_back(type->second);}
+        else {required_bins = {tag_can_, tag_pet_, tag_paper_};}
+        bool looked = false;   // the look poses once per pre-pick lookup, not once per unread bin
+        for (int tid : required_bins) {
+          if (usable_bin(tid)) {continue;}
+          emit_event("LOC3D", "before picking #" + std::to_string(t->id) +
+            ": acquire destination tag " + std::to_string(tid) + " with empty gripper");
+          stow_arm_home(false);
+          const auto destination = (looked && !prepick_bin_slot_stops_) ? std::optional<BinPose>{} :
+            find_bin(tid, prepick_bin_slot_stops_, !looked);
+          looked = true;
+          if (pocket_ctx_.state != PocketState::OUTSIDE && !abort_) {
+            if (!pocket_exit_retry(0.0, 0.0, 0.0, "pre_pick_bin_lookup")) {abort_ = true;}
+          }
+          if (!destination && !abort_ && !stuck_ && !prepick_bin_slot_stops_) {
+            emit_event("LOC3D", "before picking #" + std::to_string(t->id) + ": tag " + std::to_string(tid) +
+              " unread from the look poses -> pick anyway, read it with the Pi camera at the slot stops while carrying");
+            continue;
+          }
+          if (!destination || abort_ || stuck_) {
+            stop_base();
+            abort_ = true;
+            publish_hold();
+            emit_event("HOLD_STOP", "destination tag " + std::to_string(tid) +
+              " not acquired before pick -> no grasp, no floor fallback; target remains required");
+            return;
+          }
+        }
+      }
       ++item_no;
       const std::string label = "target_" + std::to_string(t->id);
       // it stays in the costmaps during the Nav2 leg (approach_target keep_marked) and becomes "approaching"
       // (off the costmaps) only for the final approach_point: unmarked from the start, Nav2 planned straight
-      // over it from the far side and pushed the item 0.6 m away (Isaac run 23, paper pack). The outcome below
+      // over it from the far side and pushed the item 0.6 m away (paper pack). The outcome below
       // replaces the status.
       // approach -> look re-check -> pick. pick_bad_orientation / pick_out_of_reach: re-approach with the pose
       // gpt_action measured (lying object: along its long axis), up to pick_reposition_max times
@@ -12214,22 +13003,10 @@ private:
           break;
         }
         // Refresh close-range target coordinates measured during verify_target (both gpt_action and VLA!), and re-check
-        // `skip_if_bin` so an item already inside a recycling bin or a bin-rim depth blob (real 20261210-144738 #5) is
+        // `skip_if_bin` so an item already inside a recycling bin or a bin-rim depth blob (#5) is
         // never picked out of the bin!
         if (seen == SpotCheck::FOUND) {
-          const int match_id = (last_verified_target_id_ >= 0) ? last_verified_target_id_ : cur.id;
-          for (const auto & rt : registry()) {
-            if (rt.id == match_id) {
-              cur.position = rt.position;
-              cur.height_m = rt.height_m;
-              cur.length_m = rt.length_m;
-              cur.width_m = rt.width_m;
-              cur.yaw_rad = rt.yaw_rad;
-              cur.n_obs = rt.n_obs;
-              cur.n_pts = rt.n_pts;
-              break;
-            }
-          }
+          refresh_verified_target(cur);
           if (skip_if_bin(cur)) {
             gpt_prefetch_drop("verified target lies inside a recycling bin");
             stow_arm_home(false);
@@ -12238,100 +13015,60 @@ private:
             break;
           }
         }
-        // Identical to Gemini/gpt_action: once VERIFY (`seen == SpotCheck::FOUND`) confirms the target inside the
-        // `[0.218, 0.335] m` grasp ring from `obs_q`, go straight into `attempt_pick(..., obs_q)` without extra base moves!
-        if (pick_backend_ == "vla" && !skip_nav_) {
-          double rx = 0, ry = 0, ryaw = 0;
-          double r_cur = 0.0, j1_cur = 0.0;
-          const bool verified_in_ring = (seen == SpotCheck::FOUND) &&
-            map_pose(rx, ry, ryaw) && target_from_joint1(cur.position, r_cur, j1_cur) &&
-            r_cur >= 0.218 && r_cur <= 0.335 &&
-            std::abs(std::remainder(j1_cur - obs_q[0], 2.0 * M_PI)) <= 0.24;
-          if (!verified_in_ring && map_pose(rx, ry, ryaw) && target_from_joint1(cur.position, r_cur, j1_cur)) {
-            const bool is_turret_approach =
-              (std::abs(obs_q[0] - kLookPose[0]) > 0.10) || (std::abs(j1_cur) > 0.14);
-            if (is_turret_approach) {
-              // Side-reach / turret pick (`|joint1| > ~8 deg`): NEVER turn the chassis perpendicular or reset joint1 to 0!
-              // Slide purely forward/back along `ryaw` only if `joint1` needs >= 18 mm along-track shift to match
-              // `cur`'s close-range axis, then re-aim `obs_q[0] = j1_fresh` directly at `cur.position`.
-              double desired_ray = ryaw + j1_cur;
-              if (const auto ax = target_axis(cur)) {
-                const double r_a = *ax, r_b = std::remainder(*ax + M_PI, 2.0 * M_PI);
-                desired_ray = (std::abs(std::remainder(r_a - desired_ray, 2.0 * M_PI)) <=
-                  std::abs(std::remainder(r_b - desired_ray, 2.0 * M_PI))) ? r_a : r_b;
+        vla_trim_before_pick(cur, seen, obs_q, label);
+        // VLA retries: depth re-check first, the failed try may have pushed the item (retries
+        // from the same stop closed empty 3x, then HOLD on the same target). Off the reach spot by > 20 mm -> trim the
+        // base again; bare floor -> stop retrying here
+        std::function<bool(std::array<double, 4> &)> before_retry;
+        if (pick_backend_ == "vla") {
+          before_retry = [this, &cur, &label](std::array<double, 4> & q) {
+              const auto prev = cur.position;
+              std::array<double, 4> vq = q;
+              const SpotCheck s = verify_target(cur, vq);
+              if (abort_) {return false;}
+              if (s == SpotCheck::GONE) {
+                emit_event("PICK", label + ": retry re-check: bare floor at target #" + std::to_string(cur.id) +
+                  " -> no more tries from here");
+                return false;
               }
-              const double jx_want = cur.position.x - r_cur * std::cos(desired_ray);
-              const double jy_want = cur.position.y - r_cur * std::sin(desired_ray);
-              const double px_want = jx_want - arm_joint1_x_m_ * std::cos(ryaw);
-              const double py_want = jy_want - arm_joint1_x_m_ * std::sin(ryaw);
-              const double along = std::cos(ryaw) * (px_want - rx) + std::sin(ryaw) * (py_want - ry);
-              if (std::abs(along) > 0.018 && std::abs(along) <= 0.10) {
-                const double sx = rx + along * std::cos(ryaw), sy = ry + along * std::sin(ryaw);
-                double ox = 0, oy = 0, yoff = 0;
-                if (!footprint_wall_hit(sx, sy, ryaw) && map_to_odom(sx, sy, ox, oy, yoff)) {
-                  ApproachPoint::Goal trim;
-                  trim.target.header.frame_id = "odom";
-                  trim.target.header.stamp = now();
-                  trim.target.point.x = ox;
-                  trim.target.point.y = oy;
-                  trim.standoff_m = 0.0;
-                  trim.camera_offset_m = 0.0;
-                  trim.reverse_max_m = (along < 0.0 && rear_blocked(rx, ry, ryaw, 0.12).empty()) ? 0.12 : 0.0;
-                  trim.align_final_yaw = true;
-                  trim.final_yaw = ryaw + yoff;
-                  std::string trim_out;
-                  call_approach(trim, label + "_vla_side_trim", trim_out);
-                }
+              if (s != SpotCheck::FOUND) {return true;}   // not in view: retry from the look pose as before
+              refresh_verified_target(cur);
+              q = vq;
+              const double moved = std::hypot(cur.position.x - prev.x, cur.position.y - prev.y);
+              double rx = 0, ry = 0, ryaw = 0, r_j = 0, j1 = 0, off = moved;
+              if (map_pose(rx, ry, ryaw) && target_from_joint1(cur.position, r_j, j1) && std::abs(j1) <= 0.14) {
+                // nose-on: distance from the spot the policy reaches (vla_want_standoff straight ahead)
+                const double want = vla_want_standoff(cur);
+                off = std::hypot(cur.position.x - (rx + want * std::cos(ryaw)), cur.position.y - (ry + want * std::sin(ryaw)));
               }
-              double r_f = r_cur, j1_f = j1_cur;
-              if (target_from_joint1(cur.position, r_f, j1_f)) {
-                obs_q = {std::clamp(j1_f, -2.95, 2.95), kLookPose[1], kLookPose[2], kLookPose[3]};
-                if (!dry_run_) {
-                  move_arm_wait(obs_q);
-                  wait_arm_still(3.0, 0.2, 0.002);
-                }
-              }
-            } else {
-              const double want_s = vla_want_standoff(cur);
-              const double dist = std::hypot(cur.position.x - rx, cur.position.y - ry);
-              const double bearing = std::remainder(std::atan2(cur.position.y - ry, cur.position.x - rx) - ryaw, 2.0 * M_PI);
-              if (std::abs(bearing) > 2.0 * M_PI / 180.0 || std::abs(dist - want_s) > 0.012) {
-                double ox = 0, oy = 0, yoff = 0;
-                if (map_to_odom(cur.position.x, cur.position.y, ox, oy, yoff)) {
-                  ApproachPoint::Goal trim;
-                  trim.target.header.frame_id = "odom";
-                  trim.target.header.stamp = now();
-                  trim.target.point.x = ox;
-                  trim.target.point.y = oy;
-                  trim.standoff_m = want_s;
-                  trim.camera_offset_m = 0.0;
-                  trim.reverse_max_m = rear_blocked(rx, ry, ryaw, 0.08).empty() ? 0.08 : 0.0;
-                  trim.align_final_yaw = false;
-                  std::string trim_out;
-                  call_approach(trim, label + "_vla_trim", trim_out);
-                  if (!dry_run_) {
-                    move_arm_wait(kLookPose);
-                    wait_arm_still(3.0, 0.2, 0.002);
-                  }
-                  obs_q = kLookPose;
-                }
-              }
-            }
-          }
+              char buf[200];
+              std::snprintf(buf, sizeof(buf), "%s: retry re-check: target #%d moved %.0f mm, %.0f mm off the reach spot%s",
+                label.c_str(), cur.id, moved * 1000, off * 1000, off > 0.020 ? " -> base trim" : "");
+              emit_event("PICK", buf, off * 1000);
+              if (off > 0.020) {vla_trim_before_pick(cur, s, q, label + "_retry", true);}
+              return !abort_;
+            };
         }
         latched_class.clear();
-        res = attempt_pick(vla_prompt, item_no, label, latched_class, obs_q, true);
+        res = attempt_pick(vla_prompt, item_no, label, latched_class, obs_q, true, before_retry);
         inline_slid = false;
         if (res != PickOutcome::REPOSITION) {break;}
         update_target_from_gpt(cur);
         if (skip_if_bin(cur)) {
-          // VLM localized an item already placed inside a recycling bin (real 20261210-144738 target #5 -> (1660, 297) mm inside bin 30)
+          // VLM localized an item already placed inside a recycling bin (target #5 -> (1660, 297) mm inside bin 30)
           stow_arm_home(false);
           retrace_approach(label);
           next_target_now = true;
           break;
         }
-        const auto axis = target_axis(cur);
+        auto axis = target_axis(cur);
+        if (!axis && gpt_reject_reason_.find("joint_margin") != std::string::npos) {
+          double x, y, yaw;
+          if (map_pose(x, y, yaw)) {
+            axis = std::atan2(cur.position.y - y - arm_joint1_x_m_ * std::sin(yaw),
+              cur.position.x - x - arm_joint1_x_m_ * std::cos(yaw));
+          }
+        }
         // Fast inline straight-slide realignment: if a <= 160 mm forward/back glide along the current chassis heading puts
         // `joint1` straight onto `*axis` within `[225, 330] mm` reach without hitting walls/chassis/other trash, glide
         // in place via `approach_controller` instead of backing out 250 mm and running a full Nav2 loop!
@@ -12349,8 +13086,8 @@ private:
               };
             // small turn in place (dh) + straight slide along the new heading, so joint1 lands on the item's axis within
             // reach. dh = 0 is the old slide; with the item straight ahead (nose-on) only a turn changes the arm's view
-            // angle, so the old slide never fired and the robot backed out 250 mm and ran Nav2 again (Isaac 20261209-
-            // 161127 / -163007). Cost: |slide| + 0.25 m/rad * |dh|
+            // angle, so the old slide never fired and the robot backed out 250 mm and ran Nav2 again.
+            // Cost: |slide| + 0.25 m/rad * |dh|
             double best_cost = 1e9, best_slide = 1e9, best_r = 0.0, best_j1 = 0.0, best_dh = 0.0;
             for (double dh : {0.0, 0.10, -0.10, 0.20, -0.20, 0.30, -0.30, 0.40, -0.40, 0.52, -0.52, 0.61, -0.61}) {
               const double ryaw = ryaw0 + dh;
@@ -12361,10 +13098,15 @@ private:
               for (double a_end : {*axis, *axis + M_PI}) {
                 const double j1_new = std::remainder(a_end - ryaw, 2.0 * M_PI);
                 const double det = std::sin(j1_new);
-                if (std::abs(j1_new) > 2.50 || std::abs(det) < 0.25) {continue;}
+                const bool margin_trim = gpt_reject_reason_.find("joint_margin") != std::string::npos &&
+                  std::abs(dh) < 1e-6 && std::abs(j1_new) < 0.25;
+                if (std::abs(j1_new) > 2.50 || (std::abs(det) < 0.25 && !margin_trim)) {continue;}
                 const double ca = std::cos(a_end), sa = std::sin(a_end);
-                const double slide = (dx * sa - dy * ca) / det;
-                const double r_new = (c * dy - s * dx) / det;
+                const double forward = c * dx + s * dy, lateral = -s * dx + c * dy;
+                const auto trim = factrio_mission::joint_margin_trim(forward, lateral);
+                if (margin_trim && !trim) {continue;}
+                const double slide = margin_trim ? *trim : (dx * sa - dy * ca) / det;
+                const double r_new = margin_trim ? std::hypot(forward - slide, lateral) : (c * dy - s * dx) / det;
                 if (std::abs(slide) > 0.16 || r_new < 0.225 || r_new > 0.330) {continue;}
                 if (std::abs(dh) < 1e-6 && std::abs(slide) < 0.015) {continue;}   // nothing to do: same pose failed
                 if (slide < 0.0 && !rear_blocked(rx, ry, ryaw, -slide + 0.02).empty()) {continue;}
@@ -12511,7 +13253,7 @@ private:
       }
       retrace_approach(label, true);   // gpt_action's image grasp check runs meanwhile
       // the carry fold deliver_item starts with, done now so it also overlaps the image check (its frame was taken
-      // before the pick result): real run 20261209-115209 waited 1.3 s for the check, then folded 4.4 s
+      // before the pick result): waited 1.3 s for the check, then folded 4.4 s
       if (enable_drop_leg_) {stow_arm_home(true);}
       const auto gverdict = grasp_check();
       uint64_t fold_samples = 0;
@@ -12575,8 +13317,8 @@ private:
         if (trust_gripper_on_transparent_ && is_transparent_target && gs.fresh && fold_steady &&
           gs.pos_m >= transparent_hold_min_m_ && gs.pos_m <= tr_hi)
         {
-          // Clear PET plastic lets the wrist camera see carpet right through the bottle body (real 20261209-203137:
-          // PET held at 6.5 mm for 9 s, GPT said empty, mid-air open dropped it). Keep jaws closed when settled and
+          // Clear PET plastic lets the wrist camera see carpet right through the bottle body
+          // (PET held at 6.5 mm for 9 s, GPT said empty, mid-air open dropped it). Keep jaws closed when settled and
           // steady across the carry fold in [1.0, 17.0] mm; bin placement check still verifies 3D delivery.
           const nlohmann::json gdec = {
             {"frame", gverdict.frame_id}, {"img_status", "empty"}, {"transparent", is_transparent_target},
@@ -12600,7 +13342,7 @@ private:
             return;
           }
           // the minimal retrace kept the robot beside the item (forward path clear): back out along the approach now,
-          // before the item is drawn again (Isaac 20261209-142358: left `failed` beside it -> Start occupied, 18
+          // before the item is drawn again (left `failed` beside it -> Start occupied, 18
           // approach directions of the next target refused)
           approach_start_valid_ = approach_start_saved;
           retrace_approach(label);
@@ -12674,7 +13416,7 @@ private:
           lost_item_retry(t->id, label);
           const int dfails = record_delivery_fail_spot(drop_x_, drop_y_, prev_dfails);
           if (dfails >= 2) {
-            // the same item only when it is the one candidate at the set-down spot (2026-12-08 GPT review: several
+            // the same item only when it is the one candidate at the set-down spot (several
             // near it = cannot tell which, skip none and leave them deferred)
             std::vector<int> near;
             for (const auto & cand : registry()) {
@@ -12706,7 +13448,7 @@ private:
         // the gripper is empty now: read that bin's tag with the wrist camera before the next pick (while carrying only
         // the Pi camera may look, and it may not see the tag / not exist in the sim)
         // ... unless trash lies right beside the robot: driving off to the bin look first left the robot boxed in by
-        // those marks (real 20261209-200819: set down beside #0/#2, then no Nav2 plan out of there, stuck). Pick the
+        // those marks (set down beside #0/#2, then no Nav2 plan out of there, stuck). Pick the
         // nearest one first; the bin's tag is read again on the way to the next delivery.
         bool needs_close_read = false;
         if (last_deliver_tag_ >= 0) {
@@ -12817,7 +13559,7 @@ private:
       (user_instruction.empty() || user_instruction.find("시작") != std::string::npos) ?
       "pick nearest trash" : user_instruction;
     // ROS time / wall time: 1 on the robot, the real-time factor under Isaac (use_sim_time). Isaac can be slow for a
-    // few seconds right after the stack comes up (scenario suite S02 2026-12-08: 0.33 at the start): measure again
+    // few seconds right after the stack comes up (0.33 at the start): measure again
     // every 2 s for up to clock_wait_s before refusing
     double rate = measure_clock_rate(1.0);
     for (double waited = 0.0; min_clock_rate_ > 0.0 && rate < min_clock_rate_ && waited < clock_wait_s_ && !abort_;
@@ -12841,7 +13583,7 @@ private:
 
     // Wait for both Nav2 (/navigate_to_pose) AND RPi hardware DDS endpoints (/arm_controller/joint_trajectory,
     // /gripper_controller/joint_trajectory, /joint_states) BEFORE emitting START or moving v1_00: over Wi-Fi FastDDS a
-    // freshly spawned mission_node needs 10-30 s of UDP EDP matching (real 20261209-113235: v1_00..04 ran before
+    // freshly spawned mission_node needs 10-30 s of UDP EDP matching (v1_00..04 ran before
     // arm_pub_ matched RPi, so the arm never moved and battery logged n/a).
     if (!dry_run_) {
       if (!skip_nav_) {
@@ -13053,6 +13795,7 @@ private:
   std::deque<std::pair<std::chrono::steady_clock::time_point, double>> gripper_current_hist_;   // |A|
   double grasp_current_min_a_{0.10};
   double grasp_current_window_s_{0.3};
+  double grasp_current_close_margin_m_{0.0005};
   bool depth_grasp_check_{true};
   double depth_grasp_window_s_{2.5};
   double depth_grasp_body_mm_{55.0};
@@ -13157,6 +13900,7 @@ private:
   std::chrono::steady_clock::time_point last_base_motion_tp_{};
   double pi_cam_yaw_bias_rad_{0.0};
   double bin_tag_max_wall_res_m_{0.032};
+  double bin_far_max_wall_res_m_{0.05};
   bool rear_cam_check_enabled_{true};
   double rear_cam_min_dist_m_{0.03}, rear_cam_stop_margin_m_{0.060};
   int rear_cam_min_pts_{14};
@@ -13263,7 +14007,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr gpt_result_sub_;
   std::mutex gpt_mutex_;
   std::string gpt_result_;
-  double bin_nav_standoff_m_{0.45};
+  double bin_nav_standoff_m_{0.40};
   std::vector<double> bin_look_flat_;
   std::vector<double> bin_slots_flat_;
   std::vector<double> bin_slots_nominal_flat_;
@@ -13281,11 +14025,22 @@ private:
   bool corridor_waypoints_enabled_{true};
   double corridor_wp_handoff_m_{0.20};
   double pocket_stage_m_{0.20};
-  double short_leg_direct_m_{0.50};
+  bool pocket_candidate_planning_{false};
+  bool pocket_fixed_{true};
+  std::vector<double> pocket_fixed_stage_{1.26, 0.05, -90.0}, pocket_fixed_dock_{1.26, -0.27, -90.0};
+  double pocket_fixed_clear_m_{0.018};
+  double short_leg_direct_m_{0.25};
   std::vector<double> corridor_hubs_xy_{-0.08, 0.30, 0.55, 0.28, 1.05, 0.30, 0.98, 0.78};
   double bin_route_radius_m_{0.60}, bin_direct_max_m_{1.0};
   double bin_route_detour_max_m_{0.40}, bin_block_line_m_{0.45};
   bool bin_survey_at_start_{false};
+  bool prepick_bin_slot_stops_{false};
+  double pocket_mouth_rj1_m_{0.312};
+  double pocket_reach_tol_m_{0.025};
+  int pocket_redock_max_{2};
+  double turn_scan_pad_m_{0.01};
+  double pi_tag_connect_s_{12.0};
+  double verify_flat_max_h_m_{0.035};
   int bin_block_swap_max_{2}, bin_block_swaps_{0};
   int priority_target_id_{-1};
   std::string priority_reason_;   // event text for the priority pick
@@ -13320,6 +14075,7 @@ private:
     PocketState state{PocketState::OUTSIDE};
     int slot{-1};
     bool side_place{false};
+    bool fixed{false};   // entered by pocket_enter_fixed (fixed stage -> dock, facing along the bay)
     double entry_ox{0.0}, entry_oy{0.0};
     double turn_ox{0.0}, turn_oy{0.0};
     double yaw_in_odom{0.0}, yaw_place_odom{0.0};
@@ -13356,7 +14112,6 @@ private:
   std::mutex bin_mutex_;
   std::map<int, BinSum> bins_;
   std::set<int> locked_bin_tags_;
-  bool bin_survey_complete_{false};
   std::map<int, DockUBoxEntry> bin_ubox_poses_;
   std::map<int, uint64_t> bin_forget_gen_;
   std::mutex targets_mutex_;
@@ -13364,6 +14119,7 @@ private:
   std::mutex map_mutex_;
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr map_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr costmap_sub_;
+  std::atomic<uint64_t> costmap_rx_{0};
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr costmap_;
   bool goal_trash_check_{true};
   double goal_trash_margin_m_{0.03};
@@ -13387,6 +14143,7 @@ private:
   double drop_x_{0.0}, drop_y_{0.0};
   int drop_scans_{0};
   int bin_nav_retries_{1};
+  double vla_bin_dock_m_{0.235};
   double bin_center_from_tag_m_{0.0965};
   double bin_box_length_m_{0.246}, bin_box_depth_m_{0.196};
   size_t last_bin_marks_{0};

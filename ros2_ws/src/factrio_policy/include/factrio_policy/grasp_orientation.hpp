@@ -81,8 +81,8 @@ inline Footprint footprint_pca(const std::vector<std::array<double, 2>> & xy, si
 }
 
 // `xy` and `f` in base_link; joint1 sits at (joint1_x, 0). The span is taken over the points the finger pads can
-// touch: within +-pad_half_m of the grasp centre along joint1 -> item. The whole footprint overstated it (Isaac
-// 2026-12-08: a 114 x 46 mm carton 16 deg off the arm read 63.4 mm > 63 mm, twice pick_bad_orientation).
+// touch: within +-pad_half_m of the grasp centre along joint1 -> item. The whole footprint overstated it
+// (a 114 x 46 mm carton 16 deg off the arm read 63.4 mm > 63 mm, twice pick_bad_orientation).
 inline JawCheck check_jaw(
   const Footprint & f, const std::vector<std::array<double, 2>> & xy, double joint1_x, double grip_max_width_m,
   double pad_half_m = 0.020)

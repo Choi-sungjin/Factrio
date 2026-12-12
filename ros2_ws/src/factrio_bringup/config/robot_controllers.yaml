@@ -2,7 +2,7 @@
 # Single source for the base calibration and limits (was motor_accel_tuning.yaml); `mtune` re-applies
 # this file live (scripts/apply_motor_params.sh).
 # Copied from the robot's ~/waffle_mpx turtlebot3_manipulation_bringup/config/hardware_controller_manager.yaml
-# (2026-12-04, motor-tuned multipliers and limits), with the base controller swapped for
+# (motor-tuned multipliers and limits), with the base controller swapped for
 # factrio_base_controller/GyroDiffDriveController: same controller name, same /cmd_vel and /odom
 # topics, but odometry rotation comes from the OpenCR gyro (wheel odometry over-counted in-place turns
 # by 4.2 % ccw / 0.5 % cw on the arena carpet; gyro 0.8 % / 0.2 %, see logs/odom_imu/).
@@ -29,11 +29,11 @@ diff_drive_controller:
     wheel_separation: 0.288
     wheel_radius: 0.033
     # Calibrated on 2.550 kg Wrist-D435 robot:
-    # - Straight tape measure (2026-12-03, 2 unsaturated runs at 0.220 m/s):
+    # - Straight tape measure (2 unsaturated runs at 0.220 m/s):
     #     Run 2: real 0.420 m vs odom 0.41355 m (at 0.9517) -> 0.9665
     #     Run 3: real 0.425 m vs odom 0.41909 m (at 0.9517) -> 0.9651
     #     Mean radius multiplier = 0.9658 (r_eff = 31.87 mm, +/-0.3 mm repeatability)
-    # - +/-90 deg spin vs IMU (2026-12-02): ratio (r_mult / sep_mult) = 1 / 1.0480 -> sep_mult = 1.0480 * 0.9658 = 1.0122
+    # - +/-90 deg spin vs IMU: ratio (r_mult / sep_mult) = 1 / 1.0480 -> sep_mult = 1.0480 * 0.9658 = 1.0122
     #   (with gyro odometry the separation only matters for wheel commands and the pre-bias window)
     wheel_separation_multiplier: 1.0122
     left_wheel_radius_multiplier: 0.9658
@@ -49,7 +49,7 @@ diff_drive_controller:
     # Limits: same names and sign rules as diff_drive_controller
     #   max_deceleration, max_acceleration_reverse, min_jerk <= 0; the others >= 0
     # Velocity caps [m/s, rad/s] (0.220 m/s keeps both wheels below 0.229 m/s true saturation at r_eff = 31.41 mm so
-    # outer wheel never saturates and clips turning curvature on corridor arcs; 2026-12-10 real run 162400 verified)
+    # outer wheel never saturates and clips turning curvature on corridor arcs; verified on the real robot)
     linear.x.max_velocity: 0.220
     linear.x.min_velocity: -0.20
     angular.z.max_velocity: 0.95
@@ -75,8 +75,8 @@ diff_drive_controller:
     imu_sensor_name: imu
     imu_yaw_sign: 1.0          # /imu angular_velocity.z matched the lidar turn sign on the real robot
     # gyro scale per turn direction = lidar turn / gyro turn, in-place turns on the arena carpet
-    # (logs/odom_imu/20261204-120010.csv: ccw 1083.6/1094.7 deg over 2 turns, cw 1435.8/1442.1 deg over 4;
-    #  check run 20261204-121003.csv: odom vs lidar -0.3 % ccw, -0.1 % cw)
+    # (odom vs IMU log: ccw 1083.6/1094.7 deg over 2 turns, cw 1435.8/1442.1 deg over 4;
+    #  check: odom vs lidar -0.3 % ccw, -0.1 % cw)
     imu_yaw_scale_ccw: 0.9899
     imu_yaw_scale_cw: 0.9957
     imu_bias_time_s: 5.0       # keep the robot still for the first 5 s after bringup
@@ -91,7 +91,7 @@ imu_broadcaster:
     sensor_name: imu
 
 # OpenCR battery (hardware sensor "battery") -> /battery_broadcaster/values (control_msgs/Float64Values, order as
-# below). Below ~11.6 V the arm servos drop out under load (real run 20261208-223806: OpenCR feedback lost while
+# below). Below ~11.6 V the arm servos drop out under load (OpenCR feedback lost while
 # turning with a bottle held). 2 Hz is plenty over Wi-Fi.
 battery_broadcaster:
   ros__parameters:
@@ -105,7 +105,7 @@ arm_controller:
     state_interfaces: [position, velocity]
     # a new trajectory starts from the last commanded state, not the measured one: the drives lag the command, so
     # restarting each 10 Hz VLA step from the lagging measurement pulled the target back and the arm braked every step
-    # (Isaac 2026-12-11: arm speed dips 29.8% of moving samples -> 8.0% with this, 0% with VLA chunk blending)
+    # (arm speed dips 29.8% of moving samples -> 8.0% with this, 0% with VLA chunk blending)
     interpolate_from_desired_state: true
 
 gripper_controller:

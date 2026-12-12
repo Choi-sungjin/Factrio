@@ -52,7 +52,7 @@ public:
     min_range_ = declare_parameter<double>("min_range", 0.10);
     // Two-regime continuous front margin:
     //   - Fine parking (vx <= front_fine_vx_ = 0.085 m/s): max(0.032, 0.014 + 0.28 * vx) <= 38 mm, allowing 0.33 m bin
-    //     parking (~44 mm clearance) cleanly without premature zeroing (real 20261210-162400 deadlocked at 61 mm).
+    //     parking (~44 mm clearance) cleanly without premature zeroing (deadlocked at 61 mm).
     //   - Cruise braking (vx > front_fine_vx_): 0.038 + front_gain_s_ * (vx - front_fine_vx_) -> 148 mm at 0.21 m/s.
     front_min_m_ = declare_parameter<double>("front_min_m", 0.032);
     front_base_m_ = declare_parameter<double>("front_base_m", 0.014);

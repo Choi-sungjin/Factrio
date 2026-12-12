@@ -27,6 +27,10 @@ factrio_log() {
     *) color="$_FC_INFO" ;;
   esac
   printf '%s%s [%s] [%s] %s%s\n' "$color" "$(date +%H:%M:%S)" "$level" "$app" "$message" "$_FC_RESET"
+  # launcher steps (node start / ready / stop) also go to the run folder for tools/mission_digest.py
+  if [[ -n "${FACTRIO_LAUNCH_LOG:-}" ]]; then
+    printf '%s [%s] [%s] %s\n' "$(date +%s.%N)" "$level" "$app" "$message" >> "$FACTRIO_LAUNCH_LOG" 2>/dev/null || true
+  fi
 }
 
 factrio_banner() {

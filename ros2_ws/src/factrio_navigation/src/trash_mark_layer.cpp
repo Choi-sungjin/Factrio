@@ -1,7 +1,7 @@
 // Nav2 costmap layer: floor trash marked by the camera search -> lethal discs in the costmap.
 //
 // The LiDAR plane is 142 mm above the floor, so a standing 250 mL can (133 mm) and anything lying down
-// is invisible to the obstacle layer (measured on the real robot and in Isaac, 2026-12-04; a standing
+// is invisible to the obstacle layer (measured on the real robot and in Isaac; a standing
 // PET bottle shows only 2 beams at 0.55 m). Without this layer Nav2 plans straight over the trash.
 //
 // Input: factrio_interfaces/TrashTargets (the merged registry, map frame). Every message replaces the

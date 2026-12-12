@@ -6,7 +6,7 @@ velocity_smoother:
     smoothing_frequency: 30.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.25, 0.0, 1.10]   # 0.21 -> 0.25 (2026-12-09)
+    max_velocity: [0.25, 0.0, 1.10]   # 0.21 -> 0.25
     min_velocity: [-0.18, 0.0, -1.10]
     max_accel: [0.26, 0.0, 1.10]
     max_decel: [-0.30, 0.0, -1.40]

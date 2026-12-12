@@ -9,8 +9,11 @@
   <!-- viewpoint_planner_node for the mission's exploration loop (explore_enabled); false = fixed scans only -->
   <arg name="viewpoint_planner" default="true"/>
   <arg name="use_sim_time" default="false"/>   <!-- true with Isaac (/clock) -->
+  <!-- wrist camera vs LiDAR calibration; Isaac: camera_calib_sim.yaml -->
+  <arg name="camera_calib" default="$(find-pkg-share factrio_perception)/config/camera_calib_real.yaml"/>
   <node pkg="factrio_perception" exec="trash_search_node" name="trash_search_node" output="screen">
     <param from="$(var params)"/>
+    <param from="$(var camera_calib)"/>
     <param name="save_dir" value="$(var save_dir)"/>
     <param name="resume_file" value="$(var resume_file)"/>
     <param name="use_sim_time" value="$(var use_sim_time)"/>
