@@ -363,7 +363,7 @@ def _call_gemini_api(
 ) -> dict[str, Any]:
     url = f'{GEMINI_API_BASE}/models/{model}:generateContent'
     gen_cfg: dict[str, Any] = {'temperature': 0.2}
-    if '2.5' in model or '3' in model:
+    if any(tok in model.lower() for tok in ('2.5', '3', 'carbon')):
         budget_map = {'none': 0, 'minimal': 512, 'low': 1024, 'medium': 4096, 'high': 8192}
         if reasoning_effort in budget_map:
             gen_cfg['thinkingConfig'] = {'thinkingBudget': budget_map[reasoning_effort]}
@@ -614,14 +614,14 @@ def _call_anthropic_api(
 def _estimate_cost(model: str, service_tier: str, tot_in: int, tot_cached: int, tot_out: int) -> float:
     # Approximate dashboard rates ($/1M tokens)
     ml = model.lower()
-    if 'claude' in ml:
+    if 'claude' in ml or 'fable' in ml:
         if 'haiku' in ml:
             rate_in, rate_cch, rate_out = 0.80, 0.08, 4.00
         elif 'opus' in ml:
             rate_in, rate_cch, rate_out = 15.00, 1.50, 75.00
-        else:  # sonnet
+        else:  # sonnet / fable5.2
             rate_in, rate_cch, rate_out = 3.00, 0.30, 15.00
-    elif 'gemini' in ml:
+    elif 'gemini' in ml or 'carbon' in ml:
         if 'lite' in ml:
             rate_in, rate_cch, rate_out = 0.10, 0.025, 0.40
         elif 'pro' in ml:
@@ -653,18 +653,18 @@ def main() -> int:
     args = ap.parse_args()
 
     provider = args.provider
+    ml = args.model.lower()
     if provider == 'auto':
-        ml = args.model.lower()
-        if ml.startswith('gemini'):
+        if ml.startswith(('gemini', 'carbon')):
             provider = 'gemini'
-        elif ml.startswith('claude'):
+        elif ml.startswith(('claude', 'fable')):
             provider = 'anthropic'
         else:
             provider = 'openai'
-    elif provider == 'gemini' and not args.model.lower().startswith('gemini'):
-        args.model = os.environ.get('ASTRA_GEMINI_MODEL', 'gemini-2.5-flash')
-    elif provider == 'anthropic' and not args.model.lower().startswith('claude'):
-        args.model = os.environ.get('ASTRA_ANTHROPIC_MODEL', 'claude-sonnet-4-5')
+    elif provider == 'gemini' and not ml.startswith(('gemini', 'carbon')):
+        args.model = os.environ.get('ASTRA_GEMINI_MODEL', 'carbon')
+    elif provider == 'anthropic' and not ml.startswith(('claude', 'fable')):
+        args.model = os.environ.get('ASTRA_ANTHROPIC_MODEL', 'fable5.2')
 
     api_key = _load_api_key(provider)
     agents_md = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'AGENTS.md'
