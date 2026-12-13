@@ -1,86 +1,279 @@
-# Factrio
-TurtleBot3와 OpenMANIPULATOR-X로 지정된 물품을 찾아 운반하고 하역하는 자율 물류 로봇 프로젝트입니다.
+# Factrio — GPT-6.2-Sol 브랜치
 
-미션: 분리수거 로봇 — 지시된 재활용품(캔/페트병/종이팩)을 VLM으로 골라 해당 수거함에 배치합니다.
+바닥의 재활용 쓰레기(캔·페트병·종이팩)를 찾아 지정 수거함(Tag 30=can, Tag 31=pet, Tag 32=paper)에 분리수거한 뒤 시작 위치로 복귀하는 TurtleBot3 Waffle Pi + OpenMANIPULATOR-X 미션입니다. 이 브랜치는 탐색·대상 확인·3D 파지 좌표 계산·하역 판단·예외 복구 전체를 **GPT-6.2-Sol**(`gpt-6.2-sol`, OpenAI Responses API + MCP 도구) 에이전트가 단일 루프로 수행하는 구성입니다.
 
-Isaac Sim 미션 환경을 새 PC에 그대로 꾸리고 로컬 모델(VLA)을 평가하는 방법은 [mission/README.md](mission/README.md)에 있습니다.
+| 항목 | 이 브랜치 |
+|---|---|
+| 대상 확인·집기·하역 | `mission_agent.py` (GPT-6.2-Sol 멀티모달 추론) + `session_node.py` (MCP 백엔드 · 해석적 IK) |
+| 탐색 | 3단 360° 파노라마(`scan_panorama`) → 방향별 정밀 재촬영(`inspect_bearing`) + 픽셀 3D 측정(`measure_pixel`) |
+| 이동 | SLAM 지도 + AMCL + Nav2(MPPI + `TrashMarkLayer`) + 단거리 `move_base` |
+| 안전 | Pi 로컬 50 Hz `lidar_estop`(C++17), 후진 전 `look_back` 바닥 확인, Nav2 `collision_monitor` |
 
-## 구조
+## 결과
+
+- **Isaac Sim 자율 완주 (`single` 레이아웃):** 3/3 수거·투입 및 시작 좌표 `stow` 복귀 자율 완주 (`logs/videos/isaac_sim_single_3d_complete.mp4`, `logs/rosbags/rosbag_single_sim_complete/` MCAP + `mission_log.jsonl`)
+- **실물 로봇 스택 (Ubuntu 26.04 + ROS 2 Lyrical):** 라즈베리파이(`d435_bridge` + `pi_cam_bridge` + `lidar_estop` + `ros2_control` 5개 컨트롤러) ↔ PC Docker(`factrio:lyrical`, Nav2 + `pupil_apriltags` + Foxglove) 연동 및 멀티 프로바이더(`gpt-6.2-sol`, `claude-fable-5-2`, `gemini-4-carbon`) 실시간 실행 검증
+
+## 실행
+
+```bash
+# 1. 로봇(RPi): 하드웨어 브링업 (컨트롤러 5개 + LiDAR + E-stop + D435/Pi 카메라 + 팔 언파크)
+~/Factrio/ros2_ws/src/factrio_bringup/scripts/pi.sh start <노트북_IP>
+
+# 2. PC(노트북): ROS 2 스택(Nav2 + 카메라 디컴프레스 + Foxglove :8766) 기동
+ASTRA_PI_IP=<로봇_IP> ~/Factrio/ros2_ws/src/factrio_bringup/scripts/pc.sh
+
+# 3. PC(노트북): AI 미션 콘솔 실행 (기본: OpenAI gpt-6.2-sol, reasoning=medium)
+~/Factrio/ros2_ws/src/factrio_bringup/scripts/console.sh --max-turns 0
+
+# 안전 종료 (로봇 팔 파킹 후 전체 종료)
+~/Factrio/ros2_ws/src/factrio_bringup/scripts/pi.sh stop
 ```
-ros2_ws/src/
-  factrio_interfaces/    msg
-  factrio_description/   URDF/xacro, meshes
-  factrio_bringup/       실제 로봇·전체 시스템 launch, 파라미터
-  factrio_navigation/    SLAM·Nav2 파라미터, 맵
-  factrio_perception/    VLM, 3D 위치 추정
-  factrio_policy/        VLA 추론, 행동 검사
-  factrio_manipulation/  팔 제어
-  factrio_mission/       상태머신
-learning/        VLA 학습·데이터 변환 (학습만 Python, 추론은 C++)
-sim/             Isaac Sim 월드·에셋·데이터 생성
-tools/           bag 재현, 지표 계산
-docs/            미션 명세, 계획, 회의록
-scripts/         환경 세팅·실행 스크립트
-mission/         새 PC 미션 환경 구성·로컬 모델(VLA) 평가
+
+- `~/Factrio/.env`에 `OPENAI_API_KEY`가 있어야 합니다(`.env`는 커밋하지 않습니다).
+- 다른 모델로 실행할 때는 `--provider`를 지정합니다:
+  - Anthropic (`claude-fable-5-2`, medium): `console.sh --provider anthropic --max-turns 0`
+  - Gemini (`gemini-4-carbon`, medium): `console.sh --provider gemini --max-turns 0`
+- 콘솔 내부 명령어: `/mission` (3종 자동 분리수거 시작), `/stop` (긴급정지), `/tokens` (토큰·비용 확인), `/reset` (대화 초기화), `/quit` (종료).
+- Foxglove 접속: `ws://<노트북_IP>:8766` (레이아웃: `ros2_ws/src/factrio_mcp/config/foxglove_layout.json`).
+
+## 노드 구성
+
+둥근 상자는 노드(또는 에이전트 프로세스), 네모 상자는 토픽·IPC 채널, 점선은 액션·서비스·MCP 호출입니다. 로봇(RPi) 노드는 `pi.sh start`(`pi.launch.py`), PC 노드는 `pc.sh`(`pc.launch.py`), AI 에이전트는 `console.sh`(`mission_agent.py`)가 띄웁니다.
+
+**① 센서·인식 데이터 흐름**
+
+```mermaid
+flowchart LR
+  classDef robot fill:#e8f0fe,stroke:#4a6fb5,color:#111
+  classDef pc fill:#e9f7ef,stroke:#3c8d5a,color:#111
+  classDef topic fill:#fff,stroke:#999,color:#333
+
+  D435(["d435_bridge<br/>손목 D435 (JPEG+zlib)"]):::robot
+  PICAM(["pi_cam_bridge<br/>3층 앞 Pi 카메라"]):::robot
+  LIDAR(["single_coin_d4_node<br/>LiDAR"]):::robot
+  HW(["ros2_control<br/>OpenCR · Dynamixel"]):::robot
+
+  D435 --> T_D435C["/camera/color/image_raw/compressed<br/>/camera/aligned_depth_to_color/image_raw/zlib"]:::topic
+  PICAM --> T_PIC["/pi_camera/image_raw/compressed"]:::topic
+  LIDAR --> T_SCAN["/scan"]:::topic
+  HW --> T_STATE["/odom · /joint_states · /imu"]:::topic
+
+  T_D435C --> DECOMP(["ros2_cam_decompress"]):::pc
+  T_PIC --> DECOMP
+  DECOMP --> T_RAW["/camera/color/image_raw<br/>/camera/aligned_depth_to_color/image_raw<br/>/pi_camera/image_raw"]:::topic
+
+  T_RAW --> SESSION(["session_node<br/>pupil_apriltags · Depth 3D"]):::pc
+  T_SCAN --> SESSION
+  T_STATE --> SESSION
+
+  T_SCAN --> NAV(["Nav2<br/>AMCL · MPPI · TrashMarkLayer"]):::pc
+  T_STATE --> NAV
+
+  T_D435C --> FOX(["foxglove_bridge :8766"]):::pc
+  T_PIC --> FOX
+  T_SCAN --> FOX
 ```
+
+**② 판단·명령 흐름**
+
+```mermaid
+flowchart LR
+  classDef robot fill:#e8f0fe,stroke:#4a6fb5,color:#111
+  classDef pc fill:#e9f7ef,stroke:#3c8d5a,color:#111
+  classDef topic fill:#fff,stroke:#999,color:#333
+
+  AGENT(["mission_agent.py<br/>GPT-6.2-Sol (Responses API)"]):::pc
+  SESSION(["session_node<br/>MCP 백엔드 · 해석적 IK"]):::pc
+  NAV(["Nav2<br/>TrashMarkLayer · collision_monitor"]):::pc
+  ESTOP(["lidar_estop<br/>50 Hz 로컬 E-stop"]):::robot
+  HW(["ros2_control<br/>arm · gripper · base"]):::robot
+
+  AGENT -. "JSON-RPC stdio<br/>(observe · scan · measure_pixel · grasp_at · drop_in_bin)" .-> SESSION
+  SESSION --> T_LOG["/astra/codex_log · /astra/mission_markers"]:::topic
+  SESSION --> T_TRASH["/trash_search_node/targets · /mission/bin_marks"]:::topic --> NAV
+
+  SESSION -. "navigate_to_pose · compute_path" .-> NAV
+  SESSION -. "follow_joint_trajectory" .-> HW
+  SESSION --> T_CMD["/cmd_vel"]:::topic
+  NAV --> T_CMD
+
+  T_CMD --> ESTOP --> HW
+```
+
+파란 상자는 로봇(RPi), 초록 상자는 PC에서 실행됩니다.
+
+- Wi-Fi 대역폭을 아끼기 위해 로봇의 `d435_bridge`와 `pi_cam_bridge`(C++20)가 컬러는 JPEG, depth는 무손실 zlib로 압축해 전송하고, PC의 `ros2_cam_decompress`가 `< 1 ms`로 디코딩해 로컬 ROS 2 토픽으로 내보냅니다.
+- AprilTag(Tag 30/31/32) 인식과 3D 포즈 추정은 별도 노드 없이 `session_node` 내부에서 `pupil_apriltags`(OpenCV `SOLVEPNP_IPPE_SQUARE` fallback 포함)로 처리합니다.
+- `lidar_estop`(C++17)은 로봇 로컬에서 50 Hz로 `/scan`을 감시해 장애물 근접 시 주행 명령을 즉시 차단합니다.
+- `mission_agent.py`는 슬라이딩 윈도우 이미지 관리와 영구 `item_memory` / `dropped_history` 요약을 유지하며, 추론 로그와 토큰 사용량을 `/astra/codex_log`로 Foxglove에 실시간 스트리밍합니다.
+
+| 패키지 | 역할 |
+|---|---|
+| `factrio_bringup` | Pi/PC/Sim 통합 launch(`pi.launch.py`, `pc.launch.py`), 기동 스크립트(`pi.sh`, `pc.sh`, `console.sh`), FastDDS 설정 |
+| `factrio_camera` | C++20 손목 D435(JPEG + lossless zlib depth) 및 앞 Pi 카메라 브릿지 |
+| `factrio_description` | Waffle Pi + OpenMANIPULATOR-X + 손목 D435 URDF/xacro 및 메시 |
+| `factrio_estop` | C++17 라즈베리파이 로컬 50 Hz LiDAR E-stop |
+| `factrio_interfaces` | 커스텀 ROS 2 메시지·액션 인터페이스 |
+| `factrio_manipulation` | 로봇팔 제어 및 해석적 IK 유틸리티 |
+| `factrio_mcp` | `mission_agent.py`(OpenAI/Anthropic/Gemini), `mcp_server.py`, `session_node.py`, `ros2_cam_decompress`, `AGENTS.md` |
+| `factrio_navigation` | Nav2 파라미터(`nav2_params.yaml`), `TrashMarkLayer`(쓰레기·수거함 costmap 레이어), 경기장 지도 |
+| `turtlebot3_manipulation_hardware` | OpenCR/Dynamixel `ros2_control` 하드웨어 인터페이스 (ROS 2 Lyrical 6.x 포팅) |
+| `vendor` | `coin_d4_driver`, `dynamixel_sdk`, `topic_based_ros2_control` |
+
+## 미션 흐름
+
+한 회차는 `/mission`(또는 자연어 지시) 입력부터 3종 분리수거 완료 및 `finish_mission()` 복귀까지입니다. 모든 추론·도구 호출·이미지는 `mission_agent.py`가 관리하며 `/astra/codex_log`에 남습니다.
+
+### 0. 시작 점검
+- `pi.sh start`가 `ros2_control` 컨트롤러 5개 활성화, 팔 언파크(`pi_arm_unpark.py`), LiDAR·카메라·E-stop 기동을 확인합니다.
+- 에이전트는 첫 턴에 `observe()`를 호출해 시작 좌표 `(x_start, y_start, yaw_start)`를 기록하고 현재 센서·배터리·카메라 상태를 확인합니다.
+
+### 1. 2단계 탐색 및 사전 등록
+- `scan_panorama(stow_after=true)`로 3단(`UPPER -8°` / `MID +10°` / `LOWER +35°`) 360° 파노라마를 촬영해 경기장 전체 배치·칸막이·수거함·쓰레기 후보 방향을 파악합니다.
+- 첫 물체로 이동하기 전에 후보가 보인 각 방향을 제자리에서 `inspect_bearing(yaw_deg)`(선명한 640×480 RGB + depth)로 재촬영해 종류(`can`/`pet`/`paper`)를 확정하고, `measure_pixel(..., label=...)`로 지도 좌표를 `known_items`에 등록합니다.
+- 등록된 `known_items`(AI 검증 항목만, 최대 3개)는 `/trash_search_node/targets` → Nav2 `trash_layer`에 원판(`clearance 8 cm`, `gradient 6 cm`)으로 표시돼 주행 중 밟고 지나가지 않습니다.
+
+### 2. 통 찾기
+- AprilTag(30=can, 31=pet, 32=paper)를 손목 D435 또는 3층 Pi 카메라로 인식해 지도 좌표와 정면 법선 방향(`face_yaw`), 접근 좌표(`approach_map`)를 `known_bins`에 자동 저장합니다.
+- 등록된 수거함은 `/mission/bin_marks` → Nav2 `bin_layer`(`clearance 10 cm`, `gradient 10 cm`)에 표시됩니다.
+
+### 3. 이동·접근
+- 장거리 이동은 `navigate_to`(Nav2 MPPI)를 사용하며, 불필요한 제자리 회전을 줄이기 위해 일반 주행에서는 목표 `yaw`를 생략합니다.
+- `approach_and_grasp(x, y, label=...)`로 물체 앞 스테이징 후 바퀴를 돌리지 않고 `joint1`(±152° 범위)만 돌려 `look_down` 자세로 손목 카메라를 맞춥니다.
+- 기둥·벽에 막히면 빈손일 때는 `look_back`으로 뒤 바닥을 확인한 뒤 `10–15 cm` 후진해 우회하고, 물건을 들고 있을 때는 후진을 차단하고 LiDAR 여유가 넓은 방향으로 제자리 회전 후 전진합니다.
+
+### 4. AI 3D 자세 추정·집기
+- 에이전트가 손목 RGB + TURBO depth 영상을 직접 보고, 유효 depth 픽셀에 `measure_pixel(u, v, label=..., points=[end1, end2])`를 호출해 원시 640×480 depth로 3D 좌표와 물체 크기·방향을 계산합니다.
+- 물체 종류(투명 페트병은 불투명 라벨 몸통 중심, 캔은 몸통 중심, 종이팩은 좁은 폭)와 직립/누움 상태를 판단해 `grasp_at(x, y, z, pitch)`로 직접 파지합니다.
+- 누운 물체의 폭이 그리퍼 최대 개방(68 mm)보다 넓게 걸리면 벽·기둥에서 먼 **열린 긴 축 끝**으로 이동해 ±25–30° 사선 `joint1` 각도로 파지합니다(`nudge_object` 미사용).
+- 파지 성공은 그리퍼 측정 위치(`> -0.0070 m`)와 후속 카메라 영상으로 판정하며, 이동 후에는 반드시 새 프레임에서 `measure_pixel`로 재측정합니다.
+
+### 5. 운반·하역
+- 파지 직후 높은 `carry` 자세(`z ≈ 13.8 cm` 이상, LiDAR 평면 위)를 유지한 채 목표 수거함 `approach_map`으로 이동합니다.
+- `drop_in_bin(tag_id, auto_navigate=false, backup_dist=0.24)`는 `45 cm` 이내에서 실시간 AprilTag가 보이면 AMCL 누적 오차가 없는 `direct_live_tag`를 우선 사용하고, 수거함 정면 수직 법선(`face_yaw`) 기준으로 중심 좌표를 계산해 좌우 편차 `±2.5 cm` 이내로 정렬한 뒤 원샷 투입합니다.
+- 투입 후 `look_back`으로 뒤 바닥을 확인하고 안전하게 `24 cm` 후진한 뒤 `stow` 자세로 접습니다.
+
+### 6. 배치 확인
+- 투입 직후 촬영되는 `wrist_drop_verify`와 후진 후 Pi 카메라 영상을 에이전트가 직접 시각 확인해 수거함 안 착지 여부를 판정합니다.
+- 통 밖이나 옆에 떨어졌으면 즉시 재파지해 다시 투입합니다.
+
+### 7. 종료
+- 3종 재활용품 모두 투입이 시각 확인되면 `finish_mission()`으로 시작 좌표 `(x_start, y_start, yaw_start)`에 `stow` 상태로 복귀하고 `stop()`으로 미션을 마칩니다.
+
+## 기록·재현
+
+| 위치 | 내용 |
+|---|---|
+| `~/Factrio/results/rosbag_real_<stamp>/` | 실물 ROS 2 MCAP bag (TF, LiDAR, 오도메트리, 압축 카메라, `/astra/codex_log`, `/astra/mission_markers`) |
+| `logs/rosbags/` · `logs/videos/` | 시뮬레이션 완주 MCAP bag, `mission_log.jsonl`, HUD 렌더링 영상 (git 추적 제외) |
+| `/home/pi/robot_bringup.log` | 라즈베리파이 하드웨어 브링업 로그 |
+
+실물 주행 중 MCAP bag 녹화 (PC):
+```bash
+docker exec -it \
+  -e ROS_DOMAIN_ID=42 -e ROS_LOCALHOST_ONLY=0 \
+  -e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET \
+  -e FASTDDS_DEFAULT_PROFILES_FILE=/tmp/astra_fastdds_peers.xml \
+  factrio bash -lc '
+    source /opt/ros/lyrical/setup.bash
+    source /astra/install-exp/setup.bash
+    ros2 bag record -s mcap -o /astra/results/rosbag_real_$(date +%Y%m%d_%H%M%S) --topics \
+      /tf /tf_static /odom /amcl_pose /scan /cmd_vel /plan /joint_states \
+      /camera/color/camera_info /camera/color/image_raw/compressed \
+      /camera/aligned_depth_to_color/colorized/compressed \
+      /pi_camera/camera_info /pi_camera/image_raw/compressed \
+      /rosout /astra/codex_log /astra/mission_markers
+  '
+```
+
+## 주요 설정 파일
+
+| 파일 | 내용 |
+|---|---|
+| `ros2_ws/src/factrio_mcp/config/AGENTS.md` | GPT-6.2-Sol 운영 규칙(탐색·파지·충돌 회피·투입 검증·복귀) |
+| `ros2_ws/src/factrio_navigation/config/nav2_params.yaml` | Nav2 (footprint 285 × 310 mm, MPPI, `trash_layer` / `bin_layer`, `inflate_unknown: false`) |
+| `ros2_ws/src/factrio_bringup/config/hardware_controller_manager.yaml` | `ros2_control` 컨트롤러 5개 및 바퀴·팔·그리퍼 파라미터 |
+| `docker/Dockerfile` | PC용 ROS 2 Lyrical 런타임 이미지(`factrio:lyrical`, Nav2 + Foxglove + `pupil-apriltags`) |
+| `ros2_ws/src/factrio_mcp/config/foxglove_layout.json` | Foxglove 모니터링 레이아웃 |
 
 ## 빌드
+
+### PC (Docker `factrio:lyrical`)
+
 ```bash
-cd ros2_ws
+git clone -b model/gpt-6.2-sol git@github.com:Choi-sungjin/Factrio.git ~/Factrio
+cd ~/Factrio
+sudo apt-get install -y python3-requests
+
+docker build -t factrio:lyrical -f docker/Dockerfile .
+docker run -dit --name factrio \
+  --net=host --ipc=host --privileged --gpus all \
+  -v ~/Factrio:/astra \
+  factrio:lyrical
+
+docker exec -it factrio bash -lc '
+  source /opt/ros/lyrical/setup.bash
+  cd /astra/ros2_ws
+  colcon build \
+    --base-paths src \
+    --build-base /astra/build-exp \
+    --install-base /astra/install-exp \
+    --symlink-install \
+    --cmake-args -DBUILD_TESTING=OFF \
+    --packages-select \
+      dynamixel_sdk coin_d4_driver factrio_interfaces factrio_description \
+      factrio_camera factrio_estop turtlebot3_manipulation_hardware \
+      factrio_manipulation factrio_navigation factrio_mcp factrio_bringup
+'
+```
+
+### 라즈베리파이 (Ubuntu 26.04 + ROS 2 Lyrical)
+
+**직접 빌드 (Pi):**
+```bash
+git clone -b model/gpt-6.2-sol git@github.com:Choi-sungjin/Factrio.git ~/Factrio
+cd ~/Factrio/ros2_ws
+sudo apt-get update && sudo apt-get install -y \
+  python3-colcon-common-extensions librealsense2-dev libjpeg-dev zlib1g-dev chrony
 source /opt/ros/lyrical/setup.bash
-colcon build --symlink-install
-source install/setup.bash
+colcon build --symlink-install --cmake-args -DBUILD_TESTING=OFF --packages-select \
+  dynamixel_sdk coin_d4_driver factrio_camera factrio_estop \
+  factrio_description turtlebot3_manipulation_hardware \
+  factrio_interfaces factrio_bringup
 ```
 
-## 설정
-`.env.example`을 `.env`로 복사해 API 키를 넣습니다. `.env`는 커밋하지 않습니다.
-
-## PA18 터미널 명령
-
-브링업이 설정된 PA18에서는 **라즈베리 파이의 터미널**에서 아래 명령을 실행합니다. 새 SD 카드라면 먼저 [PA18 하드웨어 설정](robot/pa18/hardware/README.md)을 진행합니다.
-
+**Apple Silicon 맥북(`container`) 크로스 빌드 후 Pi 전송:**
 ```bash
-git clone --branch main https://github.com/Choi-sungjin/Factrio.git
-cd Factrio
-# 이미 받은 저장소에서는 위 두 줄 대신 저장소에서 git switch main && git pull --ff-only
-sudo apt install build-essential cmake libssl-dev libjson-c-dev libeigen3-dev libfcl-dev ros-lyrical-ruckig libopencv-dev python3-numpy python3-opencv ros-lyrical-rclcpp-action ros-lyrical-control-msgs ros-lyrical-tf2-ros-py ros-lyrical-rmw-cyclonedds-cpp
-./scripts/install-pa18-arm.sh
-source ~/.bashrc
-fr --check
+container run --rm -c 6 -m 6G \
+  -v /Users/<USER>/Develop/Factrio_pi:/home/pi/Factrio \
+  -w /home/pi/Factrio/ros2_ws \
+  ros:lyrical-ros-base bash -lc '
+    set -eo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq && apt-get install -y -qq \
+      build-essential cmake git pkg-config python3-colcon-common-extensions \
+      libjpeg-dev zlib1g-dev libopencv-dev \
+      ros-lyrical-ros2-control ros-lyrical-ros2-controllers \
+      ros-lyrical-xacro ros-lyrical-robot-state-publisher \
+      ros-lyrical-cv-bridge ros-lyrical-image-transport \
+      ros-lyrical-compressed-image-transport \
+      ros-lyrical-hardware-interface ros-lyrical-controller-interface \
+      ros-lyrical-realtime-tools ros-lyrical-control-toolbox \
+      ros-lyrical-angles ros-lyrical-tf2-ros
+    source /opt/ros/lyrical/setup.bash
+    colcon build --merge-install --cmake-args -DBUILD_TESTING=OFF --packages-select \
+      dynamixel_sdk coin_d4_driver factrio_camera factrio_estop \
+      factrio_description turtlebot3_manipulation_hardware \
+      factrio_interfaces factrio_bringup
+  '
+
+rsync -avz --delete /Users/<USER>/Develop/Factrio_pi/ros2_ws/install/ pi@<로봇_IP>:~/Factrio/ros2_ws/install/
+rsync -avz /Users/<USER>/Develop/Factrio_pi/ros2_ws/src/factrio_bringup/scripts/ pi@<로봇_IP>:~/Factrio/ros2_ws/src/factrio_bringup/scripts/
 ```
 
-설치기는 이 기기에서 C++ 실행 파일과 충돌 검사 라이브러리를 빌드하고, 로그인할 때 팔 명령 서버 두 개가 시작되도록 등록합니다. `fr --check`는 저장 경로와 실행 파일이 설치 당시와 일치하는지 확인합니다. 팔은 움직이지 않습니다. 설치 후 한 터미널에서 `br`를 켜고, 다른 터미널에서 `st --check`, `dr --check`, `jog --check 1 +1`로 현재 자세에서 경로를 검사할 수 있습니다.
-
-| 명령 | 동작 |
-| --- | --- |
-| `br` | 하드웨어와 제어기를 시작합니다. |
-| `st` | 현재 자세에서 중간 정지 없이 대기자세까지 복귀합니다. 충돌 여유를 확보할 수 없으면 멈춥니다. |
-| `dr` | PA18에서 기록한 네 관절 각도로 이동합니다. |
-| `fr` | 대기자세에서는 최고 명령 속도 58.1°/초(약 1.014 rad/s)의 저장된 경로로, `dr`에서는 러킥으로 계산한 경로로 팔만 전진합니다. `dr → fr`의 중간 구간은 등속이며 관절 속도 한도는 0.46 rad/s, 가속도는 0.45 rad/s², 저크는 1.1 rad/s³입니다. `fr --check-route`로 현재 출발 경로를 확인할 수 있습니다. |
-| `routine` | 학습한 경로로 팔을 `st → dr → fr → dr → st → fr → st` 순서로 이동합니다. `dr` 또는 `fr`에서 시작하면 먼저 `st`로 복귀합니다. `routine --check`는 현재 자세와 나머지 예정 경로를 검사합니다. |
-| `jog` | `1`~`4`로 팔 관절을 고른 뒤 `↑`·`↓`를 누르고 있으면 가속합니다. `5`는 바퀴 주행 모드입니다. `↑`·`↓`는 전후진, `←`·`→`는 제자리 회전입니다. |
-| `sp` | 수동 조그와 자동 자세 이동에 쓸 모터별 속도를 설정합니다. `1`~`4`는 팔, `5`·`6`은 왼쪽·오른쪽 바퀴입니다. `↑`·`↓` 또는 `+`·`-`로 5%p씩 조절한 뒤 Enter로 저장합니다. |
-| `esc` | 브링업 중이면 대기자세 복귀 후 전원을 끕니다. 팔이 사용 중이거나 복귀에 실패하면 종료를 중단합니다. 브링업이 꺼져 있으면 바로 종료합니다. |
-
-`sp --show`로 저장값을 확인합니다. 기본값은 각 모터 100%이고 범위는 5~100%입니다. 저장 후 새로 실행하는 `jog`(방향키·키패드·숫자 명령), `st`, `dr`, `fr`, `routine`에 적용됩니다. 자동 이동은 각 구간에서 실제로 움직이는 팔 관절 중 가장 낮은 비율로 전체 구간의 시간을 조절합니다. 예를 들어 `st → dr`에서 어깨를 50%, 나머지 관절을 100%로 두면 명령 시간은 두 배가 됩니다. 대기자세에서 출발하는 `fr`은 감속 시 모터별 응답 지연을 보정하고 출발 전 손끝 경로와 충돌 여유를 다시 검사합니다. `fr --check`는 검사 대기 시간을 제외한 예정 이동 시간을 표시합니다. 바퀴 설정은 수동 주행에만 적용됩니다. 곧게 주행하려면 양쪽 바퀴를 같은 값으로 맞춥니다.
-
-`jog`에서 방향키를 놓으면 감속합니다. 키 해제 신호를 지원하는 터미널은 손을 떼는 즉시 감속을 시작합니다. 일반 SSH 터미널은 키 반복이 0.16초 끊기면 감속하므로, 처음 길게 누를 때 키보드 반복이 시작될 때까지 잠깐 멈출 수 있습니다. 팔의 최고 명령 속도는 약 20°/초, 바퀴는 전후진 0.16 m/s·회전 0.8 rad/s입니다. `Space`로 정지한 뒤에는 번호를 다시 선택하고, `q`로 끝냅니다. 팔을 한 스텝만 움직이려면 키패드 `+`·`-`를 쓰고, `[`·`]`로 스텝 크기를 바꿉니다. `jog --check`로 모터 출력 없이 키 조작을 시험할 수 있습니다.
-
-루틴의 대기자세에서는 손목과 베이스 사이에 여유를 두기 위해 원래 `st`보다 팔꿈치를 0.44°, 손목을 0.09° 덜 접습니다. 도착 오차는 원래 `st`를 기준으로 확인합니다. 각 구간은 팔 제어기에 한 번 전송하며, 실행 기록은 PA18의 `~/api_grasp/runs/routine-*/`에 저장합니다.
-
-팔 명령의 소스와 전진 경로는 [robot/pa18](robot/pa18)에 있습니다. `st`, `dr`, `fr`, `jog`에는 API 키가 필요하지 않습니다. 경로 실험은 [오프라인 학습 루틴](learning/pa18_routine/README.md)을 참고하세요.
-
-## 규칙
-- ROS 노드는 모두 C++(rclcpp)로 작성합니다. launch 파일은 XML(`*.launch.xml`)을 사용합니다.
-- `learning/`의 학습 코드만 Python이며, 추론은 C++에서 ONNX 모델을 불러와 수행합니다.
-
-## 브랜치 규칙
-
-`main`은 통합·시연 기준 브랜치입니다. 새 기능은 최신 `main`에서 브랜치를 만들어 개발하고, 팀원 리뷰와 통합 시험을 거쳐 PR로 병합합니다.
-
+Pi 최초 1회 권한·시간 동기화:
 ```bash
-git switch main && git pull --ff-only
-git switch -c feat/<기능>
+sudo usermod -aG dialout,video "$USER"   # 적용 후 재부팅
+~/Factrio/ros2_ws/src/factrio_bringup/scripts/pi.sh chrony <노트북_IP>
 ```
-
-이번 통합 이전의 브랜치별 상태는 `archive/2026-12-11/<브랜치명>` 태그에서 확인할 수 있습니다.
