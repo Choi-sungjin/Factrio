@@ -266,7 +266,7 @@ local_costmap:
           inf_is_valid: true          # no-return beams (+inf) also clear: a removed box is cleared even with nothing behind it
           raytrace_max_range: 4.0
           raytrace_min_range: 0.0
-          obstacle_max_range: 1.8
+          obstacle_max_range: 3.0
           obstacle_min_range: 0.12
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
@@ -281,7 +281,7 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      footprint: "[[-0.195,-0.150],[0.090,-0.150],[0.090,0.150],[-0.195,0.150]]"   # 285 x 300 mm real chassis for global planning (local_costmap & collision_monitor keep padded 305 x 330 mm)
+      footprint: "[[-0.210,-0.165],[0.095,-0.165],[0.095,0.165],[-0.210,0.165]]"   # 305 x 330 mm (+1.0 cm safety padding over 285 x 310 mm URDF)
       resolution: 0.05            # 0.025 -> 0.05 (2026-12-04): SmacPlannerLattice needs the primitives' grid (5 cm)
       track_unknown_space: true
       # wall_inflation_layer sees only static_layer (map walls) -> 0.17 m; inflation_layer after obstacle_layer
@@ -335,7 +335,7 @@ global_costmap:
           inf_is_valid: true          # no-return beams (+inf) also clear: a removed box is cleared even with nothing behind it
           raytrace_max_range: 4.0
           raytrace_min_range: 0.0
-          obstacle_max_range: 1.8
+          obstacle_max_range: 3.0
           obstacle_min_range: 0.12
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
@@ -343,12 +343,12 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 12.0
-        inflation_radius: 0.05        # LiDAR obstacles: 0.07 -> 0.05 for tighter obstacle footprints
+        inflation_radius: 0.07        # LiDAR obstacles: 0.10 -> 0.07 for tighter obstacle footprints
         inflate_unknown: false
       wall_inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 10.0
-        inflation_radius: 0.05        # map walls only: 0.08 -> 0.05
+        inflation_radius: 0.08        # map walls only: 0.10 -> 0.08
         inflate_unknown: false
       always_send_full_costmap: true
       introspection_mode: "disabled"
