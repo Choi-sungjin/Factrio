@@ -1294,7 +1294,7 @@ class FreeRobot(Node):
             r_drop = max(0.16, base_r - shrink)
             tx_d = BASE_X + r_drop * math.cos(ang_arm)
             ty_d = r_drop * math.sin(ang_arm)
-            within_opening = (r_arm - r_drop) <= 0.065
+            within_opening = (r_arm - r_drop) <= 0.035
             for cand_z, cand_p in ((0.27, -0.10), (0.28, 0.0), (0.25, 0.05)):
                 q_d, p_d = solve_arm_auto_pitch(tx_d, ty_d, cand_z, cand_p)
                 if q_d is not None:
@@ -3811,7 +3811,7 @@ class FreeRobot(Node):
         )
         return res
 
-    def drop_in_bin(self, tag_id: int, standoff_m: float = 0.39, auto_navigate: bool = True, backup_dist: float = 0.24):
+    def drop_in_bin(self, tag_id: int, standoff_m: float = 0.37, auto_navigate: bool = True, backup_dist: float = 0.24):
         """One-shot place_first bin drop: uses known_bins directly when already within arm reach (no Pi-tag re-alignment needed),
         extends arm over bin from any angle, releases, captures wrist RGB to verify item in bin, then look_back + safe backup + stow."""
         tag_id = int(tag_id)
@@ -3826,7 +3826,7 @@ class FreeRobot(Node):
         if binfo and 'map_xy' in binfo and cur_m is not None:
             bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
             dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
-            if dist_bin <= 0.41:
+            if dist_bin <= 0.39:
                 dyn = self._compute_bin_drop_target_base(tag_id)
                 if dyn is not None and bool(dyn.get('within_bin_opening', False)):
                     q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
