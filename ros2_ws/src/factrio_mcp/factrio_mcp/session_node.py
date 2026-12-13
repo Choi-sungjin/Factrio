@@ -1250,8 +1250,23 @@ class FreeRobot(Node):
             tx, ty = float(live_tag_pb[0]), float(live_tag_pb[1])
             rr = math.hypot(tx, ty)
             if rr > 0.12:
-                cx = tx - half_depth_m * (tx / rr)
-                cy = ty - half_depth_m * (ty / rr)
+                ux, uy = tx / rr, ty / rr
+                # Prefer true bin wall normal (face_yaw in base frame) so oblique approaches
+                # do not shift (cx, cy) sideways by half_depth_m * sin(angle) onto the bin side wall.
+                b_mem = self.bin_memory.get(tid)
+                cur_m = self.lookup_pose('map')
+                if (
+                    isinstance(b_mem, dict)
+                    and isinstance(b_mem.get('approach_map'), dict)
+                    and 'yaw' in b_mem['approach_map']
+                    and cur_m is not None
+                ):
+                    fy_base = wrap(float(b_mem['approach_map']['yaw']) - float(cur_m['yaw_rad']))
+                    nx_b, ny_b = math.cos(fy_base), math.sin(fy_base)
+                    if (nx_b * ux + ny_b * uy) > 0.5:
+                        ux, uy = nx_b, ny_b
+                cx = tx - half_depth_m * ux
+                cy = ty - half_depth_m * uy
                 src = 'live_apriltag'
         if cx is None and tid in self.bin_memory and 'map_xy' in self.bin_memory[tid]:
             b = self.bin_memory[tid]
@@ -3782,7 +3797,7 @@ class FreeRobot(Node):
         aligned = (
             det_end is not None
             and (ang_f is None or abs(ang_f) <= 0.09)
-            and (lat_f is None or abs(lat_f) <= 0.045)
+            and (lat_f is None or abs(lat_f) <= 0.025)
             and (dist_f is None or abs(dist_f - standoff_m) <= 0.06)
             and (dyn_drop is not None and bool(dyn_drop.get('within_bin_opening', False)))
         )
