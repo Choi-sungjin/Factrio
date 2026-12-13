@@ -1310,7 +1310,7 @@ class FreeRobot(Node):
             tx_d = BASE_X + r_drop * math.cos(ang_arm)
             ty_d = r_drop * math.sin(ang_arm)
             within_opening = (r_arm - r_drop) <= 0.035
-            for cand_z, cand_p in ((0.27, -0.10), (0.28, 0.0), (0.25, 0.05)):
+            for cand_z, cand_p in ((0.25, 0.45), (0.26, 0.30), (0.27, 0.15)):
                 q_d, p_d = solve_arm_auto_pitch(tx_d, ty_d, cand_z, cand_p)
                 if q_d is not None:
                     return {
@@ -3866,7 +3866,7 @@ class FreeRobot(Node):
                 al['message'] = f'drop_in_bin(tag={tag_id}) aborted at align: ' + str(al.get('message', ''))
                 return al
             ba = (al.get('state') or {}).get('bin_alignment') or {}
-            rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.275, 'pitch': -0.10, 'within_bin_opening': False}
+            rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.255, 'pitch': 0.35, 'within_bin_opening': False}
             direct_note = 'aligned'
 
         if rec.get('within_bin_opening') is False:
