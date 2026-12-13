@@ -12,14 +12,15 @@ PA18이 **“분리수거해줘”**라는 지시와 손목 영상을 보고 집
 
 ## 결과
 
-[관측] 2026-12-13에 Isaac Sim의 손목 영상으로 집기 경로를 시험했습니다. 실제 Gemma 4의 영상 요청은 시간 초과로 끝나서 선택 단계에는 모의 응답을 사용했습니다. **실물 3종 수거·투입은 미검증**입니다.
+[관측] 2026-12-13에 Isaac Sim에서 저장한 사진과 관절값을 실제 Gemma 4 26B와 SmolVLA에 두 번 입력했습니다. 두 번 모두 빨간 캔을 선택했고 SmolVLA가 4 × 5 목표를 반환했습니다. 모델 재생에는 ROS 명령 발행이 없습니다. **실물 3종 수거·투입은 미검증**입니다.
 
 | 검증 | 입력과 결과 |
 |---|---|
-| 모델 연결 | 모의 Gemma 4 응답에서 `pick up the can` 전달. 실제 SmolVLA 체크포인트 `008000`이 4 × 5 목표 반환. 한 묶음 추론 215 ms, HTTP 왕복 220 ms |
+| [첫 실행](learning/smolvla/examples/real-cold.json) | 준비 대기 70.821초 · Gemma 4 판단 15.956초 · `pick up the can` → SmolVLA `008000` 추론 250.2 ms |
+| [연속 실행](learning/smolvla/examples/real-warm.json) | 준비 대기 0.084초 · Gemma 4 판단 11.900초 · 같은 집기 문장 → SmolVLA 추론 186.1 ms |
 | 모의 제어기 | 실제 SmolVLA와 격리된 ROS 2 제어기를 연결. 시작 직후와 운영 신호가 없을 때 목표 발행 0건 |
 | 취소 경로 | 정지 요청, 운영 신호 단절, 그리퍼 전류 기준 초과를 각각 재현. 세 경우 모두 팔과 그리퍼 목표 취소 확인 |
-| 자동 시험 | C++ 판정 시험 10개와 Python 계약 시험 5개 통과 |
+| 자동 시험 | C++ 판정 시험 10개와 Python 계약 시험 7개 통과 |
 
 [재생용 손목 사진](learning/smolvla/examples/isaac_can.jpg) · [같은 시점의 관절값](learning/smolvla/examples/isaac_can.json) · [검증 절차와 한계](docs/local-vlm.md)
 
@@ -31,7 +32,7 @@ PA18이 **“분리수거해줘”**라는 지시와 손목 영상을 보고 집
 
 ```bash
 # 맥북 · 로컬 모델 서버의 /v1/models와 /v1/chat/completions 사용
-python3 learning/smolvla/vlm_server.py --upstream http://127.0.0.1:8080
+python3 learning/smolvla/vlm_server.py --upstream http://127.0.0.1:8080 --warm-image learning/smolvla/examples/isaac_can.jpg
 
 # GPU PC · 체크포인트 디렉터리는 설치 위치에 맞게 지정
 export CKPT="$HOME/waffle_mpx/learning_runs/trash-compare/smolvla-train/checkpoints/008000/pretrained_model"
@@ -41,9 +42,9 @@ export CKPT="$HOME/waffle_mpx/learning_runs/trash-compare/smolvla-train/checkpoi
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8771:127.0.0.1:8771 mba
 
 # GPU PC · 두 서버 확인 후 저장된 한 장면 재생
-curl -fsS http://127.0.0.1:8771/v1/health
+curl -sS http://127.0.0.1:8771/v1/health  # 준비 중에는 HTTP 503 warming
 curl -fsS http://127.0.0.1:8770/v1/health
-python3 learning/smolvla/replay.py
+python3 learning/smolvla/replay.py --report /tmp/can-replay.json
 ```
 
 ### PA18에서 판단 관찰

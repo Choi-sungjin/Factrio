@@ -278,6 +278,11 @@ private:
       json req = {{"image_jpeg_b64", encode(img)}, {"mission", mission}, {"history", history}};
       if (!subtasks_.empty()) {req["subtasks"] = subtasks_;}
       const auto resp = post(req.dump());
+      if (resp.status == 429 || (resp.status == 503 &&
+          json::parse(resp.body).value("state", "") == "warming")) {
+        // Never queue a robot observation across a model reload. Next query takes a new frame.
+        return;
+      }
       if (resp.status != 200) {
         throw std::runtime_error("게이트웨이 HTTP " + std::to_string(resp.status) + ": " + resp.body.substr(0, 200));
       }
