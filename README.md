@@ -1,4 +1,4 @@
-# Factrio — GPT-6.2-Sol 브랜치
+# Factrio
 
 바닥의 재활용 쓰레기(캔·페트병·종이팩)를 찾아 지정 수거함(Tag 30=can, Tag 31=pet, Tag 32=paper)에 분리수거한 뒤 시작 위치로 복귀하는 TurtleBot3 Waffle Pi + OpenMANIPULATOR-X 미션입니다. 이 브랜치는 탐색·대상 확인·3D 파지 좌표 계산·하역 판단·예외 복구 전체를 **GPT-6.2-Sol**(`gpt-6.2-sol`, OpenAI Responses API + MCP 도구) 에이전트가 단일 루프로 수행하는 구성입니다.
 
