@@ -1250,23 +1250,8 @@ class FreeRobot(Node):
             tx, ty = float(live_tag_pb[0]), float(live_tag_pb[1])
             rr = math.hypot(tx, ty)
             if rr > 0.12:
-                ux, uy = tx / rr, ty / rr
-                # Prefer true bin wall normal (face_yaw in base frame) so oblique approaches
-                # do not shift (cx, cy) sideways by half_depth_m * sin(angle) onto the bin side wall.
-                b_mem = self.bin_memory.get(tid)
-                cur_m = self.lookup_pose('map')
-                if (
-                    isinstance(b_mem, dict)
-                    and isinstance(b_mem.get('approach_map'), dict)
-                    and 'yaw' in b_mem['approach_map']
-                    and cur_m is not None
-                ):
-                    fy_base = wrap(float(b_mem['approach_map']['yaw']) - float(cur_m['yaw_rad']))
-                    nx_b, ny_b = math.cos(fy_base), math.sin(fy_base)
-                    if (nx_b * ux + ny_b * uy) > 0.5:
-                        ux, uy = nx_b, ny_b
-                cx = tx - half_depth_m * ux
-                cy = ty - half_depth_m * uy
+                cx = tx - half_depth_m * (tx / rr)
+                cy = ty - half_depth_m * (ty / rr)
                 src = 'live_apriltag'
         if cx is None and tid in self.bin_memory and 'map_xy' in self.bin_memory[tid]:
             b = self.bin_memory[tid]
@@ -1309,8 +1294,8 @@ class FreeRobot(Node):
             r_drop = max(0.16, base_r - shrink)
             tx_d = BASE_X + r_drop * math.cos(ang_arm)
             ty_d = r_drop * math.sin(ang_arm)
-            within_opening = (r_arm - r_drop) <= 0.035
-            for cand_z, cand_p in ((0.25, 0.45), (0.26, 0.30), (0.27, 0.15)):
+            within_opening = (r_arm - r_drop) <= 0.095
+            for cand_z, cand_p in ((0.27, -0.10), (0.28, 0.0), (0.25, 0.05)):
                 q_d, p_d = solve_arm_auto_pitch(tx_d, ty_d, cand_z, cand_p)
                 if q_d is not None:
                     return {
@@ -3793,13 +3778,11 @@ class FreeRobot(Node):
         dist_f = round(float(pb_f[0]), 3) if pb_f is not None else None
         lat_f = round(float(pb_f[1]), 3) if pb_f is not None else None
         ang_f = round(math.atan2(float(pb_f[1]), max(0.08, float(pb_f[0]))), 3) if pb_f is not None else None
-        dyn_drop = self._compute_bin_drop_target_base(tag_id, live_tag_pb=pb_f)
         aligned = (
             det_end is not None
             and (ang_f is None or abs(ang_f) <= 0.09)
-            and (lat_f is None or abs(lat_f) <= 0.025)
-            and (dist_f is None or abs(dist_f - standoff_m) <= 0.06)
-            and (dyn_drop is not None and bool(dyn_drop.get('within_bin_opening', False)))
+            and (lat_f is None or abs(lat_f) <= 0.045)
+            and (dist_f is None or abs(dist_f - standoff_m) <= 0.11)
         )
         res = self.observe(wait_sec=1.0, pi_only=True)
         res['ok'] = aligned
@@ -3812,13 +3795,15 @@ class FreeRobot(Node):
             'dist_m': dist_f,
             'lateral_y_m': lat_f,
             'angle_rad': ang_f,
-            'within_bin_opening': bool(dyn_drop.get('within_bin_opening', False)) if dyn_drop else False,
             'steps': steps,
         }
-        if aligned and dyn_drop is not None:
+        if aligned:
+            dyn_drop = self._compute_bin_drop_target_base(tag_id, live_tag_pb=pb_f) or {
+                'x': 0.28, 'y': 0.0, 'z': 0.27, 'pitch': -0.10, 'source': 'default_front',
+            }
             res['state']['bin_alignment']['recommended_drop'] = {
                 **dyn_drop,
-                'note': 'Dynamic bin-center overhead drop target computed from live AprilTag pose (shifted 10.5 cm inward from back wall above 16 cm rim). Call move_arm(x, y, z, pitch) -> set_gripper(0.0192) immediately.',
+                'note': 'Dynamic bin-center overhead drop target computed from live AprilTag pose (shifted 9.75 cm inward from back wall above 16 cm rim). Call move_arm(x, y, z, pitch) -> set_gripper(0.0192) immediately.',
             }
         res['message'] = (
             f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned={aligned}, '
@@ -3826,39 +3811,28 @@ class FreeRobot(Node):
         )
         return res
 
-    def drop_in_bin(self, tag_id: int, standoff_m: float = 0.37, auto_navigate: bool = True, backup_dist: float = 0.24):
+    def drop_in_bin(self, tag_id: int, standoff_m: float = 0.39, auto_navigate: bool = True, backup_dist: float = 0.24):
         """One-shot place_first bin drop: uses known_bins directly when already within arm reach (no Pi-tag re-alignment needed),
         extends arm over bin from any angle, releases, captures wrist RGB to verify item in bin, then look_back + safe backup + stow."""
         tag_id = int(tag_id)
         if tag_id not in TAG_KINDS:
             return {'ok': False, 'message': f'invalid tag_id {tag_id} (expected 30, 31, or 32)', 'images': [], 'state': {}}
 
-        # Fast direct-drop path: ALWAYS prefer live Pi-camera AprilTag 3D pose (zero AMCL drift!)
-        # over stale known_bins map coordinates when the tag is visible.
+        # Fast direct-drop path: if bin is already in known_bins and robot is within 0.48 m (no need to spin & re-detect tag with Pi cam!)
         rec = None
         direct_note = ''
-        live_det = self._find_live_tag(tag_id)
-        live_pb = live_det.get('point_base_footprint') if isinstance(live_det, dict) else None
-        if live_pb is not None and len(live_pb) >= 2:
-            dyn_live = self._compute_bin_drop_target_base(tag_id, live_tag_pb=live_pb)
-            if dyn_live is not None and bool(dyn_live.get('within_bin_opening', False)):
-                q_chk, _ = solve_arm_auto_pitch(float(dyn_live['x']), float(dyn_live['y']), float(dyn_live['z']), float(dyn_live.get('pitch', -0.10)))
-                if q_chk is not None:
-                    rec = dyn_live
-                    direct_note = f'direct_live_tag(dist={math.hypot(float(live_pb[0]), float(live_pb[1])):.2f}m)'
-        if rec is None and live_pb is None:
-            binfo = self.bin_memory.get(tag_id)
-            cur_m = self.lookup_pose('map')
-            if binfo and 'map_xy' in binfo and cur_m is not None:
-                bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
-                dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
-                if dist_bin <= 0.39:
-                    dyn = self._compute_bin_drop_target_base(tag_id)
-                    if dyn is not None and bool(dyn.get('within_bin_opening', False)):
-                        q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
-                        if q_chk is not None:
-                            rec = dyn
-                            direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
+        binfo = self.bin_memory.get(tag_id)
+        cur_m = self.lookup_pose('map')
+        if binfo and 'map_xy' in binfo and cur_m is not None:
+            bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
+            dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
+            if dist_bin <= 0.41:
+                dyn = self._compute_bin_drop_target_base(tag_id)
+                if dyn is not None:
+                    q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
+                    if q_chk is not None:
+                        rec = dyn
+                        direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
 
         if rec is None:
             al = self.align_to_bin(tag_id=tag_id, standoff_m=float(standoff_m), auto_navigate=bool(auto_navigate))
@@ -3866,17 +3840,8 @@ class FreeRobot(Node):
                 al['message'] = f'drop_in_bin(tag={tag_id}) aborted at align: ' + str(al.get('message', ''))
                 return al
             ba = (al.get('state') or {}).get('bin_alignment') or {}
-            rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.255, 'pitch': 0.35, 'within_bin_opening': False}
+            rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.275, 'pitch': -0.10}
             direct_note = 'aligned'
-
-        if rec.get('within_bin_opening') is False:
-            res = self.observe(wait_sec=0.6, pi_only=True)
-            res['ok'] = False
-            res['message'] = (
-                f'drop_in_bin(tag={tag_id} {TAG_KINDS[tag_id]}) aborted: arm EE is short of bin opening '
-                f'(too far from bin; move closer before dropping so item lands inside the bin).'
-            )
-            return res
 
         arm_res = self.move_arm(
             x=float(rec.get('x', 0.255)),
