@@ -1250,8 +1250,22 @@ class FreeRobot(Node):
             tx, ty = float(live_tag_pb[0]), float(live_tag_pb[1])
             rr = math.hypot(tx, ty)
             if rr > 0.12:
-                cx = tx - half_depth_m * (tx / rr)
-                cy = ty - half_depth_m * (ty / rr)
+                ux, uy = tx / rr, ty / rr
+                # Shift inward along true bin wall normal so oblique views never bias toward left/right side walls
+                b_mem = self.bin_memory.get(tid)
+                cur_m = self.lookup_pose('map')
+                if (
+                    isinstance(b_mem, dict)
+                    and isinstance(b_mem.get('approach_map'), dict)
+                    and 'yaw' in b_mem['approach_map']
+                    and cur_m is not None
+                ):
+                    fy_base = wrap(float(b_mem['approach_map']['yaw']) - float(cur_m['yaw_rad']))
+                    nx_b, ny_b = math.cos(fy_base), math.sin(fy_base)
+                    if (nx_b * ux + ny_b * uy) > 0.5:
+                        ux, uy = nx_b, ny_b
+                cx = tx - half_depth_m * ux
+                cy = ty - half_depth_m * uy
                 src = 'live_apriltag'
         if cx is None and tid in self.bin_memory and 'map_xy' in self.bin_memory[tid]:
             b = self.bin_memory[tid]
@@ -3781,7 +3795,7 @@ class FreeRobot(Node):
         aligned = (
             det_end is not None
             and (ang_f is None or abs(ang_f) <= 0.09)
-            and (lat_f is None or abs(lat_f) <= 0.045)
+            and (lat_f is None or abs(lat_f) <= 0.025)
             and (dist_f is None or abs(dist_f - standoff_m) <= 0.11)
         )
         res = self.observe(wait_sec=1.0, pi_only=True)
@@ -3818,21 +3832,32 @@ class FreeRobot(Node):
         if tag_id not in TAG_KINDS:
             return {'ok': False, 'message': f'invalid tag_id {tag_id} (expected 30, 31, or 32)', 'images': [], 'state': {}}
 
-        # Fast direct-drop path: if bin is already in known_bins and robot is within 0.48 m (no need to spin & re-detect tag with Pi cam!)
+        # Fast direct-drop path: keep backup2's smooth 1-shot drop, but if live Pi tag is visible,
+        # use its exact lateral/depth position (zero AMCL lateral drift!) instead of stale map coords.
         rec = None
         direct_note = ''
-        binfo = self.bin_memory.get(tag_id)
-        cur_m = self.lookup_pose('map')
-        if binfo and 'map_xy' in binfo and cur_m is not None:
-            bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
-            dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
-            if dist_bin <= 0.41:
-                dyn = self._compute_bin_drop_target_base(tag_id)
-                if dyn is not None:
-                    q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
-                    if q_chk is not None:
-                        rec = dyn
-                        direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
+        live_det = self._find_live_tag(tag_id)
+        live_pb = live_det.get('point_base_footprint') if isinstance(live_det, dict) else None
+        if live_pb is not None and len(live_pb) >= 2 and math.hypot(float(live_pb[0]), float(live_pb[1])) <= 0.45:
+            dyn_live = self._compute_bin_drop_target_base(tag_id, live_tag_pb=live_pb)
+            if dyn_live is not None:
+                q_chk, _ = solve_arm_auto_pitch(float(dyn_live['x']), float(dyn_live['y']), float(dyn_live['z']), float(dyn_live.get('pitch', -0.10)))
+                if q_chk is not None:
+                    rec = dyn_live
+                    direct_note = f'direct_live_tag(dist={math.hypot(float(live_pb[0]), float(live_pb[1])):.2f}m)'
+        if rec is None:
+            binfo = self.bin_memory.get(tag_id)
+            cur_m = self.lookup_pose('map')
+            if binfo and 'map_xy' in binfo and cur_m is not None:
+                bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
+                dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
+                if dist_bin <= 0.41:
+                    dyn = self._compute_bin_drop_target_base(tag_id)
+                    if dyn is not None:
+                        q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
+                        if q_chk is not None:
+                            rec = dyn
+                            direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
 
         if rec is None:
             al = self.align_to_bin(tag_id=tag_id, standoff_m=float(standoff_m), auto_navigate=bool(auto_navigate))
