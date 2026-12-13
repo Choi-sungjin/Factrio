@@ -1,86 +1,210 @@
-# Factrio
-TurtleBot3와 OpenMANIPULATOR-X로 지정된 물품을 찾아 운반하고 하역하는 자율 물류 로봇 프로젝트입니다.
+# Factrio — Gemma 4 × SmolVLA 브랜치
 
-미션: 분리수거 로봇 — 지시된 재활용품(캔/페트병/종이팩)을 VLM으로 골라 해당 수거함에 배치합니다.
+PA18이 **“분리수거해줘”**라는 지시와 손목 영상을 보고 집을 물체를 고릅니다. `local-vlm`은 시각·언어·행동(VLA)을 두 단계로 나눕니다. **Gemma 4**가 사진 속 캔을 보고 `pick up the can`을 선택하면, **SmolVLA**가 최신 영상과 관절값을 이용해 팔과 그리퍼의 다음 목표를 예측합니다.
 
-Isaac Sim 미션 환경을 새 PC에 그대로 꾸리고 로컬 모델(VLA)을 평가하는 방법은 [mission/README.md](mission/README.md)에 있습니다.
+| 항목 | 이 브랜치 |
+|---|---|
+| 상위 행동 선택 | 맥북의 Gemma 4 26B가 장면·대상·집기 명령·완료 여부를 JSON으로 반환 |
+| 집기 수행 | PC GPU의 SmolVLA가 한 번에 4개 시점의 절대 목표를 예측. 각 목표는 팔 관절 4개와 그리퍼 1개 |
+| 제어 | PA18의 `vla_policy_node`가 경로와 실측 상태를 검사하고 두 제어기에 궤적 전달 |
+| 탐색·운반 | 전체 미션의 `brain_mission_node`가 물체 접근과 수거함 이동을 담당. 집기 단계에서 정책 호출 가능 |
+| 결과 판정 | 정책 종료, 물체를 쥔 상태, 수거함 투입을 각각 구분 |
 
-## 구조
+## 결과
+
+[관측] 2026-12-13에 Isaac Sim의 손목 영상으로 집기 경로를 시험했습니다. 실제 Gemma 4의 영상 요청은 시간 초과로 끝나서 선택 단계에는 모의 응답을 사용했습니다. **실물 3종 수거·투입은 미검증**입니다.
+
+| 검증 | 입력과 결과 |
+|---|---|
+| 모델 연결 | 모의 Gemma 4 응답에서 `pick up the can` 전달. 실제 SmolVLA 체크포인트 `008000`이 4 × 5 목표 반환. 한 묶음 추론 215 ms, HTTP 왕복 220 ms |
+| 모의 제어기 | 실제 SmolVLA와 격리된 ROS 2 제어기를 연결. 시작 직후와 운영 신호가 없을 때 목표 발행 0건 |
+| 취소 경로 | 정지 요청, 운영 신호 단절, 그리퍼 전류 기준 초과를 각각 재현. 세 경우 모두 팔과 그리퍼 목표 취소 확인 |
+| 자동 시험 | C++ 판정 시험 10개와 Python 계약 시험 5개 통과 |
+
+[재생용 손목 사진](learning/smolvla/examples/isaac_can.jpg) · [같은 시점의 관절값](learning/smolvla/examples/isaac_can.json) · [검증 절차와 한계](docs/local-vlm.md)
+
+## 실행
+
+### 모델만 연결해 보기
+
+저장소 루트에서 각 명령을 별도 터미널로 실행합니다. 아래 재생은 ROS 토픽을 발행하지 않습니다. 맥북에 Gemma 4의 이미지 입력을 지원하는 로컬 서버가, GPU PC에 학습한 SmolVLA 체크포인트와 LeRobot 환경이 필요합니다.
+
+```bash
+# 맥북 · 로컬 모델 서버의 /v1/models와 /v1/chat/completions 사용
+python3 learning/smolvla/vlm_server.py --upstream http://127.0.0.1:8080
+
+# GPU PC · 체크포인트 디렉터리는 설치 위치에 맞게 지정
+export CKPT="$HOME/waffle_mpx/learning_runs/trash-compare/smolvla-train/checkpoints/008000/pretrained_model"
+"$HOME/waffle_mpx/.venv-lerobot/bin/python" learning/smolvla/vla_server.py "$CKPT"
+
+# GPU PC · 맥북 SSH 별칭이 mba인 환경
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8771:127.0.0.1:8771 mba
+
+# GPU PC · 두 서버 확인 후 저장된 한 장면 재생
+curl -fsS http://127.0.0.1:8771/v1/health
+curl -fsS http://127.0.0.1:8770/v1/health
+python3 learning/smolvla/replay.py
 ```
-ros2_ws/src/
-  factrio_interfaces/    msg
-  factrio_description/   URDF/xacro, meshes
-  factrio_bringup/       실제 로봇·전체 시스템 launch, 파라미터
-  factrio_navigation/    SLAM·Nav2 파라미터, 맵
-  factrio_perception/    VLM, 3D 위치 추정
-  factrio_policy/        VLA 추론, 행동 검사
-  factrio_manipulation/  팔 제어
-  factrio_mission/       상태머신
-learning/        VLA 학습·데이터 변환 (학습만 Python, 추론은 C++)
-sim/             Isaac Sim 월드·에셋·데이터 생성
-tools/           bag 재현, 지표 계산
-docs/            미션 명세, 계획, 회의록
-scripts/         환경 세팅·실행 스크립트
-mission/         새 PC 미션 환경 구성·로컬 모델(VLA) 평가
+
+### PA18에서 판단 관찰
+
+[빌드](#빌드)를 마치고 두 모델 서버를 PA18의 로컬 포트로 연결한 상태에서 실행합니다. 손목 카메라가 `/pa18/wrist/compressed`를 발행해야 합니다.
+
+```bash
+# PA18 · 터미널 1
+source ros2_ws/install/setup.bash
+ros2 launch factrio_vla vlm_planner.launch.xml dispatch:=false mission:="분리수거해줘"
+
+# PA18 · 터미널 2
+source ros2_ws/install/setup.bash
+ros2 topic echo /vlm/decision
 ```
+
+기본값은 관찰 전용입니다. `observe_dispatch`는 선택한 문장을 보여 줍니다. 이 모드에서는 `/vla/start` 발행자를 만들지 않습니다. 현장용 `pa18-mission 실행`은 브링업과 대기까지 담당하며, 별도로 설치한 Foxglove의 Gemma 4 입력란에서 지시를 보냅니다. [두 실행 경로의 차이](docs/local-vlm.md)를 먼저 확인하세요.
+
+## 노드 구성
+
+둥근 상자는 노드·서버, 네모는 ROS 토픽입니다. 실선은 데이터 흐름, 점선은 HTTP 요청·응답 또는 ROS 액션입니다. 파랑은 PA18, 초록은 맥북, 보라는 GPU PC입니다.
+
+**① 시각·언어 입력과 행동 선택**
+
+```mermaid
+flowchart LR
+  classDef robot fill:#E8F0FE,stroke:#536787,color:#172033
+  classDef mac fill:#DCFCE7,stroke:#536787,color:#172033
+  classDef topic fill:#FFFFFF,stroke:#536787,color:#172033
+  W["/pa18/wrist/compressed"]:::topic --> P(["vlm_planner_node"]):::robot
+  M["/vlm/mission"]:::topic --> P
+  S["/vla/status"]:::topic --> P
+  P -. "/v1/plan" .-> G(["vlm_server.py"]):::mac
+  G -. "영상과 지시" .-> L(["Gemma 4"]):::mac
+  L -. "JSON" .-> G
+  G -. "검증한 행동" .-> P
+  P --> D["/vlm/decision · /vlm/raw"]:::topic
+  P -->|"dispatch=true"| A["/vla/start"]:::topic
+```
+
+**② 행동 예측과 관절 제어**
+
+```mermaid
+flowchart LR
+  classDef robot fill:#E8F0FE,stroke:#536787,color:#172033
+  classDef gpu fill:#F3E8FF,stroke:#536787,color:#172033
+  classDef topic fill:#FFFFFF,stroke:#536787,color:#172033
+  T["/vla/start"]:::topic --> V(["vla_policy_node"]):::robot
+  F["/pa18/wrist/compressed<br/>/joint_states"]:::topic --> V
+  O["/odom · 운영 신호<br/>그리퍼 전류"]:::topic --> V
+  X["/vla/stop<br/>/brain_mission/cancel"]:::topic --> V
+  V -. "/v1/act" .-> GPU(["vla_server.py<br/>SmolVLA"]):::gpu
+  GPU -. "관절 목표 4 × 5" .-> V
+  V -. "FollowJointTrajectory" .-> ARM(["arm_controller"]):::robot
+  V -. "FollowJointTrajectory" .-> GRIP(["gripper_controller"]):::robot
+  V --> R["/vla/status"]:::topic
+```
+
+| 패키지·구성 요소 | 역할 |
+|---|---|
+| [factrio_vla](ros2_ws/src/factrio_vla) | 행동 선택 노드, 정책 실행 노드, 관절 경로 검사 |
+| [learning/smolvla](learning/smolvla) | 모델별 HTTP 서버, 시뮬레이션 관측 재생 |
+| [factrio_brain_mission](ros2_ws/src/factrio_brain_mission) | 기존 전체 미션의 탐색·접근·집기 결과 판정·운반 |
+| [factrio_navigation](ros2_ws/src/factrio_navigation) | 지도·위치 추정과 Nav2 이동 설정 |
+| [factrio_bringup](ros2_ws/src/factrio_bringup) | 로봇 하드웨어, 카메라와 제어기 기동 |
+
+## 미션 흐름
+
+**전체 미션의 설계 순서**는 지시 수신 → 물체·수거함 탐색 → 접근 → 집기 → 파지 확인 → 운반 → 투입 확인 순으로 진행합니다. 파지에 실패하면 접근 단계로 돌아가고, 투입을 확인하지 못하면 해당 물체를 완료 목록에서 제외합니다.
+
+아래는 한 물체를 집을 때의 호출 순서입니다. 플래너가 다음 행동을 한 번 고르면 정책 노드가 더 빠른 주기로 손목 영상과 관절값을 다시 읽습니다.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant P as PA18 플래너
+  participant G as Gemma 4
+  participant V as PA18 정책 노드
+  participant S as SmolVLA
+  participant C as 팔과 그리퍼
+  P->>G: 지시 + 손목 사진 + 이전 시도
+  G-->>P: 대상과 집기 문장 또는 none
+  alt 관찰 전용 또는 대상 불명확
+    P->>P: 판단만 기록
+  else 전송 허용 및 유효한 집기 문장
+    P->>V: /vla/start
+    V->>V: 운영 신호, 정차, 전류, 관절 상태 확인
+    loop 실행 조건이 유지되는 동안
+      V->>S: 최신 사진 + 상태 5개 + 집기 문장
+      S-->>V: 절대 목표 4개
+      V->>V: 관절 한계와 경로 검사
+      V->>C: 검사 통과 시 궤적 전송
+      C-->>V: 실행 결과와 새 관절값
+    end
+    V-->>P: /vla/status로 종료 상태 보고
+  end
+```
+
+### 0. 시작 점검
+두 서버의 상태와 센서 수신을 확인합니다. 정책 노드는 시작 시 대기합니다. 실행하려면 외부 운영 신호와 정지한 차체, 유효한 그리퍼 전류·관절값이 필요합니다.
+
+### 1. 탐색과 접근
+전체 미션은 시야에서 물체 후보를 찾아 위치와 자세를 추정하고 집기 위치까지 접근합니다. 단독 모델 재생에서는 이미 접근한 시점의 사진을 사용합니다.
+
+### 2. 대상 확인과 행동 선택
+Gemma 4는 사용자의 지시와 손목 사진, 이전 시도를 읽습니다. 게이트웨이가 물체와 행동 문장의 조합을 검사합니다. `none`이나 형식 오류는 정책에 보내지 않습니다.
+
+| 대상 | Gemma 4가 선택하고 SmolVLA가 받는 문장 | 전체 미션의 수거함 태그 |
+|---|---|---|
+| 캔 | `pick up the can` | 30 |
+| 페트병 | `pick up the plastic bottle` | 31 |
+| 종이팩 | `pick up the paper carton` | 32 |
+
+### 3. 작업 전달
+플래너가 이전 작업의 상태를 확인합니다. 전달 모드에서 같은 행동은 연속 2회, 지시당 총 4회까지 허용합니다. 중지·오류 뒤에는 자동 재전송을 멈춥니다.
+
+### 4. 집기
+SmolVLA가 손목 JPEG, `[joint1, joint2, joint3, joint4, gripper]`, 집기 문장을 받습니다. 정책 노드는 예측값의 유한성, 한 번의 변화량, 관절 범위, 바닥과 카메라 간격을 검사합니다. 한 묶음이 끝나면 새 영상과 관절값으로 다시 추론합니다.
+
+### 5. 집기 확인
+`/vla/status`의 `done`은 정책 실행 구간이 끝났다는 뜻입니다. 전체 미션은 그리퍼가 완전히 닫히거나 열린 상태인지 실측값으로 추가 확인합니다. 물체가 잡히지 않았으면 다시 관측합니다.
+
+### 6. 운반과 투입
+전체 미션은 물체 종류에 대응하는 태그의 수거함으로 이동해 하역합니다. 이 브랜치의 SmolVLA 동작 범위는 집기까지입니다. 현장 설계에서는 전방 던지기(`th`) 후 실패가 확인되면 물체를 다시 집어 직접 놓습니다. 이 복구 단계의 실물 완주는 검증 전입니다.
+
+### 7. 종료
+플래너는 전송 모드에서 유효한 완료 응답이 2회 연속일 때 지시를 종료합니다. 전체 분리수거의 성공 판정에는 각 물체가 해당 수거함 안에 들어간 별도 증거가 필요합니다.
+
+## 기록·재현
+
+| 위치 | 기록 |
+|---|---|
+| `/vlm/raw` · `/vlm/decision` | 모델 원문, 허용 여부, 선택한 행동과 판정 이유 |
+| `/vla/status` | 준비·실행·정지·오류·종료 단계 |
+| `~/vla_runs/<시각>/` | 관측 사진 `chunk_NNN.jpg`, 상태·목표·지연 `steps.jsonl` |
+| [examples](learning/smolvla/examples) | 동일 입력으로 모델 경계를 다시 확인할 수 있는 Isaac 샘플 |
+
+## 주요 설정 파일
+
+| 파일 | 확인할 내용 |
+|---|---|
+| [vlm_planner.launch.xml](ros2_ws/src/factrio_vla/launch/vlm_planner.launch.xml) | 입력 영상, 지시, 관찰·전송 구분 |
+| [vla_policy.launch.xml](ros2_ws/src/factrio_vla/launch/vla_policy.launch.xml) | 서버 주소, 시작 시 대기, 속도·가속도, 최대 묶음 수 |
+| [vlm_decide.hpp](ros2_ws/src/factrio_vla/include/factrio_vla/vlm_decide.hpp) | 반복 제한과 완료 판정 |
+| [arm_safety.hpp](ros2_ws/src/factrio_vla/include/factrio_vla/arm_safety.hpp) | 관절 범위, 손끝 위치와 부품 간격 |
+| [brain_mission.launch.xml](ros2_ws/src/factrio_brain_mission/launch/brain_mission.launch.xml) | 전체 미션의 `dry_run`과 `arm_mode` |
 
 ## 빌드
+
 ```bash
-cd ros2_ws
+# 저장소 루트에서 ROS 2 Lyrical 환경 사용
 source /opt/ros/lyrical/setup.bash
-colcon build --symlink-install
+cd ros2_ws
+colcon build --packages-select factrio_vla
+colcon test --packages-select factrio_vla
+colcon test-result --verbose
 source install/setup.bash
 ```
 
-## 설정
-`.env.example`을 `.env`로 복사해 API 키를 넣습니다. `.env`는 커밋하지 않습니다.
+## 관련 문서
 
-## PA18 터미널 명령
-
-브링업이 설정된 PA18에서는 **라즈베리 파이의 터미널**에서 아래 명령을 실행합니다. 새 SD 카드라면 먼저 [PA18 하드웨어 설정](robot/pa18/hardware/README.md)을 진행합니다.
-
-```bash
-git clone --branch main https://github.com/Choi-sungjin/Factrio.git
-cd Factrio
-# 이미 받은 저장소에서는 위 두 줄 대신 저장소에서 git switch main && git pull --ff-only
-sudo apt install build-essential cmake libssl-dev libjson-c-dev libeigen3-dev libfcl-dev ros-lyrical-ruckig libopencv-dev python3-numpy python3-opencv ros-lyrical-rclcpp-action ros-lyrical-control-msgs ros-lyrical-tf2-ros-py ros-lyrical-rmw-cyclonedds-cpp
-./scripts/install-pa18-arm.sh
-source ~/.bashrc
-fr --check
-```
-
-설치기는 이 기기에서 C++ 실행 파일과 충돌 검사 라이브러리를 빌드하고, 로그인할 때 팔 명령 서버 두 개가 시작되도록 등록합니다. `fr --check`는 저장 경로와 실행 파일이 설치 당시와 일치하는지 확인합니다. 팔은 움직이지 않습니다. 설치 후 한 터미널에서 `br`를 켜고, 다른 터미널에서 `st --check`, `dr --check`, `jog --check 1 +1`로 현재 자세에서 경로를 검사할 수 있습니다.
-
-| 명령 | 동작 |
-| --- | --- |
-| `br` | 하드웨어와 제어기를 시작합니다. |
-| `st` | 현재 자세에서 중간 정지 없이 대기자세까지 복귀합니다. 충돌 여유를 확보할 수 없으면 멈춥니다. |
-| `dr` | PA18에서 기록한 네 관절 각도로 이동합니다. |
-| `fr` | 대기자세에서는 최고 명령 속도 58.1°/초(약 1.014 rad/s)의 저장된 경로로, `dr`에서는 러킥으로 계산한 경로로 팔만 전진합니다. `dr → fr`의 중간 구간은 등속이며 관절 속도 한도는 0.46 rad/s, 가속도는 0.45 rad/s², 저크는 1.1 rad/s³입니다. `fr --check-route`로 현재 출발 경로를 확인할 수 있습니다. |
-| `routine` | 학습한 경로로 팔을 `st → dr → fr → dr → st → fr → st` 순서로 이동합니다. `dr` 또는 `fr`에서 시작하면 먼저 `st`로 복귀합니다. `routine --check`는 현재 자세와 나머지 예정 경로를 검사합니다. |
-| `jog` | `1`~`4`로 팔 관절을 고른 뒤 `↑`·`↓`를 누르고 있으면 가속합니다. `5`는 바퀴 주행 모드입니다. `↑`·`↓`는 전후진, `←`·`→`는 제자리 회전입니다. |
-| `sp` | 수동 조그와 자동 자세 이동에 쓸 모터별 속도를 설정합니다. `1`~`4`는 팔, `5`·`6`은 왼쪽·오른쪽 바퀴입니다. `↑`·`↓` 또는 `+`·`-`로 5%p씩 조절한 뒤 Enter로 저장합니다. |
-| `esc` | 브링업 중이면 대기자세 복귀 후 전원을 끕니다. 팔이 사용 중이거나 복귀에 실패하면 종료를 중단합니다. 브링업이 꺼져 있으면 바로 종료합니다. |
-
-`sp --show`로 저장값을 확인합니다. 기본값은 각 모터 100%이고 범위는 5~100%입니다. 저장 후 새로 실행하는 `jog`(방향키·키패드·숫자 명령), `st`, `dr`, `fr`, `routine`에 적용됩니다. 자동 이동은 각 구간에서 실제로 움직이는 팔 관절 중 가장 낮은 비율로 전체 구간의 시간을 조절합니다. 예를 들어 `st → dr`에서 어깨를 50%, 나머지 관절을 100%로 두면 명령 시간은 두 배가 됩니다. 대기자세에서 출발하는 `fr`은 감속 시 모터별 응답 지연을 보정하고 출발 전 손끝 경로와 충돌 여유를 다시 검사합니다. `fr --check`는 검사 대기 시간을 제외한 예정 이동 시간을 표시합니다. 바퀴 설정은 수동 주행에만 적용됩니다. 곧게 주행하려면 양쪽 바퀴를 같은 값으로 맞춥니다.
-
-`jog`에서 방향키를 놓으면 감속합니다. 키 해제 신호를 지원하는 터미널은 손을 떼는 즉시 감속을 시작합니다. 일반 SSH 터미널은 키 반복이 0.16초 끊기면 감속하므로, 처음 길게 누를 때 키보드 반복이 시작될 때까지 잠깐 멈출 수 있습니다. 팔의 최고 명령 속도는 약 20°/초, 바퀴는 전후진 0.16 m/s·회전 0.8 rad/s입니다. `Space`로 정지한 뒤에는 번호를 다시 선택하고, `q`로 끝냅니다. 팔을 한 스텝만 움직이려면 키패드 `+`·`-`를 쓰고, `[`·`]`로 스텝 크기를 바꿉니다. `jog --check`로 모터 출력 없이 키 조작을 시험할 수 있습니다.
-
-루틴의 대기자세에서는 손목과 베이스 사이에 여유를 두기 위해 원래 `st`보다 팔꿈치를 0.44°, 손목을 0.09° 덜 접습니다. 도착 오차는 원래 `st`를 기준으로 확인합니다. 각 구간은 팔 제어기에 한 번 전송하며, 실행 기록은 PA18의 `~/api_grasp/runs/routine-*/`에 저장합니다.
-
-팔 명령의 소스와 전진 경로는 [robot/pa18](robot/pa18)에 있습니다. `st`, `dr`, `fr`, `jog`에는 API 키가 필요하지 않습니다. 경로 실험은 [오프라인 학습 루틴](learning/pa18_routine/README.md)을 참고하세요.
-
-## 규칙
-- ROS 노드는 모두 C++(rclcpp)로 작성합니다. launch 파일은 XML(`*.launch.xml`)을 사용합니다.
-- `learning/`의 학습 코드만 Python이며, 추론은 C++에서 ONNX 모델을 불러와 수행합니다.
-
-## 브랜치 규칙
-
-`main`은 통합·시연 기준 브랜치입니다. 새 기능은 최신 `main`에서 브랜치를 만들어 개발하고, 팀원 리뷰와 통합 시험을 거쳐 PR로 병합합니다.
-
-```bash
-git switch main && git pull --ff-only
-git switch -c feat/<기능>
-```
-
-이번 통합 이전의 브랜치별 상태는 `archive/2026-12-11/<브랜치명>` 태그에서 확인할 수 있습니다.
+- [실행 경로 비교와 시험 방법](docs/local-vlm.md)
+- [전체 미션의 탐색·집기·운반 로직](ros2_ws/src/factrio_brain_mission/README.md)
+- [Nav2 구성](ros2_ws/src/factrio_navigation/README.md)

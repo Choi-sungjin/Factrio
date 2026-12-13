@@ -1,0 +1,20 @@
+<launch>
+  <!-- VLM 플래너(PA18). 기본은 관찰 전용이라 팔이 움직이지 않는다(dispatch:=false).
+       맥북에서 vlm_server.py(8771)가 먼저 떠 있어야 하고, 서브태스크를 실제로 실행하려면
+       vla_policy_node를 autostart:=false로 따로 띄운 뒤 dispatch:=true로 켠다. -->
+  <arg name="server_host" default="127.0.0.1"/>
+  <arg name="server_port" default="8771"/>
+  <arg name="mission" default="분리수거해줘"/>
+  <arg name="image_topic" default="/pa18/wrist/compressed"/>
+  <arg name="dispatch" default="false"/>
+  <arg name="max_dispatch" default="4"/>
+
+  <node pkg="factrio_vla" exec="vlm_planner_node" name="vlm_planner_node" output="screen">
+    <param name="server_host" value="$(var server_host)"/>
+    <param name="server_port" value="$(var server_port)"/>
+    <param name="mission" value="$(var mission)" type="str"/>
+    <param name="image_topic" value="$(var image_topic)"/>
+    <param name="dispatch" value="$(var dispatch)"/>
+    <param name="max_dispatch" value="$(var max_dispatch)"/>
+  </node>
+</launch>

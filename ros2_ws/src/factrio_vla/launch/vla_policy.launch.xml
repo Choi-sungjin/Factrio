@@ -1,0 +1,22 @@
+<launch>
+  <!-- SmolVLA 실물 노드(PA18). 시작 시 대기한다. PC에서 vla_server.py가 먼저 떠 있어야 한다. -->
+  <arg name="server_host" default="127.0.0.1"/>
+  <arg name="server_port" default="8770"/>
+  <arg name="task" default="pick up the can"/>
+  <arg name="autostart" default="false"/>
+  <arg name="max_chunks" default="40"/>
+  <arg name="return_to_start" default="false"/>
+
+  <node pkg="factrio_vla" exec="vla_policy_node" name="vla_policy_node" output="screen">
+    <param name="server_host" value="$(var server_host)"/>
+    <param name="server_port" value="$(var server_port)"/>
+    <param name="task" value="$(var task)" type="str"/>
+    <param name="autostart" value="$(var autostart)"/>
+    <param name="max_chunks" value="$(var max_chunks)"/>
+    <param name="return_to_start" value="$(var return_to_start)"/>
+    <param name="max_joint_speed" value="0.125"/>
+    <param name="transit_speed" value="0.1125"/>
+    <param name="max_accel" value="0.25"/>
+    <param name="step_dt" value="1.0"/>
+  </node>
+</launch>
