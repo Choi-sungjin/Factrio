@@ -213,10 +213,10 @@ local_costmap:
         targets_topic: /trash_search_node/targets
         padding_m: 0.005
         min_radius_m: 0.025
-        clearance_m: 0.14
-        gradient_m: 0.14
+        clearance_m: 0.08
+        gradient_m: 0.06
         cost_scaling_factor: 8.0
-        skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
+        skip_status: ["picked", "dropped", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
         # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
@@ -229,8 +229,8 @@ local_costmap:
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
         padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
         min_radius_m: 0.10
-        clearance_m: 0.14
-        gradient_m: 0.14
+        clearance_m: 0.10
+        gradient_m: 0.10
         cost_scaling_factor: 6.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       inflation_layer:
@@ -240,6 +240,7 @@ local_costmap:
         # (0.26 m) MPPI checks the full footprint on every trajectory point instead of its shortcut: still
         # collision-safe, a bit more CPU (it logs an "inflation ... not set sufficiently" warning once).
         inflation_radius: 0.08   # 0.12 -> 0.08: allow Nav2 to depart cleanly when standing near walls or adjacent floor items
+        inflate_unknown: false
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -295,10 +296,10 @@ global_costmap:
         targets_topic: /trash_search_node/targets
         padding_m: 0.005
         min_radius_m: 0.025
-        clearance_m: 0.14
-        gradient_m: 0.14
+        clearance_m: 0.08
+        gradient_m: 0.06
         cost_scaling_factor: 8.0
-        skip_status: ["picked", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
+        skip_status: ["picked", "dropped", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
         # Recycling bins registered by mission_node from the front Pi camera tags (/mission/bin_marks,
         # each its 196 x 246 mm box). Bins are not in the SLAM map and the LiDAR sees only their
@@ -311,8 +312,8 @@ global_costmap:
                                     # bin front face and left no room to turn at the look points (Isaac probe 2026-12-07)
         padding_m: 0.025            # +2.5 cm safety padding around real 14x19.5x16 cm bin so robot never rams/pushes bin
         min_radius_m: 0.10
-        clearance_m: 0.14
-        gradient_m: 0.14
+        clearance_m: 0.10
+        gradient_m: 0.10
         cost_scaling_factor: 6.0
         skip_status: ["none"]   # every bin is drawn (an empty list has no ROS parameter type)
       obstacle_layer:
@@ -343,10 +344,12 @@ global_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 12.0
         inflation_radius: 0.07        # LiDAR obstacles: 0.10 -> 0.07 for tighter obstacle footprints
+        inflate_unknown: false
       wall_inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 10.0
         inflation_radius: 0.08        # map walls only: 0.10 -> 0.08
+        inflate_unknown: false
       always_send_full_costmap: true
       introspection_mode: "disabled"
 

@@ -21,8 +21,8 @@
  "plans": [
   {
    "score": 0.8506,
-   "coverage": 0.9711,
-   "time_s": 30.1,
+   "coverage": 0.98,
+   "time_s": 33.0,
    "viewpoints": [
     {
      "base_set_mm_deg": [
@@ -65,13 +65,13 @@
     },
     {
      "base_set_mm_deg": [
-      1100,
-      1100,
+      1037,
+      1350,
       105.0
      ],
-     "scan_time_s": 7.4,
-     "drive_m": 0.94,
-     "drive_s": 9.3,
+     "scan_time_s": 10.5,
+     "drive_m": 0.9,
+     "drive_s": 9.0,
      "rings": [
       {
        "pitch_deg": 45.0,
@@ -81,23 +81,63 @@
         1.81
        ],
        "joint1_rad": [
-        -0.5236,
+        -1.309,
+        -0.7854,
+        -0.2618,
         0.2618,
-        1.0472
+        0.7854,
+        1.309
        ]
       },
       {
-       "pitch_deg": 35.0,
+       "pitch_deg": 80.0,
        "q234": [
         -0.17,
-        -1.4,
-        1.65
+        -0.8,
+        1.85
        ],
        "joint1_rad": [
-        -2.3562
+        -0.2618
        ]
       }
-     ]
+     ],
+     "note": "2026-12-04: moved from drawing (1100, 762, +15 deg) so the camera sees behind the bottom divider. V1 measured (logs/search_check/20261204-140720-vp1) + this V2 (model, real camera, 13 px): 98.0 % (old V2 measured: 92.7 %; model was ~3 %p optimistic there). Unseen floor >= 15 cm from walls 8 -> 1 dm^2.",
+     "previous": {
+      "base_set_mm_deg": [
+       1100,
+       1100,
+       105.0
+      ],
+      "scan_time_s": 7.4,
+      "drive_m": 0.94,
+      "drive_s": 9.3,
+      "rings": [
+       {
+        "pitch_deg": 45.0,
+        "q234": [
+         -0.17,
+         -1.4,
+         1.81
+        ],
+        "joint1_rad": [
+         -0.5236,
+         0.2618,
+         1.0472
+        ]
+       },
+       {
+        "pitch_deg": 35.0,
+        "q234": [
+         -0.17,
+         -1.4,
+         1.65
+        ],
+        "joint1_rad": [
+         -2.3562
+        ]
+       }
+      ]
+     }
     }
    ]
   },

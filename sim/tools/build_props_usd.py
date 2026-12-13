@@ -257,7 +257,7 @@ def build_can():
             # from glossy crimson Coca-Cola lacquer sidewall so white Spencerian script stays pure bright white!
             tri_uv = vts[fti.reshape(-1, 3)]  # (F, 3, 2)
             cen_uv = tri_uv.mean(axis=1)
-            alu_mask = (cen_uv[:, 0] >= 0.781) | (cen_uv[:, 1] >= 0.984) | (cen_uv[:, 1] <= 0.015)
+            alu_mask = (cen_uv[:, 0] >= 0.781) | (cen_uv[:, 1] >= 0.985) | (cen_uv[:, 1] <= 0.013)
 
             UsdGeom.Scope.Define(gstage, f'/Geom/{mode}')
             write_usd_submesh(gstage, f'/Geom/{mode}/Lacquer', verts, vts, vns, fvi, fti, fni, ~alu_mask)

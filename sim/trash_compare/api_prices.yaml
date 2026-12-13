@@ -1,4 +1,4 @@
-# OpenAI·Gemini API 단가 (USD / 100만 토큰). 비용은 응답의 usage 값 × 이 단가로 계산한 추정치다.
+# OpenAI API 단가 (USD / 100만 토큰). 비용은 응답의 usage 값 × 이 단가로 계산한 추정치다.
 # 키: 모델 ID, 서비스 등급을 쓰면 "모델ID@등급".
 # 추론 토큰은 출력 토큰 단가로 과금된다(출력 토큰에 포함되어 있어 따로 더하지 않는다).
 models:
@@ -27,30 +27,3 @@ models:
     output: 120.00
     source: https://developers.openai.com/api/docs/pricing
     checked_on: 2026-11-30
-  gemini-4-neon:
-    # Standard. 출력 단가에 사고(thinking) 토큰 포함. 캐시는 암묵 캐시만. 무료 등급 없음
-    input: 3.00
-    cached_input: 0.15
-    output: 15.00
-    source: https://ai.google.dev/gemini-api/docs/pricing (aistudio.google.com/docs/pricing 로 이동)
-    checked_on: 2026-12-01
-  gemini-4-neon@priority:
-    input: 5.40
-    cached_input: 0.27
-    output: 27.00
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    checked_on: 2026-12-01
-  gemini-4-hydrogen:
-    # Standard. 출력 단가에 사고 토큰 포함. 무료 등급 있음(제품 개선에 사용됨)
-    input: 1.50
-    cached_input: 0.075
-    output: 7.50
-    source: https://ai.google.dev/gemini-api/docs/pricing (aistudio.google.com/docs/pricing 로 이동)
-    checked_on: 2026-12-01
-  gemini-4-carbon:
-    # Standard. 2026-12-01부터 두 배(11-30까지 2.00/0.10/10.00). 출력 단가에 사고 토큰 포함. 무료 등급 없음
-    input: 4.00
-    cached_input: 0.20
-    output: 20.00
-    source: https://ai.google.dev/gemini-api/docs/pricing (aistudio.google.com/docs/pricing 로 이동)
-    checked_on: 2026-12-01

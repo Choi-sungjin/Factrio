@@ -424,17 +424,41 @@ def detect_tags(rgb: np.ndarray, info_msg=None, tag_size: float = 0.060):
     except Exception:
         return []
     found = []
+    cam_k = None
+    cam_d = np.zeros((5, 1), dtype=np.float64)
+    if info_msg is not None and len(info_msg.k) >= 9 and float(info_msg.k[0]) > 1.0:
+        cam_k = np.array(info_msg.k[:9], dtype=np.float64).reshape(3, 3)
+        if getattr(info_msg, 'd', None):
+            cam_d = np.array(info_msg.d, dtype=np.float64).reshape(-1, 1)
+    half_s = float(tag_size) * 0.5
+    obj_pts = np.array([
+        [-half_s,  half_s, 0.0],
+        [ half_s,  half_s, 0.0],
+        [ half_s, -half_s, 0.0],
+        [-half_s, -half_s, 0.0],
+    ], dtype=np.float64)
     for quad, tid in zip(corners, np.asarray(ids if ids is not None else [], dtype=int).ravel()):
         pts = np.asarray(quad, dtype=np.float32).reshape(-1, 2)
         if len(pts) != 4:
             continue
         cx, cy = pts.mean(axis=0)
-        found.append({
+        item = {
             'id': int(tid),
             'kind': TAG_KINDS.get(int(tid), 'unknown'),
             'u': round(float(cx) / (w - 1), 4),
             'v': round(float(cy) / (h - 1), 4),
-        })
+        }
+        if cam_k is not None:
+            try:
+                pnp_flag = getattr(cv2, 'SOLVEPNP_IPPE_SQUARE', cv2.SOLVEPNP_ITERATIVE)
+                ok_pnp, _, tvec = cv2.solvePnP(obj_pts, pts.astype(np.float64), cam_k, cam_d, flags=pnp_flag)
+                if ok_pnp and tvec is not None:
+                    t = np.asarray(tvec, dtype=float).ravel()
+                    if t.size >= 3 and np.all(np.isfinite(t[:3])) and 0.05 < t[2] < 5.0:
+                        item['point_camera'] = [round(float(t[0]), 4), round(float(t[1]), 4), round(float(t[2]), 4)]
+            except Exception:
+                pass
+        found.append(item)
     return found
 
 
@@ -894,7 +918,7 @@ class FreeRobot(Node):
         best_k = None
         best_d = float(radius)
         for k, v in self.item_memory.items():
-            if v.get('status') == 'picked' or 'map_xy' not in v:
+            if v.get('status') in ('picked', 'dropped') or 'map_xy' not in v:
                 continue
             d = math.hypot(float(v['map_xy'][0]) - mx, float(v['map_xy'][1]) - my)
             if d <= best_d:
@@ -1226,8 +1250,22 @@ class FreeRobot(Node):
             tx, ty = float(live_tag_pb[0]), float(live_tag_pb[1])
             rr = math.hypot(tx, ty)
             if rr > 0.12:
-                cx = tx - half_depth_m * (tx / rr)
-                cy = ty - half_depth_m * (ty / rr)
+                ux, uy = tx / rr, ty / rr
+                # Shift inward along true bin wall normal so oblique views never bias toward left/right side walls
+                b_mem = self.bin_memory.get(tid)
+                cur_m = self.lookup_pose('map')
+                if (
+                    isinstance(b_mem, dict)
+                    and isinstance(b_mem.get('approach_map'), dict)
+                    and 'yaw' in b_mem['approach_map']
+                    and cur_m is not None
+                ):
+                    fy_base = wrap(float(b_mem['approach_map']['yaw']) - float(cur_m['yaw_rad']))
+                    nx_b, ny_b = math.cos(fy_base), math.sin(fy_base)
+                    if (nx_b * ux + ny_b * uy) > 0.5:
+                        ux, uy = nx_b, ny_b
+                cx = tx - half_depth_m * ux
+                cy = ty - half_depth_m * uy
                 src = 'live_apriltag'
         if cx is None and tid in self.bin_memory and 'map_xy' in self.bin_memory[tid]:
             b = self.bin_memory[tid]
@@ -1530,26 +1568,11 @@ class FreeRobot(Node):
         msg = TrashTargets()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'map'
-        msg.label = 'registry'
-        for t in self.trash_registry:
-            item = TrashTarget()
-            item.id = int(t['id'])
-            item.status = str(t['status'])
-            item.position.x = float(t['x'])
-            item.position.y = float(t['y'])
-            item.position.z = 0.0
-            item.height_m = float(t['height_m'])
-            item.length_m = float(t['length_m'])
-            item.width_m = float(t['width_m'])
-            item.yaw_rad = 0.0
-            item.n_obs = int(t['n_obs'])
-            item.n_pts = int(t['n_pts'])
-            item.range_m = float(t['range_m'])
-            item.seen_in = ['measure_pixel']
-            msg.targets.append(item)
-        # Also publish pending AI-labeled known_items (e.g. transparent PET) so Nav2 TrashMarkLayer avoids running them over!
+        msg.label = 'known_items'
+        # Publish ONLY AI-verified pending known_items (max 3: can/pet/paper) to Nav2 TrashMarkLayer.
+        # Raw D435 depth blobs in trash_registry accumulate 10-15 phantom noise discs across the arena floor.
         for idx, (kind, it) in enumerate(sorted(self.item_memory.items()), start=901):
-            if not isinstance(it, dict) or it.get('status') == 'picked' or 'map_xy' not in it:
+            if not isinstance(it, dict) or it.get('status') in ('picked', 'dropped') or 'map_xy' not in it:
                 continue
             item = TrashTarget()
             item.id = int(idx)
@@ -2083,6 +2106,14 @@ class FreeRobot(Node):
         info = {'used': True, 'remaining_dist_m': round(rem_dist, 3), 'steps': steps}
         return ok, f'move_base fallback rem={rem_dist:.3f}m ({"; ".join(steps)})', info
 
+    def _motion_now(self) -> float:
+        """Wall monotonic seconds on real robot; ROS /clock sim seconds in Isaac Sim (RTF-independent)."""
+        if self.sim_time:
+            t_ns = self.get_clock().now().nanoseconds
+            if t_ns > 0:
+                return t_ns * 1e-9
+        return time.monotonic()
+
     def navigate_to(self, x: float, y: float, yaw=None, frame: str = 'map', timeout: float = 45.0, precise: bool = False):
         if self.nav_client is None:
             return {'ok': False, 'message': 'nav2_msgs not installed in this container', 'images': [], 'state': {}}
@@ -2132,7 +2163,7 @@ class FreeRobot(Node):
         else:
             self._active_nav_goal = gh
             res_fut = gh.get_result_async()
-            t_nav0 = time.monotonic()
+            t_nav0 = self._motion_now()
             max_nav_t = max(5.0, float(timeout))
             stall_limit_s = 7.0 if not self.sim_time else max_nav_t
             last_prog_t = t_nav0
@@ -2141,11 +2172,11 @@ class FreeRobot(Node):
             result = None
             stalled_early = False
             arrived_early = False
-            while (time.monotonic() - t_nav0) < max_nav_t:
+            while (self._motion_now() - t_nav0) < max_nav_t:
                 if res_fut.done():
                     result = res_fut.result()
                     break
-                now = time.monotonic()
+                now = self._motion_now()
                 cur_map = self.lookup_pose('map')
                 if cur_map is not None:
                     rem_xy = math.hypot(gx - cur_map['x'], gy - cur_map['y'])
@@ -2323,7 +2354,9 @@ class FreeRobot(Node):
                     vis_now = list(getattr(self, '_last_visible_objects', None) or [])
                 except Exception:
                     vis_now = []
-                standoff_m = 0.145  # 5cm clear of +0.095m front bumper, keeps object center (~0.175m, r_arm=0.255m) inside 0.27m reach
+                holding_now = bool(getattr(self, '_holding_item', False)) or self._is_holding_item()
+                standoff_m = 0.22 if holding_now else 0.145  # wider 12.5cm bumper buffer while carrying; 5cm when empty-handed for grasp reach
+                corridor_y = 0.21 if holding_now else 0.185  # covers full +-0.165m Waffle wheel track + object half-width
                 block_x = None
                 block_y = 0.0
                 live_pts = []
@@ -2336,33 +2369,36 @@ class FreeRobot(Node):
                             bpt = vo.get('base_m') or vo.get('recommended_grasp') or {}
                             ox, oy = float(bpt.get('x', 9.9)), float(bpt.get('y', 9.9))
                         live_pts.append((ox, oy))
-                        if 0.05 < ox < (distance + standoff_m) and abs(oy) < 0.155:
+                        if 0.05 < ox < (distance + standoff_m) and abs(oy) < corridor_y:
                             if block_x is None or ox < block_x:
                                 block_x, block_y = ox, oy
                     except Exception:
                         continue
-                # Also check known pending items in item_memory (protects transparent PET / stowed-arm drives!)
-                # Skip entries that were just nudged or are already superseded by a live D435 detection nearby.
+                # Also check known pending items in item_memory & trash_registry (protects transparent PET / carry / stowed-arm drives!)
+                # Skip entries that were picked/dropped/nudged or are already superseded by a live D435 detection nearby.
                 cur_mp = self.lookup_pose('map')
                 if cur_mp is not None:
                     cyaw = float(cur_mp['yaw_rad'])
                     c_y, s_y = math.cos(cyaw), math.sin(cyaw)
+                    pending_map_pts = []
                     for it_v in self.item_memory.values():
                         if (
                             not isinstance(it_v, dict)
-                            or it_v.get('status') == 'picked'
+                            or it_v.get('status') in ('picked', 'dropped')
                             or it_v.get('nudged')
                             or 'map_xy' not in it_v
                         ):
                             continue
+                        pending_map_pts.append((float(it_v['map_xy'][0]), float(it_v['map_xy'][1])))
+                    for mx_p, my_p in pending_map_pts:
                         try:
-                            dx_m = float(it_v['map_xy'][0]) - float(cur_mp['x'])
-                            dy_m = float(it_v['map_xy'][1]) - float(cur_mp['y'])
+                            dx_m = mx_p - float(cur_mp['x'])
+                            dy_m = my_p - float(cur_mp['y'])
                             ox = dx_m * c_y + dy_m * s_y
                             oy = -dx_m * s_y + dy_m * c_y
                             if any(math.hypot(ox - lx, oy - ly) < 0.18 for lx, ly in live_pts):
                                 continue
-                            if 0.05 < ox < (distance + standoff_m) and abs(oy) < 0.155:
+                            if 0.05 < ox < (distance + standoff_m) and abs(oy) < corridor_y:
                                 if block_x is None or ox < block_x:
                                     block_x, block_y = ox, oy
                         except Exception:
@@ -2466,7 +2502,7 @@ class FreeRobot(Node):
         target = float(angle)
         prev_yaw = start['yaw_rad']
         acc = 0.0
-        t0 = time.monotonic()
+        t0 = self._motion_now()
         timeout = (abs(target) / max(speed, 0.15) * 1.65 + 0.80) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.2) * 2.5 + 3.0)
         reason = 'reached'
         stop_detail = ''
@@ -2474,7 +2510,7 @@ class FreeRobot(Node):
         dt_loop = 0.04
         dw_max = 1.00 * dt_loop
         lag_s = 0.14 if not self.sim_time else 0.0
-        while time.monotonic() - t0 < timeout:
+        while self._motion_now() - t0 < timeout:
             if use_lidar:
                 near = self.lidar_min_in_cone('all')
                 if near is not None and near < guard:
@@ -2526,7 +2562,7 @@ class FreeRobot(Node):
         start = self._fresh_odom_pose() or self.lookup_pose('odom')
         if start is None:
             return False, 'odom TF unavailable'
-        t0 = time.monotonic()
+        t0 = self._motion_now()
         timeout = (abs(target) / max(speed, 0.05) * 1.55 + 0.70) if not self.sim_time else max(5.0, abs(target) / max(speed, 0.1) * 2.5 + 3.0)
         reason = 'reached'
         stop_detail = ''
@@ -2534,11 +2570,11 @@ class FreeRobot(Node):
         dt_loop = 0.04
         dv_max = 0.28 * dt_loop
         lag_s = 0.14 if not self.sim_time else 0.0
-        last_prog_t = time.monotonic()
+        last_prog_t = self._motion_now()
         last_prog_s = 0.0
         corner_guard = min(guard, 0.20) if use_lidar else 0.0
         corner_cones = ('front_left', 'front_right') if direction > 0 else ('back_left', 'back_right')
-        while time.monotonic() - t0 < timeout:
+        while self._motion_now() - t0 < timeout:
             if use_lidar:
                 if self._pi_estop_active and (time.monotonic() - self._pi_estop_rx) < 0.5:
                     reason = 'lidar_stop'
@@ -2567,10 +2603,11 @@ class FreeRobot(Node):
             dx, dy = cur['x'] - start['x'], cur['y'] - start['y']
             signed = dx * math.cos(start['yaw_rad']) + dy * math.sin(start['yaw_rad'])
             prog = signed * direction
+            now_m = self._motion_now()
             if prog - last_prog_s >= 0.004:
                 last_prog_s = prog
-                last_prog_t = time.monotonic()
-            elif (time.monotonic() - last_prog_t) >= 0.85 and (time.monotonic() - t0) >= 0.90:
+                last_prog_t = now_m
+            elif (now_m - last_prog_t) >= 0.85 and (now_m - t0) >= 0.90:
                 reason = 'stall_stop'
                 stop_detail = f'wheels stalled against obstacle/wall after {prog:.3f} m'
                 break
@@ -3024,6 +3061,10 @@ class FreeRobot(Node):
 
     def grasp_at(self, x: float, y: float, z: float, pitch=None, pregrasp_back: float = 0.06, lift_z: float = 0.10):
         x, y, z = float(x), float(y), float(z)
+        if self.sim_time and z <= 0.040:
+            # Real XM430 gravity compliance droops ~11mm below nominal IK z;
+            # Isaac Sim has stiff drives, so compensate low floor grasps for flat items (18.5mm paper).
+            z = max(0.018, z - 0.011)
         r_arm = math.hypot(x - BASE_X, y)
         # Auto micro-backup if target is TOO CLOSE to front bumper (0.08 < x < 0.148, |y| < 0.165)
         auto_note = ''
@@ -3754,7 +3795,7 @@ class FreeRobot(Node):
         aligned = (
             det_end is not None
             and (ang_f is None or abs(ang_f) <= 0.09)
-            and (lat_f is None or abs(lat_f) <= 0.045)
+            and (lat_f is None or abs(lat_f) <= 0.025)
             and (dist_f is None or abs(dist_f - standoff_m) <= 0.11)
         )
         res = self.observe(wait_sec=1.0, pi_only=True)
@@ -3791,21 +3832,32 @@ class FreeRobot(Node):
         if tag_id not in TAG_KINDS:
             return {'ok': False, 'message': f'invalid tag_id {tag_id} (expected 30, 31, or 32)', 'images': [], 'state': {}}
 
-        # Fast direct-drop path: if bin is already in known_bins and robot is within 0.48 m (no need to spin & re-detect tag with Pi cam!)
+        # Fast direct-drop path: keep backup2's smooth 1-shot drop, but if live Pi tag is visible,
+        # use its exact lateral/depth position (zero AMCL lateral drift!) instead of stale map coords.
         rec = None
         direct_note = ''
-        binfo = self.bin_memory.get(tag_id)
-        cur_m = self.lookup_pose('map')
-        if binfo and 'map_xy' in binfo and cur_m is not None:
-            bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
-            dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
-            if dist_bin <= 0.41:
-                dyn = self._compute_bin_drop_target_base(tag_id)
-                if dyn is not None:
-                    q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
-                    if q_chk is not None:
-                        rec = dyn
-                        direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
+        live_det = self._find_live_tag(tag_id)
+        live_pb = live_det.get('point_base_footprint') if isinstance(live_det, dict) else None
+        if live_pb is not None and len(live_pb) >= 2 and math.hypot(float(live_pb[0]), float(live_pb[1])) <= 0.45:
+            dyn_live = self._compute_bin_drop_target_base(tag_id, live_tag_pb=live_pb)
+            if dyn_live is not None:
+                q_chk, _ = solve_arm_auto_pitch(float(dyn_live['x']), float(dyn_live['y']), float(dyn_live['z']), float(dyn_live.get('pitch', -0.10)))
+                if q_chk is not None:
+                    rec = dyn_live
+                    direct_note = f'direct_live_tag(dist={math.hypot(float(live_pb[0]), float(live_pb[1])):.2f}m)'
+        if rec is None:
+            binfo = self.bin_memory.get(tag_id)
+            cur_m = self.lookup_pose('map')
+            if binfo and 'map_xy' in binfo and cur_m is not None:
+                bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
+                dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
+                if dist_bin <= 0.41:
+                    dyn = self._compute_bin_drop_target_base(tag_id)
+                    if dyn is not None:
+                        q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
+                        if q_chk is not None:
+                            rec = dyn
+                            direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
 
         if rec is None:
             al = self.align_to_bin(tag_id=tag_id, standoff_m=float(standoff_m), auto_navigate=bool(auto_navigate))
@@ -3826,11 +3878,33 @@ class FreeRobot(Node):
         if not arm_res.get('ok'):
             arm_res['message'] = f'drop_in_bin(tag={tag_id}) aborted at move_arm: ' + str(arm_res.get('message', ''))
             return arm_res
-        g_ok, g_meas = self._send_gripper(0.0185, duration=0.40)
+        open_pos = 0.020 if self.sim_time else 0.0185
+        g_ok, g_meas = self._send_gripper(open_pos, duration=0.40)
         if g_meas is None:
             g_meas = self.joint_summary().get('gripper')
+        if self.sim_time:
+            # Sim-only: PhysX rigid cartons held near max width (~0.0197) can stay wedged at 0.020;
+            # briefly pitch wrist downward + lift so the item cleanly drops into the bin.
+            self.move_arm(
+                x=float(rec.get('x', 0.255)),
+                y=float(rec.get('y', 0.0)),
+                z=float(rec.get('z', 0.275)) + 0.03,
+                pitch=min(1.15, float(rec.get('pitch', -0.10)) + 0.65),
+                duration=0.35,
+            )
         drop_ok = bool(g_ok) or (g_meas is not None and g_meas >= 0.014)
         self._holding_item = False
+        if drop_ok:
+            kind = TAG_KINDS.get(tag_id)
+            if kind:
+                entry = self.item_memory.get(kind)
+                if isinstance(entry, dict):
+                    entry['status'] = 'dropped'
+                else:
+                    self.item_memory[kind] = {'status': 'dropped'}
+                self._save_item_memory()
+                self._publish_mission_markers()
+                self._publish_trash_targets()
         # Capture wrist camera snapshot right over the bin so AI visually verifies the dropped item inside the bin!
         wrist_verify_img = None
         self._wait_fresh_wrist(timeout=1.2, settle_s=0.20, require_wrist=True)

@@ -98,12 +98,7 @@ def main():
                 show(f'   → 행동: {text}')
                 continue
             if kind == 'result':
-                show(f"   · 결과({'성공' if ev.get('ok') else '실패'}): {text}"
-                     + (f"   [수행 {ev['exec_s']:.1f}s, 시뮬 {ev['exec_sim_s']:.1f}s]" if ev.get('exec_s') is not None else ''))
-                continue
-            if kind == 'timing':
-                show(f"   ⏱ 전체 {ev['total_s']:.1f}s = 생각 {ev['think_s']:.1f}s({ev['n_think']}번) + 수행 {ev['exec_s']:.1f}s"
-                     f"(시뮬 {ev['exec_sim_s']:.1f}s) + 기타")
+                show(f"   · 결과({'성공' if ev.get('ok') else '실패'}): {text}")
                 continue
             extra = []
             if ev.get('by'):

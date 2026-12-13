@@ -26,6 +26,8 @@ if _PKG_PARENT not in sys.path:
 from factrio_mcp.mcp_server import Backend, TOOLS
 
 API_URL = os.environ.get('OPENAI_BASE_URL', 'https://api.openai.com/v1').rstrip('/') + '/responses'
+GEMINI_API_BASE = os.environ.get('GEMINI_BASE_URL', 'https://generativelanguage.googleapis.com/v1beta').rstrip('/')
+ANTHROPIC_API_URL = os.environ.get('ANTHROPIC_BASE_URL', 'https://api.anthropic.com/v1').rstrip('/') + '/messages'
 DEFAULT_MISSION_PROMPT = (
     '경기장 내 3종 재활용 쓰레기(캔=30, 페트병=31, 종이팩=32)를 모두 찾아 올바른 수거함에 분리수거한 뒤 '
     '시작 좌표로 stow 상태 복귀 후 stop()으로 미션을 완료하세요. '
@@ -33,8 +35,50 @@ DEFAULT_MISSION_PROMPT = (
 )
 
 
-def _load_api_key() -> str:
-    key = os.environ.get('OPENAI_API_KEY', '').strip()
+def _load_dotenv_var(*names: str) -> str:
+    """Search common .env files for any of `names` if not already set in os.environ."""
+    for name in names:
+        val = os.environ.get(name, '').strip()
+        if val:
+            return val
+    repo_root = pathlib.Path(__file__).resolve().parents[4]
+    candidates = [
+        pathlib.Path.cwd() / '.env',
+        repo_root / '.env',
+        pathlib.Path.home() / 'Factrio' / '.env',
+        pathlib.Path.home() / 'Documents' / 'Factrio' / '.env',
+        pathlib.Path.home() / '.gemini' / '.env',
+    ]
+    for env_path in candidates:
+        if not env_path.is_file():
+            continue
+        try:
+            for raw_line in env_path.read_text(encoding='utf-8').splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                k, v = line.split('=', 1)
+                k = k.strip().removeprefix('export ').strip()
+                v = v.strip().strip('"').strip("'")
+                if k in names and v:
+                    return v
+        except Exception:
+            continue
+    return ''
+
+
+def _load_api_key(provider: str = 'openai') -> str:
+    if provider == 'gemini':
+        key = _load_dotenv_var('GEMINI_API_KEY', 'GOOGLE_API_KEY')
+        if key:
+            return key
+        raise RuntimeError('GEMINI_API_KEY (or GOOGLE_API_KEY) not found in environment or .env')
+    if provider == 'anthropic':
+        key = _load_dotenv_var('ANTHROPIC_API_KEY')
+        if key:
+            return key
+        raise RuntimeError('ANTHROPIC_API_KEY not found in environment or .env')
+    key = _load_dotenv_var('OPENAI_API_KEY')
     if key:
         return key
     auth_path = pathlib.Path.home() / '.codex' / 'auth.json'
@@ -43,7 +87,7 @@ def _load_api_key() -> str:
         key = str(data.get('OPENAI_API_KEY') or '').strip()
         if key:
             return key
-    raise RuntimeError('OPENAI_API_KEY not found in env or ~/.codex/auth.json')
+    raise RuntimeError('OPENAI_API_KEY not found in env, .env, or ~/.codex/auth.json')
 
 
 def _build_responses_tools() -> list[dict[str, Any]]:
@@ -197,9 +241,404 @@ def _call_responses_api(
     raise RuntimeError(f'OpenAI API failed after 3 attempts: {last_err}')
 
 
+def _sanitize_gemini_schema(schema: Any) -> Any:
+    """Convert JSON Schema to Gemini v1beta FunctionDeclaration Schema."""
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for k, v in schema.items():
+        if k in ('additionalProperties', '$schema', 'default', 'title'):
+            continue
+        if k == 'type':
+            if isinstance(v, list):
+                non_null = [t for t in v if t != 'null']
+                out['type'] = (non_null[0] if non_null else 'string').upper()
+                if 'null' in v:
+                    out['nullable'] = True
+            elif isinstance(v, str):
+                out['type'] = v.upper()
+        elif k == 'properties' and isinstance(v, dict):
+            props = {pk: _sanitize_gemini_schema(pv) for pk, pv in v.items()}
+            if props:
+                out['properties'] = props
+        elif k == 'items':
+            out['items'] = _sanitize_gemini_schema(v)
+        elif k == 'enum' and isinstance(v, list):
+            out['enum'] = [str(e) for e in v]
+        elif k in ('description', 'required', 'nullable'):
+            out[k] = v
+    return out
+
+
+def _build_gemini_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    decls = []
+    for t in tools:
+        decl: dict[str, Any] = {
+            'name': t['name'],
+            'description': t.get('description', ''),
+        }
+        params = _sanitize_gemini_schema(t.get('parameters') or {})
+        if isinstance(params, dict) and params.get('properties'):
+            decl['parameters'] = params
+        decls.append(decl)
+    return [{'functionDeclarations': decls}]
+
+
+def _history_to_gemini_contents(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Translate canonical Responses-API history into alternating Gemini user/model contents."""
+    call_id_to_name: dict[str, str] = {}
+    contents: list[dict[str, Any]] = []
+
+    def _append_parts(role: str, parts: list[dict[str, Any]]) -> None:
+        if not parts:
+            return
+        if contents and contents[-1]['role'] == role:
+            contents[-1]['parts'].extend(parts)
+        else:
+            contents.append({'role': role, 'parts': list(parts)})
+
+    for item in history:
+        itype = item.get('type')
+        role = item.get('role')
+        if role == 'user':
+            parts: list[dict[str, Any]] = []
+            for c in item.get('content') or []:
+                if not isinstance(c, dict):
+                    continue
+                ct = c.get('type')
+                if ct in ('input_text', 'text'):
+                    txt = str(c.get('text', ''))
+                    if txt:
+                        parts.append({'text': txt})
+                elif ct == 'input_image':
+                    url = str(c.get('image_url', ''))
+                    if ',' in url:
+                        b64 = url.split(',', 1)[1]
+                        mime = 'image/jpeg'
+                        if url.startswith('data:') and ';' in url:
+                            mime = url[5:url.index(';')]
+                        parts.append({'inlineData': {'mimeType': mime, 'data': b64}})
+            _append_parts('user', parts)
+        elif role == 'assistant':
+            parts = []
+            for c in item.get('content') or []:
+                if isinstance(c, dict) and c.get('type') in ('output_text', 'text'):
+                    txt = str(c.get('text', '')).strip()
+                    if txt:
+                        parts.append({'text': txt})
+            _append_parts('model', parts)
+        elif itype == 'function_call':
+            cid = str(item.get('call_id', ''))
+            fname = str(item.get('name', ''))
+            if cid:
+                call_id_to_name[cid] = fname
+            try:
+                fargs = json.loads(item['arguments']) if isinstance(item.get('arguments'), str) and item['arguments'] else (item.get('arguments') or {})
+            except Exception:
+                fargs = {}
+            fc_part: dict[str, Any] = {'functionCall': {'name': fname, 'args': fargs}}
+            if item.get('thought_signature'):
+                fc_part['thoughtSignature'] = item['thought_signature']
+            _append_parts('model', [fc_part])
+        elif itype == 'function_call_output':
+            cid = str(item.get('call_id', ''))
+            if cid and cid not in call_id_to_name:
+                continue
+            fname = call_id_to_name.get(cid, 'tool')
+            raw_out = item.get('output', '')
+            try:
+                parsed = json.loads(raw_out) if isinstance(raw_out, str) else raw_out
+                if not isinstance(parsed, dict):
+                    parsed = {'result': parsed}
+            except Exception:
+                parsed = {'result': str(raw_out)}
+            _append_parts('user', [{'functionResponse': {'name': fname, 'response': parsed}}])
+    return contents
+
+
+def _call_gemini_api(
+    api_key: str,
+    model: str,
+    reasoning_effort: str,
+    instructions: str,
+    tools: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+) -> dict[str, Any]:
+    url = f'{GEMINI_API_BASE}/models/{model}:generateContent'
+    gen_cfg: dict[str, Any] = {'temperature': 0.2}
+    if any(tok in model.lower() for tok in ('2.5', '3', 'carbon')):
+        budget_map = {'none': 0, 'minimal': 512, 'low': 1024, 'medium': 4096, 'high': 8192}
+        if reasoning_effort in budget_map:
+            gen_cfg['thinkingConfig'] = {'thinkingBudget': budget_map[reasoning_effort]}
+    payload: dict[str, Any] = {
+        'systemInstruction': {'parts': [{'text': instructions}]},
+        'contents': _history_to_gemini_contents(history),
+        'tools': _build_gemini_tools(tools),
+        'generationConfig': gen_cfg,
+    }
+    headers = {
+        'x-goog-api-key': api_key,
+        'Content-Type': 'application/json',
+    }
+    last_err: Exception | None = None
+    raw: dict[str, Any] | None = None
+    for attempt in range(3):
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=120)
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                wait_s = 2 ** (attempt + 1)
+                print(f'[astra_agent] Gemini API {resp.status_code}, retrying in {wait_s}s ({attempt+1}/3)...', flush=True)
+                time.sleep(wait_s)
+                continue
+            if resp.status_code >= 400:
+                raise RuntimeError(f'Gemini API {resp.status_code}: {resp.text[:500]}')
+            raw = resp.json()
+            break
+        except requests.RequestException as exc:
+            last_err = exc
+            if attempt < 2:
+                wait_s = 2 ** (attempt + 1)
+                print(f'[astra_agent] Gemini network error ({exc}), retrying in {wait_s}s ({attempt+1}/3)...', flush=True)
+                time.sleep(wait_s)
+                continue
+            raise
+    if raw is None:
+        raise RuntimeError(f'Gemini API failed after 3 attempts: {last_err}')
+
+    # Normalize Gemini response to match OpenAI Responses API structure
+    usage_meta = raw.get('usageMetadata') or {}
+    u_in = int(usage_meta.get('promptTokenCount', 0))
+    u_cch = int(usage_meta.get('cachedContentTokenCount', 0))
+    u_out = int(usage_meta.get('candidatesTokenCount', 0)) + int(usage_meta.get('thoughtsTokenCount', 0))
+
+    output_items: list[dict[str, Any]] = []
+    candidates = raw.get('candidates') or []
+    parts = ((candidates[0].get('content') or {}).get('parts') or []) if candidates else []
+    text_chunks: list[dict[str, Any]] = []
+    fc_idx = 0
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if part.get('thought'):
+            continue
+        if 'text' in part and part['text']:
+            text_chunks.append({'type': 'output_text', 'text': str(part['text'])})
+        if 'functionCall' in part and isinstance(part['functionCall'], dict):
+            fc = part['functionCall']
+            fc_idx += 1
+            fc_item: dict[str, Any] = {
+                'type': 'function_call',
+                'call_id': f'gemini_call_{int(time.time() * 1000)}_{fc_idx}',
+                'name': str(fc.get('name', '')),
+                'arguments': json.dumps(fc.get('args') or {}, ensure_ascii=False),
+            }
+            if part.get('thoughtSignature'):
+                fc_item['thought_signature'] = part['thoughtSignature']
+            output_items.append(fc_item)
+    if text_chunks:
+        output_items.insert(0, {'type': 'message', 'content': text_chunks})
+
+    return {
+        'usage': {
+            'input_tokens': u_in,
+            'output_tokens': u_out,
+            'input_tokens_details': {'cached_tokens': u_cch},
+        },
+        'output': output_items,
+    }
+
+
+def _build_anthropic_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for t in tools:
+        schema = t.get('parameters') or {'type': 'object', 'properties': {}}
+        out.append({
+            'name': t['name'],
+            'description': t.get('description', ''),
+            'input_schema': schema,
+        })
+    if out:
+        out[-1]['cache_control'] = {'type': 'ephemeral'}
+    return out
+
+
+def _history_to_anthropic_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Translate canonical Responses-API history into alternating Anthropic user/assistant messages."""
+    seen_call_ids: set[str] = set()
+    messages: list[dict[str, Any]] = []
+
+    def _append_blocks(role: str, blocks: list[dict[str, Any]]) -> None:
+        if not blocks:
+            return
+        if messages and messages[-1]['role'] == role:
+            messages[-1]['content'].extend(blocks)
+        else:
+            messages.append({'role': role, 'content': list(blocks)})
+
+    for item in history:
+        itype = item.get('type')
+        role = item.get('role')
+        if role == 'user':
+            blocks: list[dict[str, Any]] = []
+            for c in item.get('content') or []:
+                if not isinstance(c, dict):
+                    continue
+                ct = c.get('type')
+                if ct in ('input_text', 'text'):
+                    txt = str(c.get('text', ''))
+                    if txt:
+                        blocks.append({'type': 'text', 'text': txt})
+                elif ct == 'input_image':
+                    url = str(c.get('image_url', ''))
+                    if ',' in url:
+                        b64 = url.split(',', 1)[1]
+                        mime = 'image/jpeg'
+                        if url.startswith('data:') and ';' in url:
+                            mime = url[5:url.index(';')]
+                        blocks.append({
+                            'type': 'image',
+                            'source': {'type': 'base64', 'media_type': mime, 'data': b64},
+                        })
+            _append_blocks('user', blocks)
+        elif role == 'assistant':
+            blocks = []
+            for c in item.get('content') or []:
+                if isinstance(c, dict) and c.get('type') in ('output_text', 'text'):
+                    txt = str(c.get('text', '')).strip()
+                    if txt:
+                        blocks.append({'type': 'text', 'text': txt})
+            _append_blocks('assistant', blocks)
+        elif itype == 'function_call':
+            cid = str(item.get('call_id', ''))
+            if cid:
+                seen_call_ids.add(cid)
+            try:
+                fargs = json.loads(item['arguments']) if isinstance(item.get('arguments'), str) and item['arguments'] else (item.get('arguments') or {})
+            except Exception:
+                fargs = {}
+            _append_blocks('assistant', [{
+                'type': 'tool_use',
+                'id': cid,
+                'name': str(item.get('name', '')),
+                'input': fargs if isinstance(fargs, dict) else {},
+            }])
+        elif itype == 'function_call_output':
+            cid = str(item.get('call_id', ''))
+            if cid and cid not in seen_call_ids:
+                continue
+            raw_out = item.get('output', '')
+            out_str = raw_out if isinstance(raw_out, str) else _compact_json(raw_out)
+            _append_blocks('user', [{
+                'type': 'tool_result',
+                'tool_use_id': cid,
+                'content': out_str,
+            }])
+    return messages
+
+
+def _call_anthropic_api(
+    api_key: str,
+    model: str,
+    reasoning_effort: str,
+    instructions: str,
+    tools: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+) -> dict[str, Any]:
+    effort_set = {'low', 'medium', 'high'}
+    use_thinking = reasoning_effort in effort_set and ('3-5' not in model and '3.5' not in model)
+    payload: dict[str, Any] = {
+        'model': model,
+        'max_tokens': 4096,
+        'system': [{'type': 'text', 'text': instructions, 'cache_control': {'type': 'ephemeral'}}],
+        'tools': _build_anthropic_tools(tools),
+        'messages': _history_to_anthropic_messages(history),
+    }
+    if use_thinking:
+        payload['thinking'] = {'type': 'adaptive'}
+        payload['output_config'] = {'effort': reasoning_effort}
+    else:
+        payload['temperature'] = 0.2
+    headers = {
+        'x-api-key': api_key,
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json',
+    }
+    last_err: Exception | None = None
+    raw: dict[str, Any] | None = None
+    for attempt in range(3):
+        try:
+            resp = requests.post(ANTHROPIC_API_URL, headers=headers, json=payload, timeout=120)
+            if resp.status_code in (429, 500, 502, 503, 504, 529) and attempt < 2:
+                wait_s = 2 ** (attempt + 1)
+                print(f'[astra_agent] Anthropic API {resp.status_code}, retrying in {wait_s}s ({attempt+1}/3)...', flush=True)
+                time.sleep(wait_s)
+                continue
+            if resp.status_code >= 400:
+                raise RuntimeError(f'Anthropic API {resp.status_code}: {resp.text[:500]}')
+            raw = resp.json()
+            break
+        except requests.RequestException as exc:
+            last_err = exc
+            if attempt < 2:
+                wait_s = 2 ** (attempt + 1)
+                print(f'[astra_agent] Anthropic network error ({exc}), retrying in {wait_s}s ({attempt+1}/3)...', flush=True)
+                time.sleep(wait_s)
+                continue
+            raise
+    if raw is None:
+        raise RuntimeError(f'Anthropic API failed after 3 attempts: {last_err}')
+
+    usage = raw.get('usage') or {}
+    u_cch = int(usage.get('cache_read_input_tokens', 0))
+    u_in = int(usage.get('input_tokens', 0)) + int(usage.get('cache_creation_input_tokens', 0)) + u_cch
+    u_out = int(usage.get('output_tokens', 0))
+
+    output_items: list[dict[str, Any]] = []
+    text_chunks: list[dict[str, Any]] = []
+    for block in raw.get('content') or []:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get('type')
+        if btype == 'text' and block.get('text'):
+            text_chunks.append({'type': 'output_text', 'text': str(block['text'])})
+        elif btype == 'tool_use':
+            output_items.append({
+                'type': 'function_call',
+                'call_id': str(block.get('id', '')),
+                'name': str(block.get('name', '')),
+                'arguments': json.dumps(block.get('input') or {}, ensure_ascii=False),
+            })
+    if text_chunks:
+        output_items.insert(0, {'type': 'message', 'content': text_chunks})
+
+    return {
+        'usage': {
+            'input_tokens': u_in,
+            'output_tokens': u_out,
+            'input_tokens_details': {'cached_tokens': u_cch},
+        },
+        'output': output_items,
+    }
+
+
 def _estimate_cost(model: str, service_tier: str, tot_in: int, tot_cached: int, tot_out: int) -> float:
     # Approximate dashboard rates ($/1M tokens)
-    if 'terra' in model:
+    ml = model.lower()
+    if 'claude' in ml or 'fable' in ml:
+        if 'haiku' in ml:
+            rate_in, rate_cch, rate_out = 0.80, 0.08, 4.00
+        elif 'opus' in ml:
+            rate_in, rate_cch, rate_out = 15.00, 1.50, 75.00
+        else:  # sonnet / fable5.2
+            rate_in, rate_cch, rate_out = 3.00, 0.30, 15.00
+    elif 'gemini' in ml or 'carbon' in ml:
+        if 'lite' in ml:
+            rate_in, rate_cch, rate_out = 0.10, 0.025, 0.40
+        elif 'pro' in ml:
+            rate_in, rate_cch, rate_out = 1.25, 0.31, 10.00
+        else:  # gemini-2.5-flash / gemini-2.0-flash / gemini-3-flash
+            rate_in, rate_cch, rate_out = 0.30, 0.075, 2.50
+    elif 'terra' in ml:
         rate_in, rate_cch, rate_out = 0.25, 0.06, 1.50
     elif service_tier == 'ultrafast':
         rate_in, rate_cch, rate_out = 2.00, 0.45, 8.00
@@ -210,7 +649,8 @@ def _estimate_cost(model: str, service_tier: str, tot_in: int, tot_cached: int, 
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description='Direct OpenAI API interactive/autonomous runner for Astra')
+    ap = argparse.ArgumentParser(description='Direct OpenAI / Gemini / Anthropic API interactive & autonomous runner for Astra')
+    ap.add_argument('--provider', default=os.environ.get('ASTRA_PROVIDER', 'auto'), choices=['auto', 'openai', 'gemini', 'anthropic'])
     ap.add_argument('--model', default=os.environ.get('ASTRA_REAL_MODEL', 'gpt-6.2-sol'))
     ap.add_argument('--reasoning', default=os.environ.get('ASTRA_REAL_REASONING', 'medium'))
     ap.add_argument('--service-tier', default=os.environ.get('ASTRA_SERVICE_TIER', 'ultrafast'))
@@ -222,7 +662,30 @@ def main() -> int:
     ap.add_argument('--once', action='store_true', help='Exit after completing the initial prompt (non-interactive)')
     args = ap.parse_args()
 
-    api_key = _load_api_key()
+    provider = args.provider
+    model_aliases = {
+        'fable5.2': 'claude-fable-5-2',
+        'fable-5.2': 'claude-fable-5-2',
+        'fable-5-2': 'claude-fable-5-2',
+        'carbon': 'gemini-4-carbon',
+        'gemini-4-carbon': 'gemini-4-carbon',
+    }
+    if args.model.lower() in model_aliases:
+        args.model = model_aliases[args.model.lower()]
+    ml = args.model.lower()
+    if provider == 'auto':
+        if ml.startswith(('gemini', 'carbon')):
+            provider = 'gemini'
+        elif ml.startswith(('claude', 'fable')):
+            provider = 'anthropic'
+        else:
+            provider = 'openai'
+    elif provider == 'gemini' and not ml.startswith(('gemini', 'carbon')):
+        args.model = os.environ.get('ASTRA_GEMINI_MODEL', 'gemini-4-carbon')
+    elif provider == 'anthropic' and not ml.startswith(('claude', 'fable')):
+        args.model = os.environ.get('ASTRA_ANTHROPIC_MODEL', 'claude-fable-5-2')
+
+    api_key = _load_api_key(provider)
     agents_md = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'AGENTS.md'
     instructions = agents_md.read_text(encoding='utf-8').strip()
     tools = _build_responses_tools()
@@ -232,7 +695,7 @@ def main() -> int:
 
     backend = Backend()
     print(
-        f'[astra_agent] model={args.model} reasoning={args.reasoning} tier={args.service_tier} '
+        f'[astra_agent] provider={provider} model={args.model} reasoning={args.reasoning} tier={args.service_tier} '
         f'keep_images={args.keep_images} detail={args.image_detail} log={log_path}',
         flush=True,
     )
@@ -251,6 +714,7 @@ def main() -> int:
 
     history: list[dict[str, Any]] = []
     completed_log: list[str] = []
+    dropped_log: list[str] = []
     start_pose_memo: dict[str, Any] = {}
     tot_in = tot_cached = tot_out = 0
     turn = 0
@@ -268,10 +732,17 @@ def main() -> int:
             tail = []
         else:
             cut_idx = fc_indices[-args.keep_turns]
+            # Never split a parallel tool-call turn: walk back to the first function_call / assistant msg of that turn
+            while cut_idx > 0 and (
+                history[cut_idx - 1].get('type') == 'function_call'
+                or history[cut_idx - 1].get('role') == 'assistant'
+            ):
+                cut_idx -= 1
             tail = history[cut_idx:]
         summary_obj = {
             'mission_goal': '3종 분리수거(can=30, pet=31, paper=32) 완료 후 시작 좌표 stow 복귀 -> stop()',
             'start_pose': start_pose_memo or None,
+            'dropped_history': dropped_log,
             'completed_steps': completed_log[-10:],
             'latest_state': latest_state or {},
         }
@@ -350,15 +821,34 @@ def main() -> int:
                 _prune_old_images(history, keep_last_n=args.keep_images)
             active_imgs = _count_active_images(history)
             t0 = time.monotonic()
-            data = _call_responses_api(
-                api_key=api_key,
-                model=args.model,
-                reasoning_effort=args.reasoning,
-                service_tier=args.service_tier,
-                instructions=instructions,
-                tools=tools,
-                history=history,
-            )
+            if provider == 'gemini':
+                data = _call_gemini_api(
+                    api_key=api_key,
+                    model=args.model,
+                    reasoning_effort=args.reasoning,
+                    instructions=instructions,
+                    tools=tools,
+                    history=history,
+                )
+            elif provider == 'anthropic':
+                data = _call_anthropic_api(
+                    api_key=api_key,
+                    model=args.model,
+                    reasoning_effort=args.reasoning,
+                    instructions=instructions,
+                    tools=tools,
+                    history=history,
+                )
+            else:
+                data = _call_responses_api(
+                    api_key=api_key,
+                    model=args.model,
+                    reasoning_effort=args.reasoning,
+                    service_tier=args.service_tier,
+                    instructions=instructions,
+                    tools=tools,
+                    history=history,
+                )
             dt_llm = time.monotonic() - t0
             usage = data.get('usage') or {}
             u_in = int(usage.get('input_tokens', 0))
@@ -381,12 +871,15 @@ def main() -> int:
                         if isinstance(c, dict) and c.get('type') in ('output_text', 'text'):
                             assistant_texts.append(str(c.get('text', '')).strip())
                 elif itype == 'function_call':
-                    history.append({
+                    fc_hist = {
                         'type': 'function_call',
                         'call_id': item['call_id'],
                         'name': item['name'],
                         'arguments': item['arguments'],
-                    })
+                    }
+                    if item.get('thought_signature'):
+                        fc_hist['thought_signature'] = item['thought_signature']
+                    history.append(fc_hist)
                     func_calls.append(item)
 
             ai_msg = ' '.join(t for t in assistant_texts if t)
@@ -478,10 +971,12 @@ def main() -> int:
                     completed_log.append(f'{fname}: {"OK" if ok_flag else "FAIL"} ({str(text_payload["msg"])[:90]})')
                 if fname == 'drop_in_bin' and ok_flag:
                     dropped_item_ok = True
+                    dropped_log.append(f'T{turn:02d} drop_in_bin(tag={fargs.get("tag_id")}): {str(text_payload["msg"])[:90]}')
                 elif fname == 'run_batch' and ok_flag:
                     steps_arg = fargs.get('steps') or []
                     if any(isinstance(s, dict) and (s.get('op') == 'drop_in_bin' or s.get('tool') == 'drop_in_bin') for s in steps_arg):
                         dropped_item_ok = True
+                        dropped_log.append(f'T{turn:02d} run_batch(drop_in_bin): {str(text_payload["msg"])[:90]}')
                 history.append({
                     'type': 'function_call_output',
                     'call_id': call_id,

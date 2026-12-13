@@ -20,7 +20,7 @@ if _PKG_PARENT not in sys.path:
 from factrio_mcp.rag_engine import search as search_knowledge_rag
 
 DEFAULT_SSH_TARGET = os.environ.get('ASTRA_SIM_SSH_TARGET', 'pa12@laptop.local')
-DEFAULT_CONTAINER = os.environ.get('ASTRA_SIM_CONTAINER', 'astrav2-experiment')
+DEFAULT_CONTAINER = os.environ.get('ASTRA_SIM_CONTAINER', 'factrio')
 DEFAULT_ROS_DOMAIN_ID = os.environ.get('ASTRA_SIM_ROS_DOMAIN_ID', '42')
 LOCAL_DOCKER = os.environ.get('ASTRA_LOCAL_DOCKER', '0') == '1'
 WALL_TIME = os.environ.get('ASTRA_WALL_TIME', '1') == '1'

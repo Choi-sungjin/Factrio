@@ -3,16 +3,19 @@
 <package format="3">
   <name>factrio_bringup</name>
   <version>0.1.0</version>
-  <description>System launch files and parameters for the real robot</description>
-  <maintainer email="jje5976@gmail.com">jje</maintainer>
+  <description>Unified ROS 2 launch and bringup package for Factrio (Raspberry Pi, Laptop PC, and AI console).</description>
+  <maintainer email="hsmint@frontier.local">Seok Min Hong</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
-  <exec_depend>factrio_description</exec_depend>
-  <exec_depend>factrio_navigation</exec_depend>
-  <exec_depend>factrio_perception</exec_depend>
-  <exec_depend>factrio_base_controller</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>trajectory_msgs</exec_depend>
+  <exec_depend>control_msgs</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

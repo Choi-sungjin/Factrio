@@ -58,8 +58,10 @@ cd /home/jje5976/Desktop/physical_ai/projects/Factrio
 # 1) 기본 실행: 1세트(single) 맵 + 화이트 PLA 수거함·실물 쓰레기 3종 + 로봇 스폰 + ROS 2 브리지
 ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh
 
-# 2) 회차별 물품 랜덤 배치(--seed) / VLM 단위시험 장면(--vlm-case) / 장애물 시험(--obstacle)
-ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --seed 7
+# 2) 회차별 물품 랜덤 배치(--seed, 통 순서까지 --shuffle-bins) / VLM 단위시험 장면(--vlm-case) / 장애물 시험(--obstacle)
+#    로봇은 저장된 Nav2 지도의 시작점(mission_props.json robot_start_map_xyyaw_deg)에 스폰된다. 시작 구역 안 무작위
+#    스폰은 --start-jitter(이때는 로그의 map_start를 AMCL·mission start_xyyaw에 줘야 함)
+ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --seed 7 --shuffle-bins
 ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --vlm-case ambiguous   # normal | multi_normal | ambiguous | absent
 ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --obstacle dynamic     # none | bypass | blocking | dynamic (--obstacle-period 15)
 
@@ -68,12 +70,23 @@ ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --layout quad --set 2
 ./sim/launch/run_isaac_arena.sh --layout quad --all-sets --no-ros --render pt
 ROS_DOMAIN_ID=43 ./sim/launch/run_isaac_arena.sh --props none
 
-# 4) 터미널 2: waffle_mpx ros2_control 컨트롤러 기동
-source ~/waffle_mpx/src/tools/lyrical_env.bash
+# 4) 터미널 2: Factrio 브링업(ros2_control 컨트롤러) 기동
+source ~/waffle_mpx/src/tools/lyrical_env.bash && source ros2_ws/install/setup.bash
 export ROS_DOMAIN_ID=43
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-ros2 launch turtlebot3_manipulation_bringup robot.launch.py mode:=isaac
+ros2 launch factrio_bringup robot.launch.py mode:=isaac
 ```
+
+### 전체 미션 (Isaac + 브링업 + 서치 + Nav2 + gpt_action + mission_node 한 번에)
+```bash
+sim/launch/isaac_mission.sh --seed 7 --shuffle-bins          # 끝나면 Ctrl-C (전부 정리)
+NO_START=1 BAG=1 sim/launch/isaac_mission.sh --seed 7        # 스택만 띄우고 bag 기록, 시작은 직접
+```
+- Nav2 지도는 실물 지도(`project3_arena_real.yaml`)를 그대로 쓴다. Isaac 월드 ↔ 지도 변환은 `mission_props.json`의 `map_from_set`(약 ±3 cm). `maps/project3_arena_single_sim.yaml`은 월드 좌표라 미션 좌표(서치 뷰포인트·통 칸)와 90° 어긋나므로 미션에 쓰지 않는다.
+- `/sim/ground_truth`는 지도 좌표(`map`), `/sim/items`는 월드(`items`)와 지도(`items_map`) 좌표를 함께 낸다. `/sim/reset_robot`은 스폰 자세로 `/initialpose`도 다시 보낸다.
+- 미션·gpt_action의 동작 대기·시간 초과는 ROS 시간(`/clock`)을 따른다. `mission_node`는 시작 때 `/clock` 속도를 START 이벤트에 남기고 `min_clock_rate`(기본 0.5) 미만이면 움직이지 않는다. 이 값은 시뮬레이션 속도 배수가 아니라 시작 허용 하한이다.
+- 전체 미션 실행은 카메라 렌더를 기본 5 Hz로 제한하고 on-demand로 켜며, 10초마다 RTF와 stage별 시간을 출력한다. 컴퓨터 사양에 따라 `SIM_CAM_HZ`, `SIM_PI_HZ`, `SIM_RENDER_ON_DEMAND`, `SIM_PROFILE`을 조정한다. RGB-D는 5 Hz로 전달되므로 시뮬레이터와 ROS 노드가 따라갈 수 있는지 프로파일로 확인한다.
+- 기록: `logs/isaac_runs/<시각>/`(노드별 로그, `command.txt`, `BAG=1`이면 `bag/`). 시뮬 결과는 실물 성공률에 합산하지 않는다.
 
 ### 주행 중 실시간 동적 장애물 출현 · 제거 (`/sim/obstacle` / `toggle_obstacle.py`)
 ```bash

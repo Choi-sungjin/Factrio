@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eo pipefail
 
-CONTAINER="${ASTRA_SIM_CONTAINER:-astrav2-experiment}"
+CONTAINER="${ASTRA_SIM_CONTAINER:-factrio}"
 echo "[build_factrio_in_docker] Building factrio_interfaces + factrio_navigation + factrio_mcp inside ${CONTAINER}..."
 docker exec "${CONTAINER}" bash -lc '
   set -eo pipefail

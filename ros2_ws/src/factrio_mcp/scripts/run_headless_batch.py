@@ -230,7 +230,7 @@ def run_trial(root: Path, seed: int, trial_timeout: int, model: str, effort: str
         }
 
     # Capture randomized spawn line from journalctl
-    jout = run_cmd(['journalctl', '--user', '-u', 'astrav2-sim', '-n', '40', '--no-pager', '-o', 'cat'], timeout=10).stdout or ''
+    jout = run_cmd(['journalctl', '--user', '-u', 'factrio-sim', '-n', '40', '--no-pager', '-o', 'cat'], timeout=10).stdout or ''
     rand_line = next((ln for ln in jout.splitlines() if 'randomized items:' in ln), '')
     print(f'[seed={seed}] {rand_line or "spawned"}', flush=True)
 
@@ -288,7 +288,7 @@ def run_trial(root: Path, seed: int, trial_timeout: int, model: str, effort: str
 
     wall_s = round(time.monotonic() - t_start, 1)
     # 4. Stop sim cleanly so physics.jsonl flushes completely
-    run_cmd(['systemctl', '--user', 'stop', 'astrav2-sim'], timeout=20)
+    run_cmd(['systemctl', '--user', 'stop', 'factrio-sim'], timeout=20)
     time.sleep(1.5)
 
     phys = analyze_physics(run_dir / 'physics.jsonl')
@@ -316,12 +316,12 @@ def run_trial(root: Path, seed: int, trial_timeout: int, model: str, effort: str
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--root', type=Path, default=Path('/home/pa12/Documents/AstraV2'))
+    ap.add_argument('--root', type=Path, default=Path.home() / 'Factrio')
     ap.add_argument('--seeds', type=int, nargs='+', default=[101, 202, 303])
     ap.add_argument('--trial-timeout', type=int, default=360)
     ap.add_argument('--model', default='gpt-6.1-terra')
     ap.add_argument('--effort', default='medium')
-    ap.add_argument('--container', default='astrav2-experiment')
+    ap.add_argument('--container', default='factrio')
     args = ap.parse_args()
 
     batch_id = time.strftime('batch-%Y%m%d-%H%M%S')

@@ -1,10 +1,22 @@
 {
   "description": "Mission prop layout inside a single 1862 x 2202 mm arena set (xy_mm from that set's SW corner post). 3 White PLA bins sit along the North wall facing South (-Y), ordered paper, PET, can from West to East. Centers follow project3_closed_layout.png rotated 90 degrees counterclockwise and scaled between the corner posts; the can starts ahead of the east-facing robot, the PET bottle beyond the west divider, and the paper carton in the center-east aisle.",
   "robot_start_mm_deg": [1370.0, 462.0, 90.0],
-  "robot_start_zone_mm_deg": {"area_mm": {"x": [1030.0, 1810.0], "y": [25.0, 660.0]},
-                              "footprint_m": [[-0.205, -0.16], [0.125, 0.16]],
-                              "yaw_range_deg": [60.0, 180.0],
-                              "note": "Whole green start area of project3_closed_layout.png (sim x 1030..1810, y 25..660 mm). --seed samples base_footprint pose + yaw until the whole footprint rectangle lies inside the area"},
+  "robot_start_map_xyyaw_deg": [0.004, -0.03, -2.0],
+  "map_from_set": {
+    "x_m": -0.501,
+    "y_m": 1.271,
+    "yaw_deg": -90.0,
+    "note": "Saved Nav2 map (ros2_ws/src/factrio_navigation/maps/project3_arena_real.yaml) <- this set's frame (xy_mm / 1000 from the SW corner post): map = R(yaw) * p_set + (x_m, y_m). Fit from Isaac /sim/items vs AMCL (2026-12-07, map = (y_world + 0.60, 0.34 - x_world) in the single layout), about +-3 cm. --slot start spawns the robot at robot_start_map_xyyaw_deg (the taped start mark = search viewpoint V1 = mission start_xyyaw) through this transform, so AMCL / mission start values need no sim-specific numbers."
+  },
+  "robot_start_zone_mm_deg": {
+    "area_mm": {
+      "x": [1030.0, 1810.0],
+      "y": [25.0, 660.0]
+    },
+    "footprint_m": [[-0.205, -0.16], [0.125, 0.16]],
+    "yaw_range_deg": [60.0, 180.0],
+    "note": "Whole green start area of project3_closed_layout.png (sim x 1030..1810, y 25..660 mm). --start-jitter (seeded by --seed) samples base_footprint pose + yaw until the whole footprint rectangle lies inside the area; AMCL / mission start_xyyaw must then be given the printed map pose"
+  },
   "bins": [
     {
       "name": "BinCan",
@@ -32,10 +44,26 @@
     }
   ],
   "floor_drop_zones_mm": [
-    {"name": "ZoneSouthWest", "x_range": [200.0, 850.0],  "y_range": [200.0, 550.0]},
-    {"name": "ZoneMid",     "x_range": [650.0, 1650.0], "y_range": [850.0, 1200.0]},
-    {"name": "ZoneWestMid", "x_range": [200.0, 550.0],  "y_range": [900.0, 1150.0]},
-    {"name": "ZoneNorth",   "x_range": [200.0, 1250.0], "y_range": [1300.0, 1550.0]}
+    {
+      "name": "ZoneSouthWest",
+      "x_range": [200.0, 850.0],
+      "y_range": [200.0, 550.0]
+    },
+    {
+      "name": "ZoneMid",
+      "x_range": [650.0, 1650.0],
+      "y_range": [850.0, 1200.0]
+    },
+    {
+      "name": "ZoneWestMid",
+      "x_range": [200.0, 550.0],
+      "y_range": [900.0, 1150.0]
+    },
+    {
+      "name": "ZoneNorth",
+      "x_range": [200.0, 1250.0],
+      "y_range": [1300.0, 1550.0]
+    }
   ],
   "default_items": [
     {
@@ -60,7 +88,7 @@
       "xy_mm": [1180.0, 1240.0],
       "yaw_deg": 118.0,
       "fallen_z_m": 0.0185,
-      "radius_m": 0.0310
+      "radius_m": 0.031
     }
   ],
   "obstacles": {
