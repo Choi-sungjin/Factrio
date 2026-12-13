@@ -14,6 +14,15 @@
 - **Isaac Sim 자율 완주 (`single` 레이아웃):** 3/3 수거·투입 및 시작 좌표 `stow` 복귀 자율 완주 (`logs/videos/isaac_sim_single_3d_complete.mp4`, `logs/rosbags/rosbag_single_sim_complete/` MCAP + `mission_log.jsonl`)
 - **실물 로봇 스택 (Ubuntu 26.04 + ROS 2 Lyrical):** 라즈베리파이(`d435_bridge` + `pi_cam_bridge` + `lidar_estop` + `ros2_control` 5개 컨트롤러) ↔ PC Docker(`factrio:lyrical`, Nav2 + `pupil_apriltags` + Foxglove) 연동 및 멀티 프로바이더(`gpt-6.2-sol`, `claude-fable-5-2`, `gemini-4-carbon`) 실시간 실행 검증
 
+## 분리수거 시연 영상
+
+| 환경 | 영상 | 주요 장면 |
+| --- | --- | --- |
+| 실물 로봇 | [현장 영상과 실행 로그 · 10분 05초](https://drive.google.com/file/d/1HpTYADTSRxcfcg4_wU0ICCd2lgPQDqDz/view) | 로봇의 동작과 판단을 함께 보며 장애물 우회, 종이팩 집기 재시도, 복귀 과정을 확인할 수 있습니다. 한국어 해설과 자막이 있습니다. |
+| Isaac Sim | [3D 시뮬레이션 · 2분 13초](https://drive.google.com/file/d/18y-pPAsfZR-9oC6nR658UHIUDqvpEoaI/view) | 시뮬레이션에서 캔·페트병·종이팩을 각 수거함에 넣고 출발 지점으로 돌아가는 과정입니다. |
+
+두 영상은 Google Drive에서 열리며, 시청하려면 해당 파일에 대한 열람 권한이 필요합니다.
+
 ## 실행
 
 ```bash
