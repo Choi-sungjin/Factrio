@@ -1554,24 +1554,9 @@ class FreeRobot(Node):
         msg = TrashTargets()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'map'
-        msg.label = 'registry'
-        for t in self.trash_registry:
-            item = TrashTarget()
-            item.id = int(t['id'])
-            item.status = str(t['status'])
-            item.position.x = float(t['x'])
-            item.position.y = float(t['y'])
-            item.position.z = 0.0
-            item.height_m = float(t['height_m'])
-            item.length_m = float(t['length_m'])
-            item.width_m = float(t['width_m'])
-            item.yaw_rad = 0.0
-            item.n_obs = int(t['n_obs'])
-            item.n_pts = int(t['n_pts'])
-            item.range_m = float(t['range_m'])
-            item.seen_in = ['measure_pixel']
-            msg.targets.append(item)
-        # Also publish pending AI-labeled known_items (e.g. transparent PET) so Nav2 TrashMarkLayer avoids running them over!
+        msg.label = 'known_items'
+        # Publish ONLY AI-verified pending known_items (max 3: can/pet/paper) to Nav2 TrashMarkLayer.
+        # Raw D435 depth blobs in trash_registry accumulate 10-15 phantom noise discs across the arena floor.
         for idx, (kind, it) in enumerate(sorted(self.item_memory.items()), start=901):
             if not isinstance(it, dict) or it.get('status') in ('picked', 'dropped') or 'map_xy' not in it:
                 continue
@@ -2391,14 +2376,6 @@ class FreeRobot(Node):
                         ):
                             continue
                         pending_map_pts.append((float(it_v['map_xy'][0]), float(it_v['map_xy'][1])))
-                    for tr_v in self.trash_registry.values():
-                        if (
-                            not isinstance(tr_v, dict)
-                            or tr_v.get('status') != 'candidate'
-                            or 'map_xy' not in tr_v
-                        ):
-                            continue
-                        pending_map_pts.append((float(tr_v['map_xy'][0]), float(tr_v['map_xy'][1])))
                     for mx_p, my_p in pending_map_pts:
                         try:
                             dx_m = mx_p - float(cur_mp['x'])
