@@ -714,6 +714,7 @@ def main() -> int:
 
     history: list[dict[str, Any]] = []
     completed_log: list[str] = []
+    dropped_log: list[str] = []
     start_pose_memo: dict[str, Any] = {}
     tot_in = tot_cached = tot_out = 0
     turn = 0
@@ -741,6 +742,7 @@ def main() -> int:
         summary_obj = {
             'mission_goal': '3종 분리수거(can=30, pet=31, paper=32) 완료 후 시작 좌표 stow 복귀 -> stop()',
             'start_pose': start_pose_memo or None,
+            'dropped_history': dropped_log,
             'completed_steps': completed_log[-10:],
             'latest_state': latest_state or {},
         }
@@ -969,10 +971,12 @@ def main() -> int:
                     completed_log.append(f'{fname}: {"OK" if ok_flag else "FAIL"} ({str(text_payload["msg"])[:90]})')
                 if fname == 'drop_in_bin' and ok_flag:
                     dropped_item_ok = True
+                    dropped_log.append(f'T{turn:02d} drop_in_bin(tag={fargs.get("tag_id")}): {str(text_payload["msg"])[:90]}')
                 elif fname == 'run_batch' and ok_flag:
                     steps_arg = fargs.get('steps') or []
                     if any(isinstance(s, dict) and (s.get('op') == 'drop_in_bin' or s.get('tool') == 'drop_in_bin') for s in steps_arg):
                         dropped_item_ok = True
+                        dropped_log.append(f'T{turn:02d} run_batch(drop_in_bin): {str(text_payload["msg"])[:90]}')
                 history.append({
                     'type': 'function_call_output',
                     'call_id': call_id,

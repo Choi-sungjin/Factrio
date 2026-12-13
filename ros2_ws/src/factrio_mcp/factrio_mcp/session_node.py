@@ -1270,7 +1270,7 @@ class FreeRobot(Node):
             r_drop = max(0.16, base_r - shrink)
             tx_d = BASE_X + r_drop * math.cos(ang_arm)
             ty_d = r_drop * math.sin(ang_arm)
-            within_opening = (r_arm - r_drop) <= 0.095
+            within_opening = (r_arm - r_drop) <= 0.065
             for cand_z, cand_p in ((0.27, -0.10), (0.28, 0.0), (0.25, 0.05)):
                 q_d, p_d = solve_arm_auto_pitch(tx_d, ty_d, cand_z, cand_p)
                 if q_d is not None:
@@ -3777,11 +3777,13 @@ class FreeRobot(Node):
         dist_f = round(float(pb_f[0]), 3) if pb_f is not None else None
         lat_f = round(float(pb_f[1]), 3) if pb_f is not None else None
         ang_f = round(math.atan2(float(pb_f[1]), max(0.08, float(pb_f[0]))), 3) if pb_f is not None else None
+        dyn_drop = self._compute_bin_drop_target_base(tag_id, live_tag_pb=pb_f)
         aligned = (
             det_end is not None
             and (ang_f is None or abs(ang_f) <= 0.09)
             and (lat_f is None or abs(lat_f) <= 0.045)
-            and (dist_f is None or abs(dist_f - standoff_m) <= 0.11)
+            and (dist_f is None or abs(dist_f - standoff_m) <= 0.06)
+            and (dyn_drop is not None and bool(dyn_drop.get('within_bin_opening', False)))
         )
         res = self.observe(wait_sec=1.0, pi_only=True)
         res['ok'] = aligned
@@ -3794,15 +3796,13 @@ class FreeRobot(Node):
             'dist_m': dist_f,
             'lateral_y_m': lat_f,
             'angle_rad': ang_f,
+            'within_bin_opening': bool(dyn_drop.get('within_bin_opening', False)) if dyn_drop else False,
             'steps': steps,
         }
-        if aligned:
-            dyn_drop = self._compute_bin_drop_target_base(tag_id, live_tag_pb=pb_f) or {
-                'x': 0.28, 'y': 0.0, 'z': 0.27, 'pitch': -0.10, 'source': 'default_front',
-            }
+        if aligned and dyn_drop is not None:
             res['state']['bin_alignment']['recommended_drop'] = {
                 **dyn_drop,
-                'note': 'Dynamic bin-center overhead drop target computed from live AprilTag pose (shifted 9.75 cm inward from back wall above 16 cm rim). Call move_arm(x, y, z, pitch) -> set_gripper(0.0192) immediately.',
+                'note': 'Dynamic bin-center overhead drop target computed from live AprilTag pose (shifted 10.5 cm inward from back wall above 16 cm rim). Call move_arm(x, y, z, pitch) -> set_gripper(0.0192) immediately.',
             }
         res['message'] = (
             f'align_to_bin(tag={tag_id} {TAG_KINDS[tag_id]}): aligned={aligned}, '
@@ -3827,7 +3827,7 @@ class FreeRobot(Node):
             dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
             if dist_bin <= 0.41:
                 dyn = self._compute_bin_drop_target_base(tag_id)
-                if dyn is not None:
+                if dyn is not None and bool(dyn.get('within_bin_opening', False)):
                     q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
                     if q_chk is not None:
                         rec = dyn
@@ -3839,8 +3839,17 @@ class FreeRobot(Node):
                 al['message'] = f'drop_in_bin(tag={tag_id}) aborted at align: ' + str(al.get('message', ''))
                 return al
             ba = (al.get('state') or {}).get('bin_alignment') or {}
-            rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.275, 'pitch': -0.10}
+            rec = ba.get('recommended_drop') or {'x': 0.255, 'y': 0.0, 'z': 0.275, 'pitch': -0.10, 'within_bin_opening': False}
             direct_note = 'aligned'
+
+        if rec.get('within_bin_opening') is False:
+            res = self.observe(wait_sec=0.6, pi_only=True)
+            res['ok'] = False
+            res['message'] = (
+                f'drop_in_bin(tag={tag_id} {TAG_KINDS[tag_id]}) aborted: arm EE is short of bin opening '
+                f'(too far from bin; move closer before dropping so item lands inside the bin).'
+            )
+            return res
 
         arm_res = self.move_arm(
             x=float(rec.get('x', 0.255)),
