@@ -424,17 +424,41 @@ def detect_tags(rgb: np.ndarray, info_msg=None, tag_size: float = 0.060):
     except Exception:
         return []
     found = []
+    cam_k = None
+    cam_d = np.zeros((5, 1), dtype=np.float64)
+    if info_msg is not None and len(info_msg.k) >= 9 and float(info_msg.k[0]) > 1.0:
+        cam_k = np.array(info_msg.k[:9], dtype=np.float64).reshape(3, 3)
+        if getattr(info_msg, 'd', None):
+            cam_d = np.array(info_msg.d, dtype=np.float64).reshape(-1, 1)
+    half_s = float(tag_size) * 0.5
+    obj_pts = np.array([
+        [-half_s,  half_s, 0.0],
+        [ half_s,  half_s, 0.0],
+        [ half_s, -half_s, 0.0],
+        [-half_s, -half_s, 0.0],
+    ], dtype=np.float64)
     for quad, tid in zip(corners, np.asarray(ids if ids is not None else [], dtype=int).ravel()):
         pts = np.asarray(quad, dtype=np.float32).reshape(-1, 2)
         if len(pts) != 4:
             continue
         cx, cy = pts.mean(axis=0)
-        found.append({
+        item = {
             'id': int(tid),
             'kind': TAG_KINDS.get(int(tid), 'unknown'),
             'u': round(float(cx) / (w - 1), 4),
             'v': round(float(cy) / (h - 1), 4),
-        })
+        }
+        if cam_k is not None:
+            try:
+                pnp_flag = getattr(cv2, 'SOLVEPNP_IPPE_SQUARE', cv2.SOLVEPNP_ITERATIVE)
+                ok_pnp, _, tvec = cv2.solvePnP(obj_pts, pts.astype(np.float64), cam_k, cam_d, flags=pnp_flag)
+                if ok_pnp and tvec is not None:
+                    t = np.asarray(tvec, dtype=float).ravel()
+                    if t.size >= 3 and np.all(np.isfinite(t[:3])) and 0.05 < t[2] < 5.0:
+                        item['point_camera'] = [round(float(t[0]), 4), round(float(t[1]), 4), round(float(t[2]), 4)]
+            except Exception:
+                pass
+        found.append(item)
     return found
 
 

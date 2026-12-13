@@ -49,7 +49,8 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
       ros-lyrical-tf2-tools \
       ros-lyrical-rmw-fastrtps-cpp \
       ros-lyrical-rviz2 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && pip3 install --no-cache-dir --break-system-packages pupil-apriltags
 
 RUN echo "source /opt/ros/lyrical/setup.bash" >> /etc/bash.bashrc \
  && echo "[ -f /astra/install-exp/setup.bash ] && source /astra/install-exp/setup.bash" >> /etc/bash.bashrc

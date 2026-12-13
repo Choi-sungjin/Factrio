@@ -1,10 +1,10 @@
 """PC/Laptop-side unified launch for Factrio real robot (distinct from robot.launch.py on the Pi).
 
 Starts the full off-board PC perception, navigation, and visualization stack:
-  1. factrio_camera rtsp_client (D435 RGB + 16-bit Depth + 3rd-floor Pi RGB over RTSP TCP :8554)
-  2. isaac_ros_apriltag GPU detector (wrist D435 + 3rd-floor Pi cameras)
-  3. factrio_navigation (map_server + AMCL + MPPI + TrashMarkLayer + collision_monitor)
-  4. foxglove_bridge WebSocket server (:8766)
+  1. ros2_cam_decompress (JPEG + lossless zlib depth -> local raw Image)
+  2. factrio_navigation (map_server + AMCL + MPPI + TrashMarkLayer + collision_monitor)
+  3. foxglove_bridge WebSocket server (:8766)
+  (AprilTag detection & 3D pose estimation run in-process via pupil_apriltags + OpenCV solvePnP fallback.)
 
 Usage:
   ros2 launch factrio_bringup pc.launch.py pi_ip:=10.2.151.1
@@ -47,23 +47,7 @@ def _start(context):
         )
     )
 
-    # 2. Isaac ROS GPU AprilTag detector (wrist + Pi)
-    if arg('enable_apriltag').lower() == 'true':
-        bringup_share = _pkg_share('factrio_bringup')
-        if _pkg_share('isaac_ros_apriltag') is not None and bringup_share is not None:
-            actions.append(
-                IncludeLaunchDescription(
-                    PythonLaunchDescriptionSource(str(bringup_share / 'launch' / 'isaac_apriltag.launch.py')),
-                    launch_arguments={
-                        'tag_size': arg('tag_size'),
-                        'use_sim_time': use_sim_time,
-                    }.items(),
-                )
-            )
-        else:
-            actions.append(LogInfo(msg='[factrio_pc.launch] WARN: isaac_ros_apriltag not installed; skipping GPU AprilTag node'))
-
-    # 3. Factrio Nav2 stack (map_server + AMCL + MPPI + TrashMarkLayer + collision_monitor)
+    # 2. Factrio Nav2 stack (map_server + AMCL + MPPI + TrashMarkLayer + collision_monitor)
     if arg('enable_nav2').lower() == 'true':
         nav_share = _pkg_share('factrio_navigation')
         if nav_share is not None:
