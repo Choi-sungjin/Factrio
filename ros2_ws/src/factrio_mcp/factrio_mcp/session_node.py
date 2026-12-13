@@ -3818,21 +3818,32 @@ class FreeRobot(Node):
         if tag_id not in TAG_KINDS:
             return {'ok': False, 'message': f'invalid tag_id {tag_id} (expected 30, 31, or 32)', 'images': [], 'state': {}}
 
-        # Fast direct-drop path: if bin is already in known_bins and robot is within 0.48 m (no need to spin & re-detect tag with Pi cam!)
+        # Fast direct-drop path: ALWAYS prefer live Pi-camera AprilTag 3D pose (zero AMCL drift!)
+        # over stale known_bins map coordinates when the tag is visible.
         rec = None
         direct_note = ''
-        binfo = self.bin_memory.get(tag_id)
-        cur_m = self.lookup_pose('map')
-        if binfo and 'map_xy' in binfo and cur_m is not None:
-            bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
-            dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
-            if dist_bin <= 0.39:
-                dyn = self._compute_bin_drop_target_base(tag_id)
-                if dyn is not None and bool(dyn.get('within_bin_opening', False)):
-                    q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
-                    if q_chk is not None:
-                        rec = dyn
-                        direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
+        live_det = self._find_live_tag(tag_id)
+        live_pb = live_det.get('point_base_footprint') if isinstance(live_det, dict) else None
+        if live_pb is not None and len(live_pb) >= 2:
+            dyn_live = self._compute_bin_drop_target_base(tag_id, live_tag_pb=live_pb)
+            if dyn_live is not None and bool(dyn_live.get('within_bin_opening', False)):
+                q_chk, _ = solve_arm_auto_pitch(float(dyn_live['x']), float(dyn_live['y']), float(dyn_live['z']), float(dyn_live.get('pitch', -0.10)))
+                if q_chk is not None:
+                    rec = dyn_live
+                    direct_note = f'direct_live_tag(dist={math.hypot(float(live_pb[0]), float(live_pb[1])):.2f}m)'
+        if rec is None and live_pb is None:
+            binfo = self.bin_memory.get(tag_id)
+            cur_m = self.lookup_pose('map')
+            if binfo and 'map_xy' in binfo and cur_m is not None:
+                bx, by = float(binfo['map_xy'][0]), float(binfo['map_xy'][1])
+                dist_bin = math.hypot(bx - cur_m['x'], by - cur_m['y'])
+                if dist_bin <= 0.39:
+                    dyn = self._compute_bin_drop_target_base(tag_id)
+                    if dyn is not None and bool(dyn.get('within_bin_opening', False)):
+                        q_chk, _ = solve_arm_auto_pitch(float(dyn['x']), float(dyn['y']), float(dyn['z']), float(dyn.get('pitch', -0.10)))
+                        if q_chk is not None:
+                            rec = dyn
+                            direct_note = f'direct_known_bin(dist={dist_bin:.2f}m)'
 
         if rec is None:
             al = self.align_to_bin(tag_id=tag_id, standoff_m=float(standoff_m), auto_navigate=bool(auto_navigate))
