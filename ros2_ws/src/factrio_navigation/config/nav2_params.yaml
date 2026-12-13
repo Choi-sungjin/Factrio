@@ -213,8 +213,8 @@ local_costmap:
         targets_topic: /trash_search_node/targets
         padding_m: 0.005
         min_radius_m: 0.025
-        clearance_m: 0.14
-        gradient_m: 0.14
+        clearance_m: 0.08
+        gradient_m: 0.06
         cost_scaling_factor: 8.0
         skip_status: ["picked", "dropped", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
@@ -296,8 +296,8 @@ global_costmap:
         targets_topic: /trash_search_node/targets
         padding_m: 0.005
         min_radius_m: 0.025
-        clearance_m: 0.14
-        gradient_m: 0.14
+        clearance_m: 0.08
+        gradient_m: 0.06
         cost_scaling_factor: 8.0
         skip_status: ["picked", "dropped", "approaching", "gone"]   # approaching = driven to now; gone = re-check saw bare floor
       bin_layer:
